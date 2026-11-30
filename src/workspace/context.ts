@@ -4,34 +4,83 @@ import path from "node:path";
 
 export const FIXED_USER_DATA_DIR_NAME = ".oasis-agent-profile";
 
+export interface OasisEditorConfig {
+  /** 编辑器默认打开的 URL 地址，如 'https://sitsprint18ide.tranzvision.com.cn/' */
+  url?: string;
+  /** 编辑器自动登录用户名（可选） */
+  username?: string;
+  /** 编辑器自动登录密码（可选） */
+  password?: string;
+}
+
+export interface OasisPreviewConfig {
+  /** 是否自动保存并在真实应用/预览页验收，默认 true；设为 false 时仅在 IDE 画布中操作 */
+  auto?: boolean;
+  /** 默认预览应用名称或 code（可选，不填时运行时动态查询） */
+  defaultApp?: string;
+  /** 系统管理后台地址（可选，不填时在需要挂载菜单时自动推导或动态发现） */
+  adminUrl?: string;
+}
+
 export interface OasisWorkspaceConfig {
   /** Chrome 远程调试端口，默认 9222 */
   port?: number;
   /** 目标页面 URL 匹配关键字或正则表达式，如 'oasis', 'ecrm' */
   urlMatch?: string;
-  /** 编辑器默认打开的 URL 地址，如 'https://sitsprint18ide.tranzvision.com.cn/' */
-  editorUrl?: string;
+  /** Oasis IDE 编辑器连接与自动登录配置 */
+  editor?: OasisEditorConfig;
+  /** 自动保存与真实应用预览配置 */
+  preview?: OasisPreviewConfig;
   /** 自举生成的组件 TypeScript 规范存放目录，默认 'components' */
   componentsDir?: string;
   /** 业务预设配置存放目录，默认 'presets' */
   presetsDir?: string;
 }
 
-export const DEFAULT_CONFIG: Required<OasisWorkspaceConfig> = {
+export interface ResolvedOasisWorkspaceConfig {
+  port: number;
+  urlMatch: string;
+  editor: Required<OasisEditorConfig>;
+  preview: Required<OasisPreviewConfig>;
+  componentsDir: string;
+  presetsDir: string;
+}
+
+export const DEFAULT_CONFIG: ResolvedOasisWorkspaceConfig = {
   port: 9222,
   urlMatch: "oasis",
-  editorUrl: "",
+  editor: {
+    url: "",
+    username: "",
+    password: "",
+  },
+  preview: {
+    auto: true,
+    defaultApp: "",
+    adminUrl: "",
+  },
   componentsDir: "components",
   presetsDir: "presets",
 };
 
 export class WorkspaceContext {
   public readonly rootDir: string;
-  public config: Required<OasisWorkspaceConfig>;
+  public config: ResolvedOasisWorkspaceConfig;
 
   constructor(rootDir: string, config?: OasisWorkspaceConfig) {
     this.rootDir = path.resolve(rootDir);
-    this.config = { ...DEFAULT_CONFIG, ...(config || {}) };
+    this.config = {
+      ...DEFAULT_CONFIG,
+      ...(config || {}),
+      editor: {
+        ...DEFAULT_CONFIG.editor,
+        ...(config?.editor || {}),
+      },
+      preview: {
+        ...DEFAULT_CONFIG.preview,
+        ...(config?.preview || {}),
+      },
+    };
   }
 
   /**

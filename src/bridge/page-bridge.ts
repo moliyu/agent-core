@@ -48,6 +48,13 @@ export class PageBridge {
   }
 
   /**
+   * 将当前标签页切换到前台激活状态（Chrome 中聚焦到该 Tab）
+   */
+  public async activate(): Promise<void> {
+    await this.connection.send("Page.bringToFront").catch(() => {});
+  }
+
+  /**
    * 在目标页面的主执行上下文中执行原生 JavaScript 表达式
    */
   public async evaluate<T = any>(expression: string, options: EvaluateOptions = {}): Promise<T> {

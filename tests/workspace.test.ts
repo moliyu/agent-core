@@ -38,11 +38,23 @@ describe("Workspace & CLI Init", () => {
     const config = JSON.parse(fs.readFileSync(path.join(tmpDir, "oasis.config.json"), "utf-8"));
     expect(config.port).toBe(9333);
     expect(config.urlMatch).toBe("custom-match");
+    expect(config.editor).toEqual({
+      url: "",
+      username: "",
+      password: "",
+    });
+    expect(config.preview).toEqual({
+      auto: true,
+      defaultApp: "",
+      adminUrl: "",
+    });
     expect(config.userDataDir).toBeUndefined();
 
     const ws = WorkspaceContext.findAndLoad(tmpDir);
     expect(ws.isInitialized()).toBe(true);
     expect(ws.config.port).toBe(9333);
+    expect(ws.config.editor.url).toBe("");
+    expect(ws.config.preview.auto).toBe(true);
     expect(ws.getComponentsDir()).toBe(path.join(tmpDir, "components"));
     expect(ws.getUserDataDir()).toBe(path.join(os.homedir(), ".oasis-agent-profile"));
   });

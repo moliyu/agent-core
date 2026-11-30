@@ -73,6 +73,10 @@ export type FormEventItem = EventItem<
  * 3. **字段区结构与布局**：
  *    - 简单 1~3 列等宽分栏：可使用模板内置的 `FormItemContainer` 承载字段控件；
  *    - **并非 `Form` 下只能放 `FormItemContainer`**：如果是复杂布局（如分组、多行不同列数、跨列、需要 `gap` 或自定义 Flex/Grid），**可以直接在 `Form` 下放 `Container`**（也可在 `FormItemContainer` 内放 `Container`），子树内的字段控件同样会正常继承 `Form` 的 `labelWidth`、校验与提交能力。
+ * 4. **⚠️ `layout: "vertical"` 必须显式设置 `labelWidth: "auto"`（避免控件只占 75% 宽度）**：
+ *    - `Form` 默认 `labelWidth` 为 `"6span"`（省略时运行时也会回退为 `"6span"`），会给所有表单项注入 `wrapperCol: { span: 18 }`（`ant-col-18`）；
+ *    - 即使 `layout: "vertical"` 将标签放在输入框上方，控件仍会被 `ant-col-18` 限制为 **75% 宽度**（右侧留出 25% 空白，尤其在弹窗/抽屉中非常明显）；
+ *    - 因此只要使用 `layout: "vertical"`，**必须显式设置 `labelWidth: "auto"`**（不要留空，也不要传 `"24span"`，否则 `wrapperCol` 会变成 `span: 0`）。
  */
 export interface FormProps {
   /** 编辑器向导完成标记，默认: true */
@@ -128,7 +132,7 @@ export interface FormProps {
   BEResultFields?: string[];
   /** 表单分栏数，默认: "1"（配合 FormItemContainer 自动均分 1/2/3 列） */
   columns?: ExpressionValue<"1" | "2" | "3">;
-  /** 标签宽度，默认: "6span"（也可传 px 数值如 "120px"） */
+  /** 标签宽度，默认: "6span"（也可传 px 数值如 "120px"；`layout: "vertical"` 时必须设为 `"auto"` 以免控件被 `ant-col-18` 限制为 75% 宽） */
   labelWidth?: ExpressionValue<string>;
   /** 表单布局方向，默认: "horizontal" */
   layout?: ExpressionValue<"horizontal" | "vertical" | "inline">;
@@ -187,7 +191,7 @@ export const formPresets = {
     isInitResetForm: true,
   }),
 
-  /** 垂直标签紧凑表单（适合弹窗或侧边抽屉） */
+  /** 垂直标签紧凑表单（适合弹窗或侧边抽屉，显式设置 labelWidth="auto" 以占满 100% 宽度） */
   verticalDrawerForm: (alias: string, beName: string = ""): FormProps => ({
     isFinishGuide: true,
     alias,
@@ -195,6 +199,7 @@ export const formPresets = {
     beName,
     columns: "1",
     layout: "vertical",
+    labelWidth: "auto",
     labelAlign: "left",
     size: "middle",
     colon: false,

@@ -23,6 +23,10 @@ export interface ConnectOptions {
    * 自动过滤目标 Tab：可以用字符串包含或正则表达式匹配 URL / 标题
    */
   targetFilter?: (target: CdpTarget) => boolean;
+  /**
+   * 是否允许连接预览页等非编辑态页面（默认 false，仅在明确查询预览页或按 targetId 连接时设为 true）
+   */
+  includeNonEditor?: boolean;
   timeoutMs?: number;
 }
 
@@ -76,7 +80,9 @@ export class OasisAgentCore {
       throw new Error(`在 http://${host}:${port} 未找到可连接的网页标签页 (targets count: ${targets.length})`);
     }
 
-    const editorCandidates = pages.filter((p) => !isNonEditorTarget(p));
+    const editorCandidates = this.options.includeNonEditor
+      ? pages
+      : pages.filter((p) => !isNonEditorTarget(p));
     const searchPool = editorCandidates.length > 0 ? editorCandidates : pages;
 
     let target: CdpTarget | undefined;

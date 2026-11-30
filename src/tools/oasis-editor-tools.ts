@@ -4,8 +4,9 @@ import { z } from "zod";
 import { OasisEditorBridge } from "../bridge/oasis-editor-bridge.js";
 import { PageBridge } from "../bridge/page-bridge.js";
 import { WorkspaceContext } from "../workspace/context.js";
-import { openBlankCanvas } from "../bridge/ide-actions.js";
+import { openBlankCanvas, ensureIdeReady, savePage } from "../bridge/ide-actions.js";
 import { ChromeLauncher } from "../cdp/chrome-launcher.js";
+import { OasisAgentCore, isNonEditorTarget } from "../index.js";
 
 export interface ToolExecutionContext {
   workspace: WorkspaceContext;
@@ -201,10 +202,93 @@ export function sanitizeEditorProps(
   return cleaned;
 }
 
+const editActionItemSchema = z.object({
+  action: z
+    .enum(["add", "update", "move", "delete"])
+    .describe("单步编辑操作类型：'add' | 'update' | 'move' | 'delete'"),
+  tempId: z
+    .string()
+    .optional()
+    .describe("可选：当 action='add' 时指定的临时 ID（如 '$box'），后续步骤的 parentId/nodeId 可直接引用该值"),
+  componentType: z
+    .string()
+    .optional()
+    .describe("当 action='add' 时必须指定组件类型名（如 Button, Container, Text, Tag 等）"),
+  parentId: z
+    .string()
+    .optional()
+    .describe("当 action='add' 或 'move' 时指定的父节点 ID（支持引用前面步骤的 tempId）"),
+  nodeId: z
+    .string()
+    .optional()
+    .describe("当 action='delete'、'move' 或 'update' 时指定的目标节点 ID（支持引用前面步骤的 tempId）"),
+  index: z
+    .number()
+    .int()
+    .optional()
+    .describe("插入或移动到的子节点下标索引"),
+  props: z
+    .record(z.string(), z.unknown())
+    .optional()
+    .describe("当 action='add' 或 'update' 时传入的属性值字典"),
+});
+
+type EditActionItem = z.infer<typeof editActionItemSchema>;
+
+async function executeSingleEditAction(
+  editor: OasisEditorBridge,
+  step: EditActionItem,
+  idMap: Map<string, string>
+): Promise<any> {
+  const resolveId = (id?: string) => (id ? idMap.get(id) ?? id : undefined);
+  const parentId = resolveId(step.parentId);
+  const nodeId = resolveId(step.nodeId);
+
+  switch (step.action) {
+    case "add": {
+      if (!step.componentType || !parentId) {
+        throw new Error("添加组件必须提供 componentType 和 parentId");
+      }
+      const res = await editor.addComponent({
+        componentType: step.componentType,
+        parentId,
+        index: step.index,
+        props: sanitizeEditorProps("add", step.props),
+      });
+      if (step.tempId && res?.nodeId) {
+        idMap.set(step.tempId, res.nodeId);
+      }
+      return res;
+    }
+    case "update": {
+      if (!nodeId) throw new Error("更新组件属性必须提供 nodeId");
+      if (!step.props) throw new Error("更新组件属性必须提供 props");
+      return await editor.setNodeProps(
+        nodeId,
+        sanitizeEditorProps("update", step.props) ?? {}
+      );
+    }
+    case "move": {
+      if (!nodeId || !parentId) {
+        throw new Error("移动组件必须提供 nodeId 和 parentId");
+      }
+      return await editor.moveNode({
+        nodeId,
+        parentId,
+        index: step.index ?? 0,
+      });
+    }
+    case "delete": {
+      if (!nodeId) throw new Error("删除组件必须提供 nodeId");
+      return await editor.deleteNode(nodeId);
+    }
+  }
+}
+
 export const editUiTreeTool: AgentToolDefinition = {
   name: "edit_ui_tree",
   description:
-    "修改页面 UI 组件树。支持添加组件 (add)、更新属性 (update)、移动组件 (move)、删除组件 (delete) 或撤销/重做 (undo/redo)。",
+    "修改单个页面 UI 组件树节点。支持添加组件 (add)、更新属性 (update)、移动组件 (move)、删除组件 (delete) 或撤销/重做 (undo/redo)。若需一次搭建多节点子树，请使用 batch_edit_ui_tree。",
   parameters: z.object({
     action: z
       .enum(["add", "update", "move", "delete", "undo", "redo"])
@@ -234,47 +318,55 @@ export const editUiTreeTool: AgentToolDefinition = {
       .describe("当 action='add' 或 'update' 时传入的属性值字典"),
   }),
   execute: async (editor, args) => {
-    switch (args.action) {
-      case "add": {
-        if (!args.componentType || !args.parentId) {
-          throw new Error("添加组件必须提供 componentType 和 parentId");
-        }
-        return await editor.addComponent({
-          componentType: args.componentType,
-          parentId: args.parentId,
-          index: args.index,
-          props: sanitizeEditorProps("add", args.props),
-        });
-      }
-      case "update": {
-        if (!args.nodeId) throw new Error("更新组件属性必须提供 nodeId");
-        if (!args.props) throw new Error("更新组件属性必须提供 props");
-        return await editor.setNodeProps(
-          args.nodeId,
-          sanitizeEditorProps("update", args.props) ?? {}
+    if (args.action === "undo") return await editor.undo();
+    if (args.action === "redo") return await editor.redo();
+
+    return await executeSingleEditAction(
+      editor,
+      {
+        action: args.action,
+        componentType: args.componentType,
+        parentId: args.parentId,
+        nodeId: args.nodeId,
+        index: args.index,
+        props: args.props,
+      },
+      new Map()
+    );
+  },
+};
+
+export const batchEditUiTreeTool: AgentToolDefinition = {
+  name: "batch_edit_ui_tree",
+  description:
+    "批量顺序修改页面 UI 组件树（适合一次搭建整棵子树）。add 步骤可指定 tempId（如 '$box'），后续步骤的 parentId/nodeId 可直接引用该 tempId。",
+  parameters: z.object({
+    actions: z
+      .array(editActionItemSchema)
+      .min(1)
+      .describe("按顺序串行执行的编辑步骤列表"),
+  }),
+  execute: async (editor, args) => {
+    const idMap = new Map<string, string>();
+    const results: any[] = [];
+    for (let i = 0; i < args.actions.length; i++) {
+      const step = args.actions[i];
+      try {
+        const res = await executeSingleEditAction(editor, step, idMap);
+        results.push({ index: i, action: step.action, ...res });
+      } catch (err: any) {
+        throw new Error(
+          `批量编辑第 ${i + 1}/${args.actions.length} 步 (${step.action}) 失败: ${err?.message || err}。已完成 ${results.length} 步，已生成的 tempId 映射: ${JSON.stringify(Object.fromEntries(idMap))}`
         );
       }
-      case "move": {
-        if (!args.nodeId || !args.parentId) {
-          throw new Error("移动组件必须提供 nodeId 和 parentId");
-        }
-        return await editor.moveNode({
-          nodeId: args.nodeId,
-          parentId: args.parentId,
-          index: args.index ?? 0,
-        });
-      }
-      case "delete": {
-        if (!args.nodeId) throw new Error("删除组件必须提供 nodeId");
-        return await editor.deleteNode(args.nodeId);
-      }
-      case "undo":
-        return await editor.undo();
-      case "redo":
-        return await editor.redo();
-      default:
-        throw new Error(`未知操作类型: ${args.action}`);
     }
+    return {
+      batch: true,
+      total: args.actions.length,
+      succeeded: results.length,
+      idMap: Object.fromEntries(idMap),
+      results,
+    };
   },
 };
 
@@ -376,7 +468,9 @@ export const openBlankCanvasTool: AgentToolDefinition = {
   parameters: z.object({}),
   execute: async (editor, _args, context) => {
     const res = await openBlankCanvas(editor.pageBridge, {
-      editorUrl: context?.workspace?.config?.editorUrl,
+      editorUrl: context?.workspace?.config?.editor?.url,
+      editorUsername: context?.workspace?.config?.editor?.username,
+      editorPassword: context?.workspace?.config?.editor?.password,
     });
     await editor.waitForReady(15000);
     return res;
@@ -413,6 +507,14 @@ export const inspectNetworkTool: AgentToolDefinition = {
       .optional()
       .default(20)
       .describe("仅在 action='list' 时生效，返回最新请求条数上限（默认 20，最大 100）"),
+    targetId: z
+      .string()
+      .optional()
+      .describe("可选：指定要查看的浏览器标签页 targetId（默认使用当前活动连接）"),
+    urlMatch: z
+      .string()
+      .optional()
+      .describe("可选：按 URL 或标题关键字匹配目标标签页（如 '/admin'、'/app/'、'/preview'）"),
   }),
   execute: async (editor, args, context) => {
     const pageBridge = context?.pageBridge || editor?.pageBridge;
@@ -471,6 +573,14 @@ export const pageFetchTool: AgentToolDefinition = {
       .optional()
       .default(15000)
       .describe("请求超时时间（毫秒），默认 15000"),
+    targetId: z
+      .string()
+      .optional()
+      .describe("可选：指定发起请求的浏览器标签页 targetId（用于复用对应站点的登录态，如管理后台或业务应用）"),
+    urlMatch: z
+      .string()
+      .optional()
+      .describe("可选：按 URL 或标题关键字匹配目标标签页（如 '/admin'、'/app/'）"),
   }),
   execute: async (editor, args, context) => {
     const pageBridge = context?.pageBridge || editor?.pageBridge;
@@ -488,22 +598,106 @@ export const pageFetchTool: AgentToolDefinition = {
   },
 };
 
+const DEFAULT_EVALUATE_MAX_CHARS = 12000;
+
+export function formatEvaluateOutput(
+  value: unknown,
+  maxOutputChars: number = DEFAULT_EVALUATE_MAX_CHARS
+): { result: unknown; truncated?: boolean; totalChars?: number } {
+  if (value === undefined || value === null || typeof value === "boolean" || typeof value === "number") {
+    return { result: value };
+  }
+  const serialized = typeof value === "string" ? value : JSON.stringify(value, null, 2);
+  if (serialized.length <= maxOutputChars) {
+    return { result: value };
+  }
+  return {
+    result:
+      serialized.slice(0, maxOutputChars) +
+      `\n... [输出已截断，共 ${serialized.length} 字符，建议在表达式中只返回筛选字段或聚合统计]`,
+    truncated: true,
+    totalChars: serialized.length,
+  };
+}
+
+export const evaluateBrowserTool: AgentToolDefinition = {
+  name: "evaluate_browser",
+  description:
+    "在指定浏览器标签页（默认当前页面，或通过 targetId / urlMatch 指定预览页/业务应用/管理端）的主 JS 上下文中执行表达式，用于验收真实渲染结果、DOM 样式、报错提示或运行时状态。返回结果自动截断，建议只返回筛选字段、聚合计数或受限切片。",
+  requiresPageOnly: true,
+  parameters: z.object({
+    expression: z
+      .string()
+      .min(1)
+      .describe("在目标页面上下文中执行的 JavaScript 表达式（支持返回 Promise）"),
+    targetId: z
+      .string()
+      .optional()
+      .describe("可选：目标标签页 targetId（可从 launch_browser 返回的 tabs 中获取）"),
+    urlMatch: z
+      .string()
+      .optional()
+      .describe("可选：按 URL 或标题关键字匹配标签页（如 '/app/'、'/preview'、'/admin'）"),
+    timeoutMs: z
+      .number()
+      .int()
+      .min(1000)
+      .max(60000)
+      .optional()
+      .default(10000)
+      .describe("执行超时时间（毫秒），默认 10000"),
+    maxOutputChars: z
+      .number()
+      .int()
+      .min(500)
+      .max(50000)
+      .optional()
+      .default(DEFAULT_EVALUATE_MAX_CHARS)
+      .describe("返回内容最大字符数，默认 12000"),
+  }),
+  execute: async (editor, args, context) => {
+    const pageBridge = context?.pageBridge || editor?.pageBridge;
+    if (!pageBridge) {
+      throw new Error("当前未连接到浏览器页面");
+    }
+
+    const raw = await pageBridge.evaluate(args.expression, {
+      timeoutMs: args.timeoutMs,
+      awaitPromise: true,
+      returnByValue: true,
+    });
+    const formatted = formatEvaluateOutput(raw, args.maxOutputChars);
+    return {
+      targetUrl: pageBridge.targetUrl,
+      targetId: pageBridge.targetId,
+      ...formatted,
+    };
+  },
+};
+
 export const launchBrowserTool: AgentToolDefinition = {
   name: "launch_browser",
   description:
-    "探测或拉起当前工作区对应的独立调试 Chrome 浏览器（绕过终端沙箱限制），并返回当前已打开的标签页列表。",
+    "探测或拉起当前工作区对应的独立调试 Chrome 浏览器（绕过终端沙箱限制）；若配置了 editorUrl / editorUsername / editorPassword 或传入 url，会自动打开目标页面并在需要时尝试登录，返回当前标签页列表。",
   requiresEditor: false,
   parameters: z.object({
     url: z
       .string()
       .optional()
-      .describe("可选：初始打开的 URL（默认使用工作区 oasis.config.json 的 editorUrl 或 about:blank）"),
+      .describe("可选：要打开的 URL（默认使用工作区 oasis.config.json 的 editorUrl 或 about:blank）"),
+    newTab: z
+      .boolean()
+      .optional()
+      .default(false)
+      .describe("可选：当浏览器已在运行时，是否强制在新标签页打开 url（用于打开管理端或业务应用预览页）"),
   }),
   execute: async (_editor, args, context) => {
     const workspace = context?.workspace ?? WorkspaceContext.findAndLoad();
     const port = workspace.config.port ?? 9222;
     const userDataDir = workspace.getUserDataDir();
-    const targetUrl = args?.url || workspace.config.editorUrl || "about:blank";
+    const targetUrl = args?.url || workspace.config.editor.url || "about:blank";
+    const isIdeTarget =
+      !args?.url || (Boolean(workspace.config.editor.url) && args.url === workspace.config.editor.url);
 
     const status = await ChromeLauncher.ensureRunning({
       port,
@@ -511,19 +705,19 @@ export const launchBrowserTool: AgentToolDefinition = {
       targetUrl,
     });
 
-    let tabs: Array<{ id?: string; title?: string; url?: string; isPreview?: boolean }> = [];
-    try {
-      const resp = await fetch(`http://127.0.0.1:${port}/json/list`, {
-        signal: AbortSignal.timeout(2000),
-      });
-      if (resp.ok) {
+    const listTabs = async () => {
+      try {
+        const resp = await fetch(`http://127.0.0.1:${port}/json/list`, {
+          signal: AbortSignal.timeout(2000),
+        });
+        if (!resp.ok) return [];
         const raw = (await resp.json()) as Array<{
           id?: string;
           type?: string;
           title?: string;
           url?: string;
         }>;
-        tabs = raw
+        return raw
           .filter((t) => t.type === "page")
           .map((t) => ({
             id: t.id,
@@ -531,17 +725,111 @@ export const launchBrowserTool: AgentToolDefinition = {
             url: t.url,
             isPreview: Boolean(t.url && t.url.includes("/preview")),
           }));
+      } catch {
+        return [];
       }
-    } catch {
-      // ignore tab listing errors
+    };
+
+    let tabs = await listTabs();
+    let ideState:
+      | { navigated: boolean; loggedIn: boolean; bridgeReady: boolean; currentUrl: string }
+      | { error: string }
+      | undefined;
+
+    if (targetUrl !== "about:blank") {
+      let targetOrigin = "";
+      let targetPath = "";
+      try {
+        const parsed = new URL(targetUrl);
+        targetOrigin = parsed.origin;
+        targetPath = parsed.pathname;
+      } catch {
+        // ignore invalid url
+      }
+
+      const hasMatchingTab = tabs.some((t) => {
+        if (!t.url) return false;
+        if (args?.newTab) {
+          return targetOrigin && targetPath ? t.url.startsWith(targetOrigin + targetPath) : t.url === targetUrl;
+        }
+        return !t.isPreview && ((targetOrigin && t.url.startsWith(targetOrigin)) || t.url === "about:blank");
+      });
+
+      // 若浏览器已运行且需要新建标签页或当前没有匹配页，则主动新建一个标签页打开 targetUrl
+      if (status.alreadyRunning && (args?.newTab || !hasMatchingTab)) {
+        const newTabEndpoint = `http://127.0.0.1:${port}/json/new?${encodeURIComponent(targetUrl)}`;
+        await fetch(newTabEndpoint, { method: "PUT", signal: AbortSignal.timeout(3000) })
+          .catch(() => fetch(newTabEndpoint, { method: "GET", signal: AbortSignal.timeout(3000) }))
+          .catch(() => null);
+        await new Promise((r) => setTimeout(r, 1200));
+        tabs = await listTabs();
+      }
+
+      // 仅针对 IDE 目标页面执行自动导航与自动登录检查
+      if (isIdeTarget) {
+        let pageBridge: PageBridge | null = null;
+        try {
+          pageBridge = await OasisAgentCore.connect({
+            port,
+            targetFilter: (target) => {
+              if (isNonEditorTarget(target) && target.url !== "about:blank") {
+                return false;
+              }
+              if (targetOrigin && target.url.startsWith(targetOrigin)) {
+                return true;
+              }
+              return target.url === "about:blank";
+            },
+          });
+          ideState = await ensureIdeReady(pageBridge, {
+            editorUrl: targetUrl,
+            editorUsername: workspace.config.editor.username,
+            editorPassword: workspace.config.editor.password,
+          });
+        } catch (err: any) {
+          ideState = { error: err?.message || String(err) };
+        } finally {
+          try {
+            pageBridge?.connection?.close();
+          } catch {
+            // ignore close errors
+          }
+        }
+      }
+      tabs = await listTabs();
     }
 
     return {
       status: status.alreadyRunning ? "already_running" : "launched",
       port,
       userDataDir,
+      ...(targetUrl !== "about:blank" ? { targetUrl } : {}),
+      ...(ideState ? { ideState } : {}),
       tabs,
     };
+  },
+};
+
+export const savePageTool: AgentToolDefinition = {
+  name: "save_page",
+  description:
+    "在当前 Oasis IDE 画布中自动保存页面（若页面尚未保存过，或传入 saveAs=true，则自动触发【保存新页面】并填写名称提交），返回保存后的页面 id（即 PagesId）与 name。",
+  parameters: z.object({
+    name: z
+      .string()
+      .optional()
+      .describe("可选：页面名称（首次保存或另存为新页面时必填，如 '版本发布清单'）"),
+    saveAs: z
+      .boolean()
+      .optional()
+      .default(false)
+      .describe("可选：是否强制另存为新页面，默认 false（已有页面直接保存）"),
+  }),
+  execute: async (editor, args) => {
+    return await savePage(editor.pageBridge, {
+      name: args.name,
+      saveAs: args.saveAs,
+    });
   },
 };
 
@@ -549,10 +837,13 @@ export const allOasisTools: AgentToolDefinition[] = [
   launchBrowserTool,
   inspectUiTreeTool,
   editUiTreeTool,
+  batchEditUiTreeTool,
+  savePageTool,
   getUiComponentsTool,
   getComponentDefTool,
   clickUiElementTool,
   openBlankCanvasTool,
   inspectNetworkTool,
   pageFetchTool,
+  evaluateBrowserTool,
 ];

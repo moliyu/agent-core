@@ -10,7 +10,8 @@ import type { MessageValue, ExpressionValue, JSFunction, StyleProps, ClickEvent 
  * - 用于表格状态列、卡片右上角状态标识、用户角色标签等；
  * - 纯叶子节点，不支持子组件；
  * - 标签内容 `content` 支持受信任的 HTML 字符串；
- * - `tagColor` 支持 Ant Design 语义色（如 "success", "processing", "error", "warning", "default"）或自定义 Hex 色值（如 "#108ee9"）。
+ * - `tagColor` 支持 Ant Design 语义色（如 "success", "processing", "error", "warning", "default"）或自定义 Hex 色值（如 "#108ee9"）；
+ * - **⚠️ 防拉伸规范（Grid / Flex Stretch）**：当 `Tag` 直接放在 CSS Grid 容器（如自定义网格行）或 `alignItems: "stretch"` 的纵向 Flex 容器中时，浏览器默认会将其拉伸至整列/整行宽度。**务必设置 `style: { width: "fit-content", justifySelf: "start", alignSelf: "flex-start" }`**（或用 `flexRatio: 0` 的 `Container` 包裹），确保胶囊宽度始终贴合文本内容。
  */
 export interface TagProps {
   /** 标签文本或 HTML 内容，默认: "Tag Content" */
@@ -51,6 +52,7 @@ export const tagPresets = {
     content: label,
     tagColor: "success",
     isBorder: true,
+    style: { width: "fit-content", justifySelf: "start", alignSelf: "flex-start" },
   }),
 
   /** 进行中/处理中状态标签 (蓝色) */
@@ -58,6 +60,7 @@ export const tagPresets = {
     content: label,
     tagColor: "processing",
     isBorder: true,
+    style: { width: "fit-content", justifySelf: "start", alignSelf: "flex-start" },
   }),
 
   /** 警告/待审核状态标签 (橙黄色) */
@@ -65,6 +68,7 @@ export const tagPresets = {
     content: label,
     tagColor: "warning",
     isBorder: true,
+    style: { width: "fit-content", justifySelf: "start", alignSelf: "flex-start" },
   }),
 
   /** 失败/异常/已驳回状态标签 (红色) */
@@ -72,6 +76,7 @@ export const tagPresets = {
     content: label,
     tagColor: "error",
     isBorder: true,
+    style: { width: "fit-content", justifySelf: "start", alignSelf: "flex-start" },
   }),
 
   /** 普通未激活/已归档中性标签 (灰色) */
@@ -79,6 +84,7 @@ export const tagPresets = {
     content: label,
     tagColor: "default",
     isBorder: true,
+    style: { width: "fit-content", justifySelf: "start", alignSelf: "flex-start" },
   }),
 
   /** 可手动关闭的筛选条件/分类胶囊标签 */
@@ -88,5 +94,6 @@ export const tagPresets = {
     isBorder: true,
     isCloseIcon: true,
     onClose: onCloseCode ? { _type: "JSFunction", value: onCloseCode } : false,
+    style: { width: "fit-content", justifySelf: "start", alignSelf: "flex-start" },
   }),
 };

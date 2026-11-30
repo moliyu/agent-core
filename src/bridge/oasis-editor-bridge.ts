@@ -57,10 +57,15 @@ export class OasisEditorBridge {
   /**
    * 通用调用封装：自动校验返回值中的 ok: true / false
    */
-  private async invokeBridgeMethod<T = any>(methodName: string, args: any[] = []): Promise<T> {
+  private async invokeBridgeMethod<T = any>(
+    methodName: string,
+    args: any[] = [],
+    timeoutMs = 25000
+  ): Promise<T> {
     const res = await this.pageBridge.callWindowMethod<OasisBridgeResult<T>>(
       `${OASIS_UI_EDITOR_BRIDGE_KEY}.${methodName}`,
-      args
+      args,
+      { timeoutMs }
     );
 
     if (!res) {

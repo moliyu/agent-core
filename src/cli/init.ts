@@ -10,6 +10,9 @@ export interface InitOptions {
   targetDir?: string;
   port?: number;
   urlMatch?: string;
+  editorUrl?: string;
+  editorUsername?: string;
+  editorPassword?: string;
   silent?: boolean;
 }
 
@@ -31,6 +34,16 @@ export function runInit(options: InitOptions = {}): { targetDir: string } {
     const configData = {
       port: options.port ?? DEFAULT_CONFIG.port,
       urlMatch: options.urlMatch ?? DEFAULT_CONFIG.urlMatch,
+      editor: {
+        url: options.editorUrl ?? DEFAULT_CONFIG.editor.url,
+        username: options.editorUsername ?? DEFAULT_CONFIG.editor.username,
+        password: options.editorPassword ?? DEFAULT_CONFIG.editor.password,
+      },
+      preview: {
+        auto: DEFAULT_CONFIG.preview.auto,
+        defaultApp: DEFAULT_CONFIG.preview.defaultApp,
+        adminUrl: DEFAULT_CONFIG.preview.adminUrl,
+      },
       componentsDir: DEFAULT_CONFIG.componentsDir,
       presetsDir: DEFAULT_CONFIG.presetsDir,
     };
@@ -167,13 +180,16 @@ export const drawerDetailPagePreset: PageLayoutPreset = {
 本工作区是一个 Oasis 低代码可视化页面编排工程。
 
 ## 可用 MCP 工具集 (oasis-editor)
-你拥有对 Oasis 画布的直接读写工具：
+你拥有对浏览器与 Oasis 画布的直接读写工具（**无需用户指定工具名**，按场景自动选用）：
+- \`launch_browser\`: 启动或连接调试 Chrome 浏览器；若工作区配置了 \`editorUrl\` / 账号密码会自动打开 IDE 并登录
+- \`open_blank_canvas\`: 自动执行【工程 -> 开始工作 -> 新建空白页面】，重置并进入全新空白画布。当刚进入 IDE 页面、画布 Bridge 未就绪或用户要求新建空白页面时直接调用
 - \`inspect_ui_tree\`: 查看画布组件树（推荐 \`mode: "outline"\`，低 Token 消耗）
-- \`edit_ui_tree\`: 编辑画布（\`action: "insert"\` 插入节点、\`action: "update"\` 修改属性、\`action: "delete"\` 删除节点）
-- \`get_ui_components\`: 查看可用组件列表
-- \`get_component_def\`: 查看指定组件的属性定义与预设
+- \`batch_edit_ui_tree\`: 批量顺序修改画布组件树（支持 \`$tempId\`，搭建页面/弹窗整棵子树时优先使用）
+- \`edit_ui_tree\`: 单步编辑画布（\`insert\` / \`update\` / \`move\` / \`delete\`）
+- \`get_ui_components\` / \`get_component_def\`: 查看可用组件列表与属性定义/预设
 - \`click_ui_element\`: 点击/高亮选中画布中的节点
-- \`open_blank_canvas\`: 自动执行【工程 -> 开始工作 -> 新建空白页面】，重置并进入全新空白画布。当刚进入 IDE 页面、画布 Bridge 未就绪或用户要求新建空白页面时直接调用此工具。
+- \`save_page\`: 在 IDE 中保存当前页面并获取 \`PagesId\`
+- \`evaluate_browser\` / \`inspect_network\` / \`page_fetch\`: 在指定浏览器标签页执行只读验收（检查 DOM、样式、报错、网络请求）或通过 IDE Bridge 代理调用后台接口
 
 ## 组件资产规范 (components/)
 - \`Container\`: 唯一的布局容器组件（支持 Flex 布局），其他组件严禁作为父级容器嵌套子节点。
@@ -189,14 +205,16 @@ export const drawerDetailPagePreset: PageLayoutPreset = {
 - \`Image\` / \`Icon\` / \`Transfer\` / \`Tree\` / \`IteratorContainer\` / \`ServiceData\` / \`Step\` / \`StepPlus\` / \`StateModel\` / \`Timeline\`: 图片、图标、穿梭框、树形控件、循环渲染容器、数据服务、阶段步骤条、状态模型与时间线。
 详细设计规范与排版菜谱见 \`components/COMPONENTS.md\`、接口与详情加载指南见 \`components/DATA_AND_API.md\`、页面模板见 \`presets/page-templates.ts\`。
 
-## 行为准则
-当用户提出“配置低代码界面”、“查看页面”、“修改界面”等诉求时：
-1. 若当前尚未进入画布（收到 Bridge 未就绪提示）或用户要求从头新建页面，直接调用 \`open_blank_canvas\` 初始化空白画布；
-2. 优先调用 \`inspect_ui_tree\` 查看当前画布状态与节点 ID；
-3. 结合 \`components/\` 下的规范与预设生成合理的节点结构；
-4. 调用 \`edit_ui_tree\` 直接写入或更新画布；
-5. **配置 \`Dialog\` / \`Drawer\` 时的铁律**：IDE 设计态不会直接唤起弹窗或抽屉，配置完后**严禁**去点击触发按钮或调用 \`click_ui_element\` 试图打开验证（直接通过 \`edit_ui_tree\` 往 \`Dialog\` / \`Drawer\` 节点内插入子组件即可）；同时需**保留一个隐藏的打开按钮**（如 \`hidden: true\` 的触发 \`Button\` 调用 \`context[alias].onOpenDialog()\` / \`onShowDrawer()\`，或按需保留 \`showButton\`），方便人工在配置器里随时点开编辑；
-6. **可选属性严禁传 \`null\`**：所有组件（尤其是 \`Input\`/\`InputNumber\` 等 19 个表单控件）的 \`defaultValue\`、\`placeholder\`、\`labelWidth\` 等可选属性在“无默认值/未配置”时，直接省略该字段或传 \`""\`，**严禁传 \`null\`**（否则 IDE 属性面板会报错 \`该值不能为 null\`）。
+## 行为准则（自动执行，无需用户在提示词中写技术细节）
+即使用户只用自然语言描述业务需求（如“配置一个版本发布清单页面并挂到应用里验收”），也必须自动遵守以下全部工程规范：
+1. **自动启动与建画布**：未打开浏览器时自动调用 \`launch_browser\`；尚未进入画布或需新建页面时自动调用 \`open_blank_canvas\` 初始化空白画布（详见 \`.agents/skills/start/SKILL.md\` 与 \`oasis-blank-canvas/SKILL.md\`）；
+2. **先看后改、批量搭建**：优先调用 \`inspect_ui_tree\` 查看当前画布节点 ID，结合 \`components/\` 规范与预设，优先使用 \`batch_edit_ui_tree\` 一次搭建整棵子树；
+3. **布局防踩坑（\`Container\` 与 \`Form\`）**：
+   - \`Container\` 运行时默认 \`flexRatio: 1\`，**所有无需拉伸的容器**（顶栏、工具栏、列表行、卡片、右侧按钮组、流式卡片等）**必须显式设置 \`flexRatio: 0\`**；纵向页面骨架容器需设置 \`flexAlignItems: "flex-start"\` + \`style: { alignItems: "stretch" }\`（参考 \`containerPresets.verticalStack\`）；
+   - \`Form\` 使用 \`layout: "vertical"\`（尤其是弹窗/抽屉内表单）时，**必须显式设置 \`labelWidth: "auto"\`**，否则默认 \`"6span"\` 会注入 \`ant-col-18\` 导致输入框只占 75% 宽度；
+4. **配置 \`Dialog\` / \`Drawer\` 时的铁律**：IDE 设计态不会直接唤起弹窗或抽屉，配置完后**严禁**去点击触发按钮或调用 \`click_ui_element\` 试图打开验证（直接通过 \`batch_edit_ui_tree\` / \`edit_ui_tree\` 往 \`Dialog\` / \`Drawer\` 节点内插入子组件即可）；同时需**保留一个隐藏的打开按钮**（如 \`hidden: true\` 的触发 \`Button\` 调用 \`context[alias].onOpenDialog()\` / \`onShowDrawer()\`，或按需保留 \`showButton\`），方便人工在配置器里随时点开编辑；
+5. **可选属性严禁传 \`null\`**：所有组件（尤其是 \`Input\`/\`InputNumber\` 等表单控件）的 \`defaultValue\`、\`placeholder\`、\`labelWidth\` 等可选属性在“无默认值/未配置”时，直接省略该字段或传 \`""\`，**严禁传 \`null\`**（否则 IDE 属性面板会报错 \`该值不能为 null\`）；
+6. **自动保存与预览验收（\`oasis.config.json\` -> \`preview.auto\`）**：默认为 \`true\`（配置完画布后按 \`.agents/skills/preview/SKILL.md\` 自动调用 \`save_page\`、通过 IDE Bridge 挂载应用菜单并打开真实应用用 \`evaluate_browser\` + \`inspect_network\` 验收）；若 \`preview.auto\` 设为 \`false\`，则**只在 IDE 中操作画布**，不要自动保存页面、挂载菜单或打开预览页。
 `;
     fs.writeFileSync(agentsMdPath, agentsMdContent, "utf-8");
   }
@@ -230,12 +248,29 @@ export const drawerDetailPagePreset: PageLayoutPreset = {
 工作目录: ${targetDir}
 已内置组件规范: components/ (共 129 个，详见 components/COMPONENTS.md、components/DATA_AND_API.md、components/RUNTIME_GLOBALS.md 与 components/RUNTIME_CONTEXT.md)
 
-接下来你只需：
-直接在 Cursor / Claude / Windsurf / Pi 中配置本 MCP 服务即可开始使用：
-  命令: agent-core
-  参数: ["mcp"]
+接下来请按你使用的客户端安装/配置 oasis-editor MCP 服务：
 
-(注: MCP 服务会在你需要操作画布时自动按需拉起并连接浏览器，无需手动执行任何启动命令)
+1) Codex:
+   codex mcp add oasis-editor -- agent-core mcp
+
+2) Claude Code:
+   claude mcp add oasis-editor -- agent-core mcp
+
+3) Cursor / Windsurf / Claude Desktop / Pi (~/.pi/agent/mcp.json):
+   {
+     "mcpServers": {
+       "oasis-editor": {
+         "command": "agent-core",
+         "args": ["mcp"]
+       }
+     }
+   }
+
+4) 若未全局安装 (@moliyu/agent-core)，可将 command/args 替换为 npx：
+   command: "npx"
+   args: ["-y", "-p", "@moliyu/agent-core", "agent-core", "mcp"]
+
+可选：在 oasis.config.json 中填写 editor.url / editor.username / editor.password 后，调用 launch_browser 即可自动打开 IDE 并登录。
 `);
 
   return { targetDir };

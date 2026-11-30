@@ -8,6 +8,248 @@ export interface OpenBlankCanvasResult {
 
 export interface OpenBlankCanvasOptions {
   editorUrl?: string;
+  editorUsername?: string;
+  editorPassword?: string;
+}
+
+export interface EnsureIdeReadyResult {
+  navigated: boolean;
+  loggedIn: boolean;
+  bridgeReady: boolean;
+  currentUrl: string;
+}
+
+async function navigateAndWait(pageBridge: PageBridge, url: string): Promise<void> {
+  try {
+    await pageBridge.connection.send("Page.navigate", { url });
+  } catch {
+    await pageBridge.evaluate(`location.href = ${JSON.stringify(url)}`);
+  }
+  await new Promise((r) => setTimeout(r, 1500));
+  await pageBridge.waitForFunction(
+    "Boolean(document.body && document.readyState !== 'loading')",
+    { timeoutMs: 15000 }
+  );
+}
+
+/**
+ * 确保当前浏览器标签页已导航到 Oasis IDE 并完成登录（若配置了 editorUrl / editorUsername / editorPassword）。
+ * 若页面存在验证码或二次验证，会立即停止并提示用户手动完成，不会尝试绕过。
+ */
+export async function ensureIdeReady(
+  pageBridge: PageBridge,
+  options: OpenBlankCanvasOptions = {}
+): Promise<EnsureIdeReadyResult> {
+  let navigated = false;
+  let loggedIn = false;
+
+  const initialState = await pageBridge
+    .evaluate<{ href: string; bridgeReady: boolean }>(`(() => {
+      const b = window.__OASIS_UI_EDITOR_BRIDGE__;
+      const avail = b && typeof b.getAvailability === 'function' ? b.getAvailability() : null;
+      return {
+        href: location.href || '',
+        bridgeReady: Boolean(avail && avail.ok && avail.data && avail.data.available),
+      };
+    })()`)
+    .catch(() => ({ href: "about:blank", bridgeReady: false }));
+
+  if (initialState.bridgeReady) {
+    return {
+      navigated: false,
+      loggedIn: false,
+      bridgeReady: true,
+      currentUrl: initialState.href,
+    };
+  }
+
+  // 1. 若当前停留在空白页，自动导航到配置的 editorUrl
+  if (!initialState.href || initialState.href === "about:blank" || initialState.href.startsWith("about:")) {
+    if (!options.editorUrl) {
+      throw new Error(
+        "当前浏览器停留在空白页，且 oasis.config.json 未配置 editor.url。请先在 oasis.config.json 中配置 editor.url（以及可选的 editor.username / editor.password），或在已打开的 Chrome 窗口中手动访问 Oasis IDE。"
+      );
+    }
+    await navigateAndWait(pageBridge, options.editorUrl);
+    navigated = true;
+  }
+
+  // 2. 等待 SPA 初始挂载完成（出现登录框、IDE 菜单或画布 Bridge，最多 10 秒）
+  const waitSpinStart = Date.now();
+  while (Date.now() - waitSpinStart < 10000) {
+    const settled = await pageBridge
+      .evaluate<boolean>(`(() => {
+        const isVisible = (el) => {
+          if (!el) return false;
+          const r = el.getBoundingClientRect();
+          return r.width > 0 && r.height > 0;
+        };
+        const hasPwd = Array.from(document.querySelectorAll('input[type="password"]')).some(isVisible);
+        const hasMenu = Boolean(document.querySelector('.menubar_projectMenu__6e2_s, .p-menubar'));
+        const hasBridge = Boolean(window.__OASIS_UI_EDITOR_BRIDGE__);
+        return hasPwd || hasMenu || hasBridge;
+      })()`)
+      .catch(() => false);
+    if (settled) break;
+    await new Promise((r) => setTimeout(r, 300));
+  }
+
+  // 3. 检测是否处于登录页面
+  const loginCheck = await pageBridge.evaluate<{
+    isLoginPage: boolean;
+    hasCaptcha: boolean;
+    href: string;
+  }>(`(() => {
+    const isVisible = (el) => {
+      if (!el) return false;
+      const r = el.getBoundingClientRect();
+      const s = window.getComputedStyle(el);
+      return r.width > 0 && r.height > 0 && s.visibility !== 'hidden' && s.display !== 'none';
+    };
+    const pwd = Array.from(document.querySelectorAll('input[type="password"]')).find(isVisible);
+    const hasCaptcha = Boolean(
+      document.querySelector('[class*="SliderCaptcha" i], [class*="ImageVerificationCode" i], input[name="code"], input[placeholder*="验证码"]')
+    );
+    return {
+      isLoginPage: Boolean(pwd),
+      hasCaptcha,
+      href: location.href || '',
+    };
+  })()`);
+
+  if (loginCheck.isLoginPage) {
+    if (!options.editorUsername || !options.editorPassword) {
+      throw new Error(
+        "当前处于 Oasis IDE 登录页，但 oasis.config.json 未配置 editor.username / editor.password。请补充配置后重试，或在已打开的 Chrome 窗口中手动完成登录。"
+      );
+    }
+
+    if (loginCheck.hasCaptcha) {
+      throw new Error(
+        "当前登录页包含图形/滑块验证码，请先在已打开的 Chrome 窗口中手动完成验证并登录。"
+      );
+    }
+
+    const fillResult = await pageBridge.evaluate<{ ok: boolean; reason?: string }>(`(() => {
+      const isVisible = (el) => {
+        if (!el) return false;
+        const r = el.getBoundingClientRect();
+        const s = window.getComputedStyle(el);
+        return r.width > 0 && r.height > 0 && s.visibility !== 'hidden' && s.display !== 'none';
+      };
+
+      const pwdInput = Array.from(document.querySelectorAll('input[type="password"]')).find(isVisible);
+      if (!pwdInput) return { ok: false, reason: "未找到可见的密码输入框" };
+
+      const form = pwdInput.closest('form') || document;
+      const userInput =
+        form.querySelector('input[autocomplete="username"]') ||
+        form.querySelector('input[name="username"], input[name="account"], input[name="userName"], input#username, input#account') ||
+        Array.from(form.querySelectorAll('input[type="text"], input:not([type])')).find(
+          (el) => isVisible(el) && el !== pwdInput
+        );
+
+      if (!userInput) return { ok: false, reason: "未找到可见的用户名输入框" };
+
+      const setReactValue = (el, val) => {
+        el.focus();
+        const proto = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value');
+        if (proto && proto.set) {
+          proto.set.call(el, val);
+        } else {
+          el.value = val;
+        }
+        el.dispatchEvent(new Event('input', { bubbles: true }));
+        el.dispatchEvent(new Event('change', { bubbles: true }));
+      };
+
+      setReactValue(userInput, ${JSON.stringify(options.editorUsername)});
+      setReactValue(pwdInput, ${JSON.stringify(options.editorPassword)});
+
+      const findSubmitBtn = (root) =>
+        root.querySelector('button[type="submit"]') ||
+        Array.from(root.querySelectorAll('button')).find((btn) =>
+          /^(登\\s*录|login|sign\\s*in|submit)$/i.test((btn.innerText || '').trim())
+        );
+
+      const submitBtn = findSubmitBtn(form) || (form !== document ? findSubmitBtn(document) : null);
+
+      if (!submitBtn) return { ok: false, reason: "未找到登录提交按钮" };
+      submitBtn.click();
+      return { ok: true };
+    })()`);
+
+    if (!fillResult.ok) {
+      throw new Error(`自动登录失败: ${fillResult.reason}`);
+    }
+
+    // 4. 轮询等待登录跳转或错误提示（最多 15 秒）
+    const loginStart = Date.now();
+    while (Date.now() - loginStart < 15000) {
+      await new Promise((r) => setTimeout(r, 500));
+      const status = await pageBridge
+        .evaluate<{
+          stillLogin: boolean;
+          errorMsg: string;
+          hasTwoFactor: boolean;
+          href: string;
+        }>(`(() => {
+          const isVisible = (el) => {
+            if (!el) return false;
+            const r = el.getBoundingClientRect();
+            return r.width > 0 && r.height > 0;
+          };
+          const pwd = Array.from(document.querySelectorAll('input[type="password"]')).find(isVisible);
+          const errEl = document.querySelector('.ant-message-error, .ant-form-item-explain-error, .ant-alert-error');
+          const twoFactorEl = document.querySelector('input[name="otpCode"], input[placeholder*="验证码"]');
+          return {
+            stillLogin: Boolean(pwd) || location.pathname.includes('/login'),
+            errorMsg: errEl ? (errEl.innerText || '').trim() : '',
+            hasTwoFactor: Boolean(twoFactorEl && isVisible(twoFactorEl)),
+            href: location.href || '',
+          };
+        })()`)
+        .catch(() => ({ stillLogin: true, errorMsg: "", hasTwoFactor: false, href: "" }));
+
+      if (status.hasTwoFactor) {
+        throw new Error(
+          "登录触发了二次验证（短信/邮箱验证码），请在已打开的 Chrome 窗口中手动完成验证。"
+        );
+      }
+      if (status.errorMsg) {
+        throw new Error(`自动登录失败: ${status.errorMsg}`);
+      }
+      if (!status.stillLogin) {
+        loggedIn = true;
+        await new Promise((r) => setTimeout(r, 1000));
+        break;
+      }
+    }
+
+    if (!loggedIn) {
+      throw new Error(
+        "自动登录超时（15秒内未离开登录页），请检查 oasis.config.json 中的 editor.username / editor.password 是否正确，或在浏览器中查看登录状态。"
+      );
+    }
+  }
+
+  const finalState = await pageBridge
+    .evaluate<{ href: string; bridgeReady: boolean }>(`(() => {
+      const b = window.__OASIS_UI_EDITOR_BRIDGE__;
+      const avail = b && typeof b.getAvailability === 'function' ? b.getAvailability() : null;
+      return {
+        href: location.href || '',
+        bridgeReady: Boolean(avail && avail.ok && avail.data && avail.data.available),
+      };
+    })()`)
+    .catch(() => ({ href: "", bridgeReady: false }));
+
+  return {
+    navigated,
+    loggedIn,
+    bridgeReady: finalState.bridgeReady,
+    currentUrl: finalState.href,
+  };
 }
 
 /**
@@ -18,18 +260,8 @@ export async function openBlankCanvas(
   pageBridge: PageBridge,
   options: OpenBlankCanvasOptions = {}
 ): Promise<OpenBlankCanvasResult> {
-  // 0. 若当前页面仍停留在空白页 (about:blank)，仅在配置了 editorUrl 时自动导航；否则提示用户打开并登录 IDE
-  const currentHref = await pageBridge.evaluate<string>("location.href").catch(() => "about:blank");
-  if (currentHref.startsWith("about:") || currentHref === "" || currentHref === "about:blank") {
-    if (!options.editorUrl) {
-      throw new Error(
-        "当前浏览器停留在空白页，且 oasis.config.json 未配置 editorUrl。请先在已打开的 Chrome 窗口中访问对应的 Oasis IDE 地址并完成登录，或在 oasis.config.json 中配置 editorUrl 后重试。"
-      );
-    }
-    await pageBridge.evaluate(`location.href = ${JSON.stringify(options.editorUrl)}`);
-    await new Promise((r) => setTimeout(r, 2500));
-    await pageBridge.waitForFunction("Boolean(document.body)", { timeoutMs: 15000 });
-  }
+  // 0. 若当前页面停留在空白页或登录页，按配置自动打开 editorUrl 并登录
+  await ensureIdeReady(pageBridge, options);
 
   // 1. 检查当前是否已经停留在工作空间面板（已有“新建空白页面”在视口中）
   const isOpPanel = await pageBridge.evaluate<boolean>(`(() => {
@@ -148,4 +380,326 @@ export async function openBlankCanvas(
   }
 
   throw new Error("点击【新建空白页面】后，画布 Bridge 未能在 15 秒内就绪，请检查画布渲染状态");
+}
+
+export interface SavePageOptions {
+  name?: string;
+  saveAs?: boolean;
+}
+
+export interface SavePageResult {
+  success: boolean;
+  id: string;
+  name: string;
+  saveAs: boolean;
+  message: string;
+}
+
+/**
+ * 在当前 Oasis IDE 画布中自动保存页面（或另存为新页面），返回保存后的页面 ID 与名称。
+ */
+export async function savePage(
+  pageBridge: PageBridge,
+  options: SavePageOptions = {}
+): Promise<SavePageResult> {
+  const sessionBefore = await pageBridge.evaluate<{
+    hasBridge: boolean;
+    pageId: string;
+    pageName: string;
+  }>(`(() => {
+    const b = window.__OASIS_UI_EDITOR_BRIDGE__;
+    if (!b || typeof b.getSession !== "function") {
+      return { hasBridge: false, pageId: "", pageName: "" };
+    }
+    const page = b.getSession()?.data?.page || {};
+    return {
+      hasBridge: true,
+      pageId: String(page.id || ""),
+      pageName: String(page.name || ""),
+    };
+  })()`);
+
+  if (!sessionBefore.hasBridge) {
+    throw new Error("当前未处于 Oasis IDE 画布中（__OASIS_UI_EDITOR_BRIDGE__ 未就绪），无法保存页面。");
+  }
+
+  const preferSaveAs = Boolean(options.saveAs);
+  const targetName = (options.name || sessionBefore.pageName || "").trim();
+
+  // 0. 清理可能残留的「保存新页面」弹窗，避免干扰右键菜单与弹窗状态判断
+  await pageBridge
+    .evaluate(`(() => {
+      const staleInput = document.querySelector('[role="dialog"] input#saveAsPage\\\\.name');
+      const staleDialog = staleInput?.closest('[role="dialog"]');
+      const closeBtn = staleDialog?.querySelector('button[aria-label="Close"], .p-dialog-header-close');
+      if (closeBtn instanceof HTMLElement) closeBtn.click();
+    })()`)
+    .catch(() => {});
+
+  // 1. 在画布根节点或主视口上派发右键菜单
+  const menuOpened = await pageBridge.evaluate<{ ok: boolean; items: string[]; reason?: string }>(`(async () => {
+    const targetEl =
+      document.querySelector(".tz-page-root") ||
+      document.querySelector('[class^="MainViewport_contextWrapper"]') ||
+      document.querySelector('[class*="MainViewport_contextWrapper"]');
+    if (!targetEl) {
+      return { ok: false, items: [], reason: "未找到画布根节点 (.tz-page-root / MainViewport_contextWrapper)" };
+    }
+    const r = targetEl.getBoundingClientRect();
+    const clientX = Math.max(10, Math.round(r.x + 30));
+    const clientY = Math.max(10, Math.round(r.y + 20));
+    targetEl.dispatchEvent(
+      new MouseEvent("contextmenu", {
+        bubbles: true,
+        cancelable: true,
+        button: 2,
+        clientX,
+        clientY,
+      })
+    );
+    await new Promise((r) => setTimeout(r, 220));
+    const items = Array.from(document.querySelectorAll('.p-contextmenu [role="menuitem"]'))
+      .filter((el) => el.getClientRects().length > 0)
+      .map((el) => (el.innerText || "").trim());
+    return { ok: items.length > 0, items };
+  })()`);
+
+  if (!menuOpened.ok) {
+    throw new Error(menuOpened.reason || "未能打开画布右键保存菜单");
+  }
+
+  // 2. 点击「保存此页面」/「保存」或「保存新页面」
+  const clickItem = await pageBridge.evaluate<{ ok: boolean; mode: "save" | "saveAs"; reason?: string }>(`(async () => {
+    const items = Array.from(document.querySelectorAll('.p-contextmenu [role="menuitem"]'))
+      .filter((el) => el.getClientRects().length > 0);
+    const getText = (el) => (el.innerText || el.textContent || "").trim();
+    const saveAsItem = items.find((el) => {
+      const t = getText(el);
+      return t.includes("保存新页面") || t.includes("另存为新页面");
+    });
+    const saveItem = items.find((el) => {
+      const t = getText(el);
+      return t.includes("保存此页面") || t === "保存";
+    });
+    const preferSaveAs = ${JSON.stringify(preferSaveAs)};
+    const isEnabled = (el) =>
+      !el.classList.contains("p-disabled") && el.getAttribute("aria-disabled") !== "true";
+    const target = preferSaveAs
+      ? (saveAsItem || saveItem)
+      : (saveItem && isEnabled(saveItem) ? saveItem : (saveAsItem || saveItem));
+    if (!target) {
+      return {
+        ok: false,
+        mode: preferSaveAs ? "saveAs" : "save",
+        reason: "右键菜单中未找到保存选项，当前菜单项: " + items.map(getText).join(" | "),
+      };
+    }
+    const mode = target === saveAsItem ? "saveAs" : "save";
+    const clickEl = target.querySelector('[data-pc-section="content"], .p-menuitem-link') || target;
+    clickEl.click();
+    await new Promise((r) => setTimeout(r, 320));
+    return { ok: true, mode };
+  })()`);
+
+  if (!clickItem.ok) {
+    throw new Error(clickItem.reason || "点击右键保存菜单项失败");
+  }
+
+  // 3. 若触发了「保存新页面 / 另存为新页面」弹窗，填入页面名称并点击保存（若重名则自动追加后缀重试）
+  let finalTargetName = targetName;
+  if (clickItem.mode === "saveAs") {
+    if (!targetName) {
+      throw new Error("当前页面需要另存为新页面，但未提供页面名称 `name`。");
+    }
+
+    // 等待弹窗挂载（React 渲染偶发超过 320ms）
+    const waitDialogStart = Date.now();
+    let inputReady = false;
+    while (Date.now() - waitDialogStart < 2500) {
+      inputReady = await pageBridge
+        .evaluate<boolean>(`Boolean(document.getElementById("saveAsPage.name"))`)
+        .catch(() => false);
+      if (inputReady) break;
+      await new Promise((r) => setTimeout(r, 150));
+    }
+    if (!inputReady) {
+      throw new Error("未找到保存页面弹窗中的名称输入框 (#saveAsPage.name)");
+    }
+
+    const submitSaveAsName = async (
+      candidateName: string
+    ): Promise<{ ok: boolean; duplicateError?: boolean }> => {
+      const submitRes = await pageBridge.evaluate<{
+        ok: boolean;
+        duplicateError?: boolean;
+        reason?: string;
+      }>(`(async () => {
+        const nameInput = document.getElementById("saveAsPage.name");
+        if (!nameInput) {
+          return { ok: false, reason: "未找到保存页面弹窗中的名称输入框 (#saveAsPage.name)" };
+        }
+        const proto = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value");
+        if (proto && proto.set) {
+          proto.set.call(nameInput, ${JSON.stringify(candidateName)});
+        } else {
+          nameInput.value = ${JSON.stringify(candidateName)};
+        }
+        nameInput.dispatchEvent(new Event("input", { bubbles: true }));
+        nameInput.dispatchEvent(new Event("change", { bubbles: true }));
+        await new Promise((r) => setTimeout(r, 450));
+
+        const dialog = nameInput.closest('[role="dialog"]');
+        const dialogText = dialog ? (dialog.innerText || "") : "";
+        const isDuplicate =
+          dialogText.includes("已存在") ||
+          dialogText.includes("不能覆盖已有页面") ||
+          dialogText.includes("名称重复");
+        const saveBtn = dialog
+          ? Array.from(dialog.querySelectorAll("button")).find((b) => (b.innerText || "").trim() === "保存")
+          : null;
+        if (!saveBtn) {
+          return { ok: false, reason: "未找到弹窗中的【保存】按钮" };
+        }
+        if (saveBtn.disabled) {
+          if (isDuplicate) {
+            return { ok: false, duplicateError: true };
+          }
+          return { ok: false, reason: "弹窗中的【保存】按钮处于禁用状态，请检查页面名称是否合法或重复" };
+        }
+        saveBtn.click();
+        return { ok: true };
+      })()`);
+
+      if (!submitRes.ok && !submitRes.duplicateError) {
+        throw new Error(submitRes.reason || "保存新页面弹窗提交失败");
+      }
+      return submitRes;
+    };
+
+    let renameAttempt = 0;
+    let submitState = await submitSaveAsName(finalTargetName);
+    while (submitState.duplicateError && renameAttempt < 3) {
+      renameAttempt += 1;
+      const suffix = `${Date.now().toString(36).slice(-4)}${renameAttempt > 1 ? `_${renameAttempt}` : ""}`;
+      finalTargetName = `${targetName}_${suffix}`;
+      submitState = await submitSaveAsName(finalTargetName);
+    }
+    if (submitState.duplicateError) {
+      throw new Error(`页面名称「${targetName}」重复且自动重命名重试 3 次后仍冲突，请手动指定唯一名称。`);
+    }
+
+    // 4. 轮询等待保存完成；若提交后才出现重名校验提示，也继续自动追加后缀重试
+    const startTime = Date.now();
+    while (Date.now() - startTime < 15000) {
+      await new Promise((r) => setTimeout(r, 400));
+      const state = await pageBridge
+        .evaluate<{
+          pageId: string;
+          pageName: string;
+          dialogOpen: boolean;
+          duplicateError: boolean;
+        }>(`(() => {
+          const page = window.__OASIS_UI_EDITOR_BRIDGE__?.getSession?.()?.data?.page || {};
+          const nameInput = document.querySelector('[role="dialog"] input#saveAsPage\\\\.name');
+          const dialog = nameInput?.closest('[role="dialog"]');
+          const dialogText = dialog ? (dialog.innerText || "") : "";
+          const duplicateError =
+            Boolean(dialog) &&
+            (dialogText.includes("已存在") ||
+              dialogText.includes("不能覆盖已有页面") ||
+              dialogText.includes("名称重复"));
+          return {
+            pageId: String(page.id || ""),
+            pageName: String(page.name || ""),
+            dialogOpen: Boolean(nameInput),
+            duplicateError,
+          };
+        })()`)
+        .catch(() => ({ pageId: "", pageName: "", dialogOpen: false, duplicateError: false }));
+
+      if (state.duplicateError && renameAttempt < 3) {
+        renameAttempt += 1;
+        const suffix = `${Date.now().toString(36).slice(-4)}${renameAttempt > 1 ? `_${renameAttempt}` : ""}`;
+        finalTargetName = `${targetName}_${suffix}`;
+        await submitSaveAsName(finalTargetName);
+        continue;
+      }
+
+      if (!state.dialogOpen) {
+        const savedName = finalTargetName;
+        let resolvedId = state.pageId;
+        if (!resolvedId && pageBridge.networkMonitor) {
+          const recentPosts = pageBridge.networkMonitor.listEntries({
+            urlFilter: "pages",
+            method: "POST",
+            limit: 5,
+          });
+          for (const entry of recentPosts) {
+            if (!entry.finished || entry.failed) continue;
+            const detail = await pageBridge.networkMonitor
+              .getEntryDetail(entry.requestId)
+              .catch(() => null);
+            if (!detail?.responseBody) continue;
+            try {
+              const parsed = JSON.parse(detail.responseBody);
+              const candidateId =
+                parsed?.data?.id ||
+                parsed?.data?.Id ||
+                parsed?.data?.pagesId ||
+                parsed?.data?.PagesId ||
+                parsed?.id ||
+                parsed?.Id;
+              if (candidateId) {
+                resolvedId = String(candidateId);
+                break;
+              }
+            } catch {
+              // ignore non-JSON
+            }
+          }
+        }
+        return {
+          success: true,
+          id: resolvedId,
+          name: savedName,
+          saveAs: true,
+          message:
+            savedName !== targetName
+              ? `原页面名称「${targetName}」已存在，已自动重命名为「${savedName}」并另存为成功${resolvedId ? ` (id: ${resolvedId})` : ""}`
+              : `页面已另存为成功 (${resolvedId ? `id: ${resolvedId}, ` : ""}name: ${savedName})`,
+        };
+      }
+    }
+
+    throw new Error("页面保存超时（15秒内未获取到保存后的页面 ID），请检查 IDE 页面是否有校验错误提示。");
+  }
+
+  // 4. 非另存为（覆盖更新当前已有页面）：轮询等待弹窗关闭与保存完成
+  const startTime = Date.now();
+  while (Date.now() - startTime < 10000) {
+    await new Promise((r) => setTimeout(r, 400));
+    const state = await pageBridge
+      .evaluate<{ pageId: string; pageName: string; dialogOpen: boolean }>(`(() => {
+        const page = window.__OASIS_UI_EDITOR_BRIDGE__?.getSession?.()?.data?.page || {};
+        const dialogOpen = Boolean(document.querySelector('[role="dialog"] input#saveAsPage\\\\.name'));
+        return {
+          pageId: String(page.id || ""),
+          pageName: String(page.name || ""),
+          dialogOpen,
+        };
+      })()`)
+      .catch(() => ({ pageId: "", pageName: "", dialogOpen: false }));
+
+    if (!state.dialogOpen) {
+      return {
+        success: true,
+        id: state.pageId || sessionBefore.pageId,
+        name: state.pageName || finalTargetName,
+        saveAs: false,
+        message: `页面已保存成功 (id: ${state.pageId || sessionBefore.pageId || "existing"}, name: ${state.pageName || finalTargetName})`,
+      };
+    }
+  }
+
+  throw new Error("页面保存超时（10秒内未获取到保存后的页面 ID），请检查 IDE 页面是否有校验错误提示。");
 }

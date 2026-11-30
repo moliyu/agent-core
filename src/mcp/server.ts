@@ -11,7 +11,7 @@ import { zodToJsonSchema } from "zod-to-json-schema";
 import { OasisAgentCore, isNonEditorTarget } from "../index.js";
 import { OasisEditorBridge } from "../bridge/oasis-editor-bridge.js";
 import { PageBridge } from "../bridge/page-bridge.js";
-import { openBlankCanvas } from "../bridge/ide-actions.js";
+import { openBlankCanvas, ensureIdeReady } from "../bridge/ide-actions.js";
 import { allOasisTools } from "../tools/oasis-editor-tools.js";
 import { allGitHubTools } from "../tools/github-issue-tools.js";
 import { WorkspaceContext } from "../workspace/context.js";
@@ -47,6 +47,17 @@ export async function startMcpServer(options: McpServerOptions = {}): Promise<vo
 
   let pageBridgeInstance: PageBridge | null = null;
   let editorBridge: OasisEditorBridge | null = null;
+  const targetBridges = new Map<string, PageBridge>();
+  let mutationQueue: Promise<void> = Promise.resolve();
+
+  function enqueueEditorMutation<T>(fn: () => Promise<T>): Promise<T> {
+    const run = mutationQueue.then(fn, fn);
+    mutationQueue = run.then(
+      () => undefined,
+      () => undefined
+    );
+    return run;
+  }
 
   const getLastTargetStatePath = () =>
     path.join(os.tmpdir(), `oasis-agent-last-target-${getPort()}.json`);
@@ -103,7 +114,7 @@ export async function startMcpServer(options: McpServerOptions = {}): Promise<vo
       await ChromeLauncher.ensureRunning({
         port,
         userDataDir: workspace.getUserDataDir(),
-        targetUrl: workspace.config.editorUrl || "about:blank",
+        targetUrl: workspace.config.editor.url || "about:blank",
       }).catch((e) => {
         console.error(`[oasis-agent-core] 自动启动 Chrome 提示: ${e.message}`);
       });
@@ -135,6 +146,79 @@ export async function startMcpServer(options: McpServerOptions = {}): Promise<vo
     return pageBridgeInstance;
   }
 
+  async function getPageBridgeForTarget(targetId?: string, targetUrlMatch?: string): Promise<PageBridge> {
+    if (!targetId && !targetUrlMatch) {
+      return getOrInitPageBridge();
+    }
+
+    const cacheKey = targetId ? `id:${targetId}` : `match:${targetUrlMatch}`;
+    const cached = targetBridges.get(cacheKey);
+    if (cached) {
+      try {
+        const ok = await cached.evaluate<boolean>("Boolean(window)");
+        if (ok) return cached;
+      } catch {
+        try {
+          cached.connection.close();
+        } catch {
+          // ignore
+        }
+        targetBridges.delete(cacheKey);
+      }
+    }
+
+    const port = getPort();
+    if (options.autoLaunchBrowser !== false) {
+      await ChromeLauncher.ensureRunning({
+        port,
+        userDataDir: workspace.getUserDataDir(),
+        targetUrl: workspace.config.editor.url || "about:blank",
+      }).catch((e) => {
+        console.error(`[oasis-agent-core] 自动启动 Chrome 提示: ${e.message}`);
+      });
+    }
+
+    const bridge = await OasisAgentCore.connect({
+      port,
+      preferredTargetId: targetId,
+      includeNonEditor: true,
+      targetFilter: (target) => {
+        if (targetId) return target.id === targetId;
+        if (targetUrlMatch) {
+          const needle = targetUrlMatch.toLowerCase();
+          return (
+            target.url.toLowerCase().includes(needle) ||
+            target.title.toLowerCase().includes(needle)
+          );
+        }
+        return false;
+      },
+    });
+
+    if (targetId && bridge.targetId !== targetId) {
+      try {
+        bridge.connection.close();
+      } catch {
+        // ignore
+      }
+      throw new Error(`未找到指定的浏览器标签页 targetId: ${targetId}`);
+    }
+    if (
+      targetUrlMatch &&
+      !bridge.targetUrl?.toLowerCase().includes(targetUrlMatch.toLowerCase())
+    ) {
+      try {
+        bridge.connection.close();
+      } catch {
+        // ignore
+      }
+      throw new Error(`未找到匹配 "${targetUrlMatch}" 的浏览器标签页`);
+    }
+
+    targetBridges.set(cacheKey, bridge);
+    return bridge;
+  }
+
   async function getOrInitEditor(): Promise<OasisEditorBridge> {
     if (editorBridge) {
       try {
@@ -163,6 +247,29 @@ export async function startMcpServer(options: McpServerOptions = {}): Promise<vo
         saveLastTargetId(pageBridge.targetId, pageBridge.targetUrl);
         return editorBridge;
       } catch {
+        // 若配置了 editorUrl 或登录凭据，尝试自动打开 IDE 并登录
+        if (
+          attempt === 0 &&
+          (workspace.config.editor.url ||
+            (workspace.config.editor.username && workspace.config.editor.password))
+        ) {
+          const ideRes = await ensureIdeReady(pageBridge, {
+            editorUrl: workspace.config.editor.url,
+            editorUsername: workspace.config.editor.username,
+            editorPassword: workspace.config.editor.password,
+          });
+          if (ideRes.bridgeReady) {
+            editorBridge = candidate;
+            saveLastTargetId(pageBridge.targetId, pageBridge.targetUrl);
+            return editorBridge;
+          }
+          if (ideRes.navigated || ideRes.loggedIn) {
+            saveLastTargetId(pageBridge.targetId, ideRes.currentUrl || pageBridge.targetUrl);
+            throw new Error(
+              "已自动打开并登录 Oasis IDE，但当前尚未进入具体画布。请调用 [open_blank_canvas] 自动新建空白页面，或手动进入画布后再重试。"
+            );
+          }
+        }
         if (pageBridge.targetId) {
           triedIds.push(pageBridge.targetId);
         }
@@ -233,8 +340,11 @@ export async function startMcpServer(options: McpServerOptions = {}): Promise<vo
       }
 
       if (tool.requiresPageOnly) {
-        const pageBridge = await getOrInitPageBridge();
         const validatedArgs = tool.parameters.parse(args ?? {});
+        const pageBridge = await getPageBridgeForTarget(
+          validatedArgs?.targetId,
+          validatedArgs?.urlMatch
+        );
         const result = await tool.execute(
           new OasisEditorBridge(pageBridge),
           validatedArgs,
@@ -251,13 +361,19 @@ export async function startMcpServer(options: McpServerOptions = {}): Promise<vo
       }
 
       if (name === "open_blank_canvas") {
-        const pageBridge = await getOrInitPageBridge();
-        const res = await openBlankCanvas(pageBridge, {
-          editorUrl: workspace.config.editorUrl,
+        const res = await enqueueEditorMutation(async () => {
+          const pageBridge = await getOrInitPageBridge();
+          await pageBridge.activate();
+          const out = await openBlankCanvas(pageBridge, {
+            editorUrl: workspace.config.editor.url,
+            editorUsername: workspace.config.editor.username,
+            editorPassword: workspace.config.editor.password,
+          });
+          editorBridge = new OasisEditorBridge(pageBridge);
+          await editorBridge.waitForReady(15000);
+          saveLastTargetId(pageBridge.targetId, pageBridge.targetUrl);
+          return out;
         });
-        editorBridge = new OasisEditorBridge(pageBridge);
-        await editorBridge.waitForReady(15000);
-        saveLastTargetId(pageBridge.targetId, pageBridge.targetUrl);
         return {
           content: [
             {
@@ -268,9 +384,25 @@ export async function startMcpServer(options: McpServerOptions = {}): Promise<vo
         };
       }
 
-      const editor = await getOrInitEditor();
       const validatedArgs = tool.parameters.parse(args ?? {});
-      const result = await tool.execute(editor, validatedArgs, { workspace });
+      const isMutationTool =
+        name === "edit_ui_tree" || name === "batch_edit_ui_tree" || name === "save_page";
+      const shouldActivateCanvas = isMutationTool || name === "click_ui_element";
+      const result = isMutationTool
+        ? await enqueueEditorMutation(async () => {
+            const editor = await getOrInitEditor();
+            if (shouldActivateCanvas) {
+              await editor.pageBridge.activate();
+            }
+            return await tool.execute(editor, validatedArgs, { workspace });
+          })
+        : await (async () => {
+            const editor = await getOrInitEditor();
+            if (shouldActivateCanvas) {
+              await editor.pageBridge.activate();
+            }
+            return await tool.execute(editor, validatedArgs, { workspace });
+          })();
       return {
         content: [
           {
