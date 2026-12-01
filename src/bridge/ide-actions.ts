@@ -385,6 +385,8 @@ export async function openBlankCanvas(
 export interface SavePageOptions {
   name?: string;
   saveAs?: boolean;
+  /** 当编辑已有页面出现服务端与本地元数据版本不一致时，是否自动同步 localStorage 元数据版本并刷新重存（默认 true） */
+  autoSyncMetadataVersion?: boolean;
 }
 
 export interface SavePageResult {
@@ -393,6 +395,93 @@ export interface SavePageResult {
   name: string;
   saveAs: boolean;
   message: string;
+  metadataSynced?: {
+    from: number;
+    to: number;
+  };
+}
+
+/**
+ * 解析 Oasis IDE「保存此页面」弹窗中的元数据版本不一致报错。
+ * 示例：已保存的页面 "" 的元数据版本 (7) 和当前版本 (5) 不一致
+ */
+export function parseMetadataVersionMismatch(
+  text: string
+): { remoteVersion: number; localVersion: number } | null {
+  if (!text) return null;
+  const zhMatch = text.match(/元数据版本\s*[（(]\s*(\d+)\s*[）)]\s*和当前版本\s*[（(]\s*(\d+)\s*[）)]\s*不一致/);
+  if (zhMatch) {
+    return {
+      remoteVersion: Number(zhMatch[1]),
+      localVersion: Number(zhMatch[2]),
+    };
+  }
+  const enMatch = text.match(/metadata\s+version\s*\(\s*(\d+)\s*\).*current\s+version\s*\(\s*(\d+)\s*\)/i);
+  if (enMatch) {
+    return {
+      remoteVersion: Number(enMatch[1]),
+      localVersion: Number(enMatch[2]),
+    };
+  }
+  return null;
+}
+
+async function resolveSavedPageId(
+  pageBridge: PageBridge,
+  savedName: string,
+  fallbackId = ""
+): Promise<string> {
+  if (fallbackId) return fallbackId;
+
+  // 1. 优先从 networkMonitor 最近的 POST / GET /pages/page 响应体中提取 id
+  if (pageBridge.networkMonitor) {
+    const recentEntries = [
+      ...pageBridge.networkMonitor.listEntries({ urlFilter: "pages", method: "POST", limit: 5 }),
+      ...pageBridge.networkMonitor.listEntries({ urlFilter: "/pages/page", method: "GET", limit: 5 }),
+    ];
+    for (const entry of recentEntries) {
+      if (!entry.finished || entry.failed) continue;
+      const detail = await pageBridge.networkMonitor
+        .getEntryDetail(entry.requestId)
+        .catch(() => null);
+      if (!detail?.responseBody) continue;
+      try {
+        const parsed = JSON.parse(detail.responseBody);
+        const candidateId =
+          parsed?.data?.id ||
+          parsed?.data?.Id ||
+          parsed?.data?.pagesId ||
+          parsed?.data?.PagesId ||
+          parsed?.id ||
+          parsed?.Id;
+        if (candidateId) {
+          return String(candidateId);
+        }
+      } catch {
+        // ignore non-JSON
+      }
+    }
+  }
+
+  // 2. 兜底通过 IDE Bridge 携带 rid 查询 /pages/page
+  if (savedName) {
+    const fetchedId = await pageBridge
+      .evaluate<string>(`(async () => {
+        const b = window.__OASIS_UI_EDITOR_BRIDGE__;
+        if (!b || typeof b.request !== "function") return "";
+        const rid = typeof crypto !== "undefined" && crypto.randomUUID ? crypto.randomUUID() : String(Date.now());
+        const r = await b.request({
+          url: "/pages/page?name=" + encodeURIComponent(${JSON.stringify(savedName)}) + "&device=default&rid=" + encodeURIComponent(rid),
+          method: "GET",
+        }).catch(() => null);
+        const data = r?.data?.data?.data || r?.data?.data || r?.data || null;
+        return String(data?.id || data?.Id || r?.data?.id || "");
+      })()`)
+      .catch(() => "");
+    if (fetchedId) return fetchedId;
+  }
+
+  return "";
 }
 
 /**
@@ -401,6 +490,14 @@ export interface SavePageResult {
 export async function savePage(
   pageBridge: PageBridge,
   options: SavePageOptions = {}
+): Promise<SavePageResult> {
+  return await savePageInternal(pageBridge, options, false);
+}
+
+async function savePageInternal(
+  pageBridge: PageBridge,
+  options: SavePageOptions,
+  alreadySyncedMetadata: boolean
 ): Promise<SavePageResult> {
   const sessionBefore = await pageBridge.evaluate<{
     hasBridge: boolean;
@@ -426,13 +523,19 @@ export async function savePage(
   const preferSaveAs = Boolean(options.saveAs);
   const targetName = (options.name || sessionBefore.pageName || "").trim();
 
-  // 0. 清理可能残留的「保存新页面」弹窗，避免干扰右键菜单与弹窗状态判断
+  // 0. 清理可能残留的「保存新页面 / 保存此页面」弹窗及旧错误 Toast，并等待弹窗 250ms 卸载动画完成
   await pageBridge
-    .evaluate(`(() => {
+    .evaluate(`(async () => {
+      document.querySelectorAll(".p-toast-icon-close").forEach((b) => {
+        if (b instanceof HTMLElement) b.click();
+      });
       const staleInput = document.querySelector('[role="dialog"] input#saveAsPage\\\\.name');
       const staleDialog = staleInput?.closest('[role="dialog"]');
       const closeBtn = staleDialog?.querySelector('button[aria-label="Close"], .p-dialog-header-close');
-      if (closeBtn instanceof HTMLElement) closeBtn.click();
+      if (closeBtn instanceof HTMLElement) {
+        closeBtn.click();
+        await new Promise((r) => setTimeout(r, 350));
+      }
     })()`)
     .catch(() => {});
 
@@ -627,37 +730,7 @@ export async function savePage(
 
       if (!state.dialogOpen) {
         const savedName = finalTargetName;
-        let resolvedId = state.pageId;
-        if (!resolvedId && pageBridge.networkMonitor) {
-          const recentPosts = pageBridge.networkMonitor.listEntries({
-            urlFilter: "pages",
-            method: "POST",
-            limit: 5,
-          });
-          for (const entry of recentPosts) {
-            if (!entry.finished || entry.failed) continue;
-            const detail = await pageBridge.networkMonitor
-              .getEntryDetail(entry.requestId)
-              .catch(() => null);
-            if (!detail?.responseBody) continue;
-            try {
-              const parsed = JSON.parse(detail.responseBody);
-              const candidateId =
-                parsed?.data?.id ||
-                parsed?.data?.Id ||
-                parsed?.data?.pagesId ||
-                parsed?.data?.PagesId ||
-                parsed?.id ||
-                parsed?.Id;
-              if (candidateId) {
-                resolvedId = String(candidateId);
-                break;
-              }
-            } catch {
-              // ignore non-JSON
-            }
-          }
-        }
+        const resolvedId = await resolveSavedPageId(pageBridge, savedName, state.pageId);
         return {
           success: true,
           id: resolvedId,
@@ -674,32 +747,189 @@ export async function savePage(
     throw new Error("页面保存超时（15秒内未获取到保存后的页面 ID），请检查 IDE 页面是否有校验错误提示。");
   }
 
-  // 4. 非另存为（覆盖更新当前已有页面）：轮询等待弹窗关闭与保存完成
+  // 4. 非另存为（覆盖更新当前已有页面）：
+  // IDE 点击「保存此页面」后同样会弹出 <SaveAsPage> 确认弹窗（#saveAsPage.name 为 disabled），
+  // 需等待弹窗数据加载完毕、【保存】按钮启用后再点击保存，并检测元数据版本不一致等弹窗报错。
+  const waitUpdateDialogStart = Date.now();
+  let updateSubmitted = false;
+  while (Date.now() - waitUpdateDialogStart < 6000) {
+    const dialogState = await pageBridge
+      .evaluate<{
+        toastError: string;
+        dialogPresent: boolean;
+        saveBtnReady: boolean;
+        dialogError: string;
+      }>(`(() => {
+        const norm = (s) => String(s || "").replace(/\\s+/g, " ").trim();
+        const toastErrEl = Array.from(document.querySelectorAll(".p-toast-message-error, .p-toast-message")).find((el) => {
+          const t = norm(el.innerText);
+          return t.includes("锁定") || t.includes("错误") || el.classList.contains("p-toast-message-error");
+        });
+        const toastError = toastErrEl ? norm(toastErrEl.innerText) : "";
+        const dlg = Array.from(document.querySelectorAll('[role="dialog"]')).find(
+          (d) => d.getBoundingClientRect().width > 0 && ((d.innerText || "").includes("保存此页面") || Boolean(d.querySelector('input#saveAsPage\\\\.name')))
+        );
+        if (!dlg) {
+          return { toastError, dialogPresent: false, saveBtnReady: false, dialogError: "" };
+        }
+        const errEls = Array.from(dlg.querySelectorAll('[class*="errorMessage"]'))
+          .map((e) => norm(e.innerText))
+          .filter(Boolean);
+        const saveBtn = Array.from(dlg.querySelectorAll("button")).find(
+          (b) => norm(b.innerText) === "保存"
+        );
+        const saveBtnReady = Boolean(saveBtn && !saveBtn.disabled);
+        if (saveBtnReady) {
+          saveBtn.click();
+        }
+        return {
+          toastError,
+          dialogPresent: true,
+          saveBtnReady,
+          dialogError: errEls.join("；"),
+        };
+      })()`)
+      .catch(() => ({ toastError: "", dialogPresent: false, saveBtnReady: false, dialogError: "" }));
+
+    if (dialogState.toastError) {
+      throw new Error(`保存已有页面失败：${dialogState.toastError}`);
+    }
+    if (dialogState.dialogError) {
+      throw new Error(`保存已有页面失败：${dialogState.dialogError}`);
+    }
+    if (dialogState.saveBtnReady) {
+      updateSubmitted = true;
+      break;
+    }
+    await new Promise((r) => setTimeout(r, 250));
+  }
+
+  if (!updateSubmitted) {
+    throw new Error("点击「保存此页面」后未能触发弹窗【保存】按钮（弹窗未打开或【保存】按钮持续禁用），请检查页面锁定状态或校验提示。");
+  }
+
+  // 轮询等待更新保存完成；若出现「元数据版本不一致」，自动同步 localStorage 元数据版本并刷新保留画布重存
   const startTime = Date.now();
-  while (Date.now() - startTime < 10000) {
-    await new Promise((r) => setTimeout(r, 400));
+  while (Date.now() - startTime < 15000) {
+    await new Promise((r) => setTimeout(r, 350));
     const state = await pageBridge
-      .evaluate<{ pageId: string; pageName: string; dialogOpen: boolean }>(`(() => {
+      .evaluate<{
+        pageId: string;
+        pageName: string;
+        dialogOpen: boolean;
+        dialogError: string;
+      }>(`(() => {
+        const norm = (s) => String(s || "").replace(/\\s+/g, " ").trim();
         const page = window.__OASIS_UI_EDITOR_BRIDGE__?.getSession?.()?.data?.page || {};
-        const dialogOpen = Boolean(document.querySelector('[role="dialog"] input#saveAsPage\\\\.name'));
+        const dlg = Array.from(document.querySelectorAll('[role="dialog"]')).find(
+          (d) => d.getBoundingClientRect().width > 0 && ((d.innerText || "").includes("保存此页面") || Boolean(d.querySelector('input#saveAsPage\\\\.name')))
+        );
+        if (!dlg) {
+          return {
+            pageId: String(page.id || ""),
+            pageName: String(page.name || ""),
+            dialogOpen: false,
+            dialogError: "",
+          };
+        }
+        const errTexts = Array.from(dlg.querySelectorAll('[class*="errorMessage"]'))
+          .map((e) => norm(e.innerText))
+          .filter(Boolean);
+        const fullText = norm(dlg.innerText);
+        let dialogError = errTexts.join("；");
+        if (!dialogError && (fullText.includes("元数据版本") && fullText.includes("不一致"))) {
+          dialogError = fullText;
+        }
         return {
           pageId: String(page.id || ""),
           pageName: String(page.name || ""),
-          dialogOpen,
+          dialogOpen: true,
+          dialogError,
         };
       })()`)
-      .catch(() => ({ pageId: "", pageName: "", dialogOpen: false }));
+      .catch(() => ({ pageId: "", pageName: "", dialogOpen: false, dialogError: "" }));
+
+    if (state.dialogError) {
+      const mismatch = parseMetadataVersionMismatch(state.dialogError);
+      const allowAutoSync = options.autoSyncMetadataVersion !== false;
+      if (mismatch && allowAutoSync && !alreadySyncedMetadata) {
+        // 同步 localStorage["ui_editor.savedNodes"] 中的 ROOT.root.version 为服务端最新版本并刷新恢复画布
+        const synced = await pageBridge
+          .evaluate<{ ok: boolean; reason?: string }>(`(() => {
+            try {
+              const raw = localStorage.getItem("ui_editor.savedNodes");
+              if (!raw) return { ok: false, reason: "localStorage 中不存在 ui_editor.savedNodes" };
+              const saved = JSON.parse(raw);
+              const rootMeta = saved?.metadata?.nodes?.ROOT?.root;
+              if (!rootMeta || typeof rootMeta !== "object") {
+                return { ok: false, reason: "ui_editor.savedNodes 中缺少 ROOT 元数据" };
+              }
+              rootMeta.version = ${JSON.stringify(mismatch.remoteVersion)};
+              localStorage.setItem("ui_editor.savedNodes", JSON.stringify(saved));
+              location.reload();
+              return { ok: true };
+            } catch (e) {
+              return { ok: false, reason: String(e?.message || e) };
+            }
+          })()`)
+          .catch((e) => ({ ok: false, reason: String(e?.message || e) }));
+
+        if (!synced.ok) {
+          throw new Error(
+            `保存已有页面失败：${state.dialogError}（尝试自动同步元数据版本失败：${synced.reason || "未知原因"}）`
+          );
+        }
+
+        // 等待页面重新加载且 Bridge 就绪（最多 15 秒）
+        await new Promise((r) => setTimeout(r, 1200));
+        const reloadStart = Date.now();
+        let bridgeReady = false;
+        while (Date.now() - reloadStart < 15000) {
+          bridgeReady = await pageBridge
+            .evaluate<boolean>(`Boolean(window.__OASIS_UI_EDITOR_BRIDGE__?.getSession?.()?.ok && document.querySelector(".tz-page-root"))`)
+            .catch(() => false);
+          if (bridgeReady) break;
+          await new Promise((r) => setTimeout(r, 400));
+        }
+        if (!bridgeReady) {
+          throw new Error(
+            `检测到元数据版本不一致 (${mismatch.localVersion} -> ${mismatch.remoteVersion}) 并刷新同步画布后，IDE 未能在 15 秒内重新就绪，请检查浏览器状态后重试保存。`
+          );
+        }
+
+        // 等待 RTK Query 的账户与页面锁定状态 (usePageLockingInfo) 拉取落稳后再触发保存
+        await new Promise((r) => setTimeout(r, 1800));
+
+        const retryRes = await savePageInternal(pageBridge, options, true);
+        return {
+          ...retryRes,
+          metadataSynced: {
+            from: mismatch.localVersion,
+            to: mismatch.remoteVersion,
+          },
+          message: `检测到服务端元数据版本 (${mismatch.remoteVersion}) 与当前版本 (${mismatch.localVersion}) 不一致，已保留当前画布修改、自动同步元数据版本并重新保存成功 (${retryRes.id ? `id: ${retryRes.id}, ` : ""}name: ${retryRes.name})`,
+        };
+      }
+
+      throw new Error(`保存已有页面失败：${state.dialogError}`);
+    }
 
     if (!state.dialogOpen) {
+      const savedName = state.pageName || finalTargetName;
+      const resolvedId = await resolveSavedPageId(
+        pageBridge,
+        savedName,
+        state.pageId || sessionBefore.pageId
+      );
       return {
         success: true,
-        id: state.pageId || sessionBefore.pageId,
-        name: state.pageName || finalTargetName,
+        id: resolvedId,
+        name: savedName,
         saveAs: false,
-        message: `页面已保存成功 (id: ${state.pageId || sessionBefore.pageId || "existing"}, name: ${state.pageName || finalTargetName})`,
+        message: `页面已保存成功 (${resolvedId ? `id: ${resolvedId}, ` : ""}name: ${savedName})`,
       };
     }
   }
 
-  throw new Error("页面保存超时（10秒内未获取到保存后的页面 ID），请检查 IDE 页面是否有校验错误提示。");
+  throw new Error("页面保存超时（15秒内弹窗未关闭），请检查 IDE 页面是否有校验错误或元数据版本不一致提示。");
 }

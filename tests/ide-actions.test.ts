@@ -1,5 +1,9 @@
 import { describe, it, expect, vi } from "vitest";
-import { ensureIdeReady, savePage } from "../src/bridge/ide-actions.js";
+import {
+  ensureIdeReady,
+  savePage,
+  parseMetadataVersionMismatch,
+} from "../src/bridge/ide-actions.js";
 import { PageBridge } from "../src/bridge/page-bridge.js";
 
 function createMockPageBridge(handlers: {
@@ -317,5 +321,104 @@ describe("ensureIdeReady", () => {
     expect(res.success).toBe(true);
     expect(res.id).toBe("0-000testpage001");
     expect(res.name).toBe("版本发布");
+  });
+
+  it("parseMetadataVersionMismatch extracts remote and local version numbers", () => {
+    expect(
+      parseMetadataVersionMismatch('已保存的页面 "" 的元数据版本 (7) 和当前版本 (5) 不一致')
+    ).toEqual({ remoteVersion: 7, localVersion: 5 });
+    expect(
+      parseMetadataVersionMismatch('已保存的页面 "TodoTaskCenter" 的元数据版本（12）和当前版本（9）不一致')
+    ).toEqual({ remoteVersion: 12, localVersion: 9 });
+    expect(parseMetadataVersionMismatch("普通校验错误")).toBeNull();
+  });
+
+  it("savePage clicks save button in update dialog and auto-syncs metadata version mismatch", async () => {
+    let syncedToVersion: number | null = null;
+    let saveAttempt = 0;
+
+    const bridge = createMockPageBridge({
+      onEvaluate: async (expr: string) => {
+        if (expr.includes("b.getSession") && expr.includes("hasBridge")) {
+          return { hasBridge: true, pageId: "", pageName: "TodoTaskCenter" };
+        }
+        if (expr.includes('new MouseEvent("contextmenu"')) {
+          return { ok: true, items: ["保存此页面", "另存为新页面"] };
+        }
+        if (expr.includes("保存此页面") && expr.includes("preferSaveAs")) {
+          saveAttempt += 1;
+          return { ok: true, mode: "save" };
+        }
+        if (expr.includes("saveBtnReady")) {
+          return { toastError: "", dialogPresent: true, saveBtnReady: true, dialogError: "" };
+        }
+        if (expr.includes("ui_editor.savedNodes") && expr.includes("location.reload")) {
+          const m = expr.match(/rootMeta\.version\s*=\s*(\d+)/);
+          syncedToVersion = m ? Number(m[1]) : null;
+          return { ok: true };
+        }
+        if (expr.includes('document.querySelector(".tz-page-root")') && expr.includes("getSession")) {
+          return true;
+        }
+        if (expr.includes("dialogError") && expr.includes("保存此页面")) {
+          if (saveAttempt === 1) {
+            return {
+              pageId: "",
+              pageName: "TodoTaskCenter",
+              dialogOpen: true,
+              dialogError: '已保存的页面 "" 的元数据版本 (7) 和当前版本 (5) 不一致',
+            };
+          }
+          return {
+            pageId: "0-000todotask001",
+            pageName: "TodoTaskCenter",
+            dialogOpen: false,
+            dialogError: "",
+          };
+        }
+        return {};
+      },
+    });
+
+    const res = await savePage(bridge, {});
+    expect(saveAttempt).toBe(2);
+    expect(syncedToVersion).toBe(7);
+    expect(res.success).toBe(true);
+    expect(res.id).toBe("0-000todotask001");
+    expect(res.name).toBe("TodoTaskCenter");
+    expect(res.saveAs).toBe(false);
+    expect(res.metadataSynced).toEqual({ from: 5, to: 7 });
+  });
+
+  it("savePage fails immediately with dialog error when autoSyncMetadataVersion is false", async () => {
+    const bridge = createMockPageBridge({
+      onEvaluate: async (expr: string) => {
+        if (expr.includes("b.getSession") && expr.includes("hasBridge")) {
+          return { hasBridge: true, pageId: "", pageName: "TodoTaskCenter" };
+        }
+        if (expr.includes('new MouseEvent("contextmenu"')) {
+          return { ok: true, items: ["保存此页面", "另存为新页面"] };
+        }
+        if (expr.includes("保存此页面") && expr.includes("preferSaveAs")) {
+          return { ok: true, mode: "save" };
+        }
+        if (expr.includes("saveBtnReady")) {
+          return { toastError: "", dialogPresent: true, saveBtnReady: true, dialogError: "" };
+        }
+        if (expr.includes("dialogError") && expr.includes("保存此页面")) {
+          return {
+            pageId: "",
+            pageName: "TodoTaskCenter",
+            dialogOpen: true,
+            dialogError: '已保存的页面 "" 的元数据版本 (7) 和当前版本 (5) 不一致',
+          };
+        }
+        return {};
+      },
+    });
+
+    await expect(
+      savePage(bridge, { autoSyncMetadataVersion: false })
+    ).rejects.toThrow(/元数据版本 \(7\) 和当前版本 \(5\) 不一致/);
   });
 });
