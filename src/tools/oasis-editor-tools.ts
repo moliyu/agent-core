@@ -675,10 +675,138 @@ export const evaluateBrowserTool: AgentToolDefinition = {
   },
 };
 
+export interface BrowserTabSummary {
+  id?: string;
+  title?: string;
+  url?: string;
+  isPreview?: boolean;
+}
+
+export function isBlankTabUrl(url?: string): boolean {
+  if (!url) return true;
+  const u = url.trim().toLowerCase();
+  return (
+    u === "about:blank" ||
+    u.startsWith("about:blank#") ||
+    u === "chrome://newtab" ||
+    u === "chrome://newtab/" ||
+    u === "edge://newtab" ||
+    u === "edge://newtab/"
+  );
+}
+
+function normalizePath(pathname: string): string {
+  const trimmed = pathname.replace(/\/+$/, "");
+  return trimmed || "/";
+}
+
+/**
+ * 在已有浏览器标签页中查找可复用的匹配标签页，避免关闭重开 Agent 或重复调用 launch_browser 时产生重复标签页。
+ */
+export function findMatchingBrowserTab(
+  tabs: BrowserTabSummary[],
+  targetUrl: string,
+  options: { newTab?: boolean; isIdeTarget?: boolean } = {}
+): BrowserTabSummary | undefined {
+  if (!targetUrl || isBlankTabUrl(targetUrl)) return undefined;
+
+  let targetOrigin = "";
+  let targetPath = "/";
+  let targetAc = "";
+  try {
+    const parsed = new URL(targetUrl);
+    targetOrigin = parsed.origin.toLowerCase();
+    targetPath = normalizePath(parsed.pathname);
+    targetAc = (parsed.searchParams.get("ac") || "").trim().toLowerCase();
+  } catch {
+    const normalizedTarget = targetUrl.replace(/\/+$/, "");
+    return tabs.find((t) => t.url && t.url.replace(/\/+$/, "") === normalizedTarget);
+  }
+
+  const targetIsPreview = targetPath === "/preview" || targetPath.endsWith("/preview");
+  const targetIsAdmin = targetPath === "/admin" || targetPath.startsWith("/admin/");
+  const targetIsApp = targetPath === "/app" || targetPath.startsWith("/app/");
+
+  const parsedTabs = tabs
+    .map((tab) => {
+      if (!tab.url) return null;
+      try {
+        const u = new URL(tab.url);
+        return {
+          tab,
+          origin: u.origin.toLowerCase(),
+          path: normalizePath(u.pathname),
+          ac: (u.searchParams.get("ac") || "").trim().toLowerCase(),
+          isPreview: Boolean(tab.isPreview || u.pathname === "/preview" || u.pathname.endsWith("/preview")),
+        };
+      } catch {
+        return { tab, origin: "", path: "", ac: "", isPreview: Boolean(tab.isPreview) };
+      }
+    })
+    .filter((item): item is NonNullable<typeof item> => item !== null);
+
+  // 1. 精确 URL 或同源同路径匹配（最优先）
+  const normalizedTarget = targetUrl.replace(/\/+$/, "");
+  const exactMatch = parsedTabs.find(({ tab, origin, path, isPreview }) => {
+    if (options.isIdeTarget && !targetIsPreview && isPreview) return false;
+    if (tab.url!.replace(/\/+$/, "") === normalizedTarget) return true;
+    if (origin !== targetOrigin) return false;
+    if (targetPath === "/") {
+      return path === "/" && !isPreview;
+    }
+    return path === targetPath || path.startsWith(`${targetPath}/`);
+  });
+  if (exactMatch) return exactMatch.tab;
+
+  // 2. 业务应用 SPA 路由复用（如从 /app/demoapp/dashboard?ac=demoapp 跳转到 /app/customer-codex）或管理后台同源复用
+  if (targetIsAdmin) {
+    const adminMatch = parsedTabs.find(
+      ({ origin, path }) => origin === targetOrigin && (path === "/admin" || path.startsWith("/admin/"))
+    );
+    if (adminMatch) return adminMatch.tab;
+  }
+
+  if (targetAc) {
+    const acMatch = parsedTabs.find(
+      ({ origin, path, ac, isPreview }) =>
+        origin === targetOrigin &&
+        !isPreview &&
+        !(path === "/admin" || path.startsWith("/admin/")) &&
+        (ac === targetAc || path.toLowerCase().includes(`/${targetAc}`))
+    );
+    if (acMatch) return acMatch.tab;
+  }
+
+  if (targetIsApp) {
+    const appMatch = parsedTabs.find(
+      ({ origin, path, isPreview }) =>
+        origin === targetOrigin &&
+        !isPreview &&
+        (path === "/app" || path.startsWith("/app/"))
+    );
+    if (appMatch) return appMatch.tab;
+  }
+
+  // 3. 非 newTab 模式：复用同源非预览页（例如 IDE 页面）；若为 IDE 目标页，还可复用空白页（由 ensureIdeReady 负责导航）
+  if (!options.newTab) {
+    const sameOriginMatch = parsedTabs.find(
+      ({ origin, isPreview }) => origin === targetOrigin && (!isPreview || targetIsPreview)
+    );
+    if (sameOriginMatch) return sameOriginMatch.tab;
+
+    if (options.isIdeTarget) {
+      const blankMatch = parsedTabs.find(({ tab }) => isBlankTabUrl(tab.url));
+      if (blankMatch) return blankMatch.tab;
+    }
+  }
+
+  return undefined;
+}
+
 export const launchBrowserTool: AgentToolDefinition = {
   name: "launch_browser",
   description:
-    "探测或拉起当前工作区对应的独立调试 Chrome 浏览器（绕过终端沙箱限制）；若配置了 editorUrl / editorUsername / editorPassword 或传入 url，会自动打开目标页面并在需要时尝试登录，返回当前标签页列表。",
+    "探测或拉起当前工作区对应的独立调试 Chrome 浏览器（绕过终端沙箱限制）；若配置了 editorUrl / editorUsername / editorPassword 或传入 url，会自动复用已有匹配标签页（避免重复打开多个标签页），仅在不存在匹配页时新建标签页并在需要时尝试登录，返回当前标签页列表。",
   requiresEditor: false,
   parameters: z.object({
     url: z
@@ -689,7 +817,9 @@ export const launchBrowserTool: AgentToolDefinition = {
       .boolean()
       .optional()
       .default(false)
-      .describe("可选：当浏览器已在运行时，是否强制在新标签页打开 url（用于打开管理端或业务应用预览页）"),
+      .describe(
+        "可选：当浏览器已在运行时，是否在独立于 IDE 的标签页中打开 url（若已存在匹配该地址或同一应用的标签页，会直接复用并激活，不会重复新建标签页）"
+      ),
   }),
   execute: async (_editor, args, context) => {
     const workspace = context?.workspace ?? WorkspaceContext.findAndLoad();
@@ -705,7 +835,7 @@ export const launchBrowserTool: AgentToolDefinition = {
       targetUrl,
     });
 
-    const listTabs = async () => {
+    const listTabs = async (): Promise<BrowserTabSummary[]> => {
       try {
         const resp = await fetch(`http://127.0.0.1:${port}/json/list`, {
           signal: AbortSignal.timeout(2000),
@@ -735,34 +865,43 @@ export const launchBrowserTool: AgentToolDefinition = {
       | { navigated: boolean; loggedIn: boolean; bridgeReady: boolean; currentUrl: string }
       | { error: string }
       | undefined;
+    let createdNewTab = false;
+    let reusedTabId: string | undefined;
 
-    if (targetUrl !== "about:blank") {
+    if (!isBlankTabUrl(targetUrl)) {
       let targetOrigin = "";
-      let targetPath = "";
       try {
-        const parsed = new URL(targetUrl);
-        targetOrigin = parsed.origin;
-        targetPath = parsed.pathname;
+        targetOrigin = new URL(targetUrl).origin;
       } catch {
         // ignore invalid url
       }
 
-      const hasMatchingTab = tabs.some((t) => {
-        if (!t.url) return false;
-        if (args?.newTab) {
-          return targetOrigin && targetPath ? t.url.startsWith(targetOrigin + targetPath) : t.url === targetUrl;
-        }
-        return !t.isPreview && ((targetOrigin && t.url.startsWith(targetOrigin)) || t.url === "about:blank");
+      const matchingTab = findMatchingBrowserTab(tabs, targetUrl, {
+        newTab: args?.newTab,
+        isIdeTarget,
       });
 
-      // 若浏览器已运行且需要新建标签页或当前没有匹配页，则主动新建一个标签页打开 targetUrl
-      if (status.alreadyRunning && (args?.newTab || !hasMatchingTab)) {
+      let preferredTabId = matchingTab?.id;
+
+      // 仅当浏览器已运行且当前没有可复用的匹配标签页时，才新建标签页
+      if (status.alreadyRunning && !matchingTab) {
         const newTabEndpoint = `http://127.0.0.1:${port}/json/new?${encodeURIComponent(targetUrl)}`;
-        await fetch(newTabEndpoint, { method: "PUT", signal: AbortSignal.timeout(3000) })
+        const createdResp = await fetch(newTabEndpoint, { method: "PUT", signal: AbortSignal.timeout(3000) })
           .catch(() => fetch(newTabEndpoint, { method: "GET", signal: AbortSignal.timeout(3000) }))
           .catch(() => null);
+        if (createdResp?.ok) {
+          const createdJson = (await createdResp.json().catch(() => null)) as { id?: string } | null;
+          if (createdJson?.id) preferredTabId = createdJson.id;
+        }
+        createdNewTab = true;
         await new Promise((r) => setTimeout(r, 1200));
         tabs = await listTabs();
+      } else if (status.alreadyRunning && matchingTab?.id) {
+        reusedTabId = matchingTab.id;
+        // 复用已有标签页时将其切到前台激活
+        await fetch(`http://127.0.0.1:${port}/json/activate/${matchingTab.id}`, {
+          signal: AbortSignal.timeout(2000),
+        }).catch(() => null);
       }
 
       // 仅针对 IDE 目标页面执行自动导航与自动登录检查
@@ -771,14 +910,19 @@ export const launchBrowserTool: AgentToolDefinition = {
         try {
           pageBridge = await OasisAgentCore.connect({
             port,
+            preferredTargetId: preferredTabId,
+            includeNonEditor: Boolean(matchingTab && isBlankTabUrl(matchingTab.url)),
             targetFilter: (target) => {
-              if (isNonEditorTarget(target) && target.url !== "about:blank") {
+              if (isBlankTabUrl(target.url)) {
+                return true;
+              }
+              if (isNonEditorTarget(target)) {
                 return false;
               }
               if (targetOrigin && target.url.startsWith(targetOrigin)) {
                 return true;
               }
-              return target.url === "about:blank";
+              return false;
             },
           });
           ideState = await ensureIdeReady(pageBridge, {
@@ -804,6 +948,8 @@ export const launchBrowserTool: AgentToolDefinition = {
       port,
       userDataDir,
       ...(targetUrl !== "about:blank" ? { targetUrl } : {}),
+      ...(reusedTabId ? { reusedTabId } : {}),
+      createdNewTab,
       ...(ideState ? { ideState } : {}),
       tabs,
     };
