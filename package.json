@@ -31,6 +31,10 @@
   ],
   "author": "",
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/moliyu/agent-core.git"
+  },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.6.1",
     "ws": "^8.18.0",
