@@ -41,6 +41,7 @@ export function runInit(options: InitOptions = {}): { targetDir: string } {
       },
       preview: {
         auto: DEFAULT_CONFIG.preview.auto,
+        url: DEFAULT_CONFIG.preview.url,
         defaultApp: DEFAULT_CONFIG.preview.defaultApp,
         adminUrl: DEFAULT_CONFIG.preview.adminUrl,
       },

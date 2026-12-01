@@ -45,6 +45,7 @@ describe("Workspace & CLI Init", () => {
     });
     expect(config.preview).toEqual({
       auto: true,
+      url: "",
       defaultApp: "",
       adminUrl: "",
     });
@@ -55,6 +56,7 @@ describe("Workspace & CLI Init", () => {
     expect(ws.config.port).toBe(9333);
     expect(ws.config.editor.url).toBe("");
     expect(ws.config.preview.auto).toBe(true);
+    expect(ws.config.preview.url).toBe("");
     expect(ws.getComponentsDir()).toBe(path.join(tmpDir, "components"));
     expect(ws.getUserDataDir()).toBe(path.join(os.homedir(), ".oasis-agent-profile"));
   });

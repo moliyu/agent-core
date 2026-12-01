@@ -46,8 +46,9 @@ description: >-
    - 按以下顺序确定 `appCode`：
      1. 用户在当前对话中指定的应用名称或 `appCode`；
      2. 调试浏览器中已打开并登录的 App 标签页（通过 `evaluate_browser` 读取 `sessionStorage.getItem("app-code")`）；
-     3. 工作区 `oasis.config.json` 中的 `preview.defaultApp`。
-   - **若以上三者均未配置/未打开**：先调用 `b.request({ url: "/site/apps", method: "GET" })` 获取可用应用列表，**暂停挂载，提示用户在调试 Chrome 中「新建一个标签页」打开并登录目标 App 地址（不要覆盖当前 IDE 标签页）**，待用户确认后再读取新标签页的 `app-code` 继续。
+     3. 工作区 `oasis.config.json` 中的 `preview.defaultApp` 或 `preview.url`：
+        - 若配置了 `preview.url` 且浏览器尚未打开该地址，可先调用 `launch_browser({ url: preview.url, newTab: true })` 打开它（若落到登录页则暂停并提示用户登录），再读取 `sessionStorage.getItem("app-code")` 或与 `/site/apps` 匹配。
+   - **若以上均未配置/未打开**：先调用 `b.request({ url: "/site/apps", method: "GET" })` 获取可用应用列表，**暂停挂载，提示用户在调试 Chrome 中「新建一个标签页」打开并登录目标 App 地址（不要覆盖当前 IDE 标签页）**，待用户确认后再读取新标签页的 `app-code` 继续。
    - 查询全部可用应用信息：`b.request({ url: "/site/apps", method: "GET" })`，从返回 `data[]` 中获取目标应用的 `name`、`code`、`applicationType`、`accessAddress`、`indexPath`。
 2. **确定目标应用使用的菜单树 `TreeId`**：
    - 先调用 `/site/app/{appCode}/menu` 查看返回节点是否带 `treeId` / `TreeId`；
@@ -86,7 +87,8 @@ description: >-
 ### 第 4 步：按新版 React History 路由打开真实应用并验收
 IDE 开发的页面均为新版 React 应用（`applicationType === "2"`），**严禁拼接 `#/` Hash 路由**：
 1. **正确拼接应用入口 URL（注意 `/app`、`/crm` 等均为部署基址，不同环境可能不同）**：
-   - 不要硬编码 `/app` 或任何固定子路径，始终以 `/site/apps` 返回的 `accessAddress`、`indexPath` 与 `code` 为准：
+   - 若工作区 `oasis.config.json` 已配置 `preview.url`，优先使用 `preview.url` 作为入口/预览地址（已打开对应标签页时直接复用并刷新）；
+   - 否则不要硬编码 `/app` 或任何固定子路径，始终以 `/site/apps` 返回的 `accessAddress`、`indexPath` 与 `code` 为准：
      ```js
      const entryUrl = app.accessAddress.replace(/\/?$/, "/") + app.indexPath + "?ac=" + app.code;
      // 示例: https://sitsprint18.tranzvision.com.cn/app/demoapp/dashboard?ac=demoapp

@@ -16,6 +16,8 @@ export interface OasisEditorConfig {
 export interface OasisPreviewConfig {
   /** 是否自动保存并在真实应用/预览页验收，默认 true；设为 false 时仅在 IDE 画布中操作 */
   auto?: boolean;
+  /** 默认预览应用或预览页 URL（可选，如 'https://.../app/demoapp/dashboard?ac=demoapp'） */
+  url?: string;
   /** 默认预览应用名称或 code（可选，不填时运行时动态查询） */
   defaultApp?: string;
   /** 系统管理后台地址（可选，不填时在需要挂载菜单时自动推导或动态发现） */
@@ -56,6 +58,7 @@ export const DEFAULT_CONFIG: ResolvedOasisWorkspaceConfig = {
   },
   preview: {
     auto: true,
+    url: "",
     defaultApp: "",
     adminUrl: "",
   },
