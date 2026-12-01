@@ -20,6 +20,8 @@ describe("oasis-editor-tools tests", () => {
     expect(names).toContain("inspect_network");
     expect(names).toContain("page_fetch");
     expect(names).toContain("evaluate_browser");
+    expect(names).toContain("inspect_page");
+    expect(names).toContain("interact_page");
   });
 
   it("should validate tool arguments with zod", () => {
@@ -73,6 +75,19 @@ describe("oasis-editor-tools tests", () => {
       }).success
     ).toBe(true);
     expect(evalTool.parameters.safeParse({ expression: "" }).success).toBe(false);
+
+    const inspectPage = allOasisTools.find((t) => t.name === "inspect_page")!;
+    expect(inspectPage.requiresPageOnly).toBe(true);
+    expect(inspectPage.parameters.safeParse({}).success).toBe(true);
+    expect(inspectPage.parameters.safeParse({ urlMatch: "/app/", textFilter: "新增", maxItems: 20 }).success).toBe(true);
+
+    const interactPage = allOasisTools.find((t) => t.name === "interact_page")!;
+    expect(interactPage.requiresPageOnly).toBe(true);
+    expect(interactPage.parameters.safeParse({ action: "click", text: "编辑", rowText: "v1.2.0" }).success).toBe(true);
+    expect(interactPage.parameters.safeParse({ action: "fill", label: "版本", value: "v1.4.0", inDialog: true }).success).toBe(true);
+    expect(interactPage.parameters.safeParse({ action: "select", label: "状态", value: "已发布", inDialog: true }).success).toBe(true);
+    expect(interactPage.parameters.safeParse({ action: "wait_for_text", text: "版本发布清单" }).success).toBe(true);
+    expect(interactPage.parameters.safeParse({ action: "invalid" }).success).toBe(false);
   });
 
   it("should format and truncate evaluate_browser output safely", () => {
@@ -174,5 +189,94 @@ describe("oasis-editor-tools tests", () => {
       text: "版本发布清单 v2",
       placeholder: "",
     });
+  });
+
+  it("should execute inspect_page and interact_page via pageBridge", async () => {
+    const inspectPage = allOasisTools.find((t) => t.name === "inspect_page")!;
+    const interactPage = allOasisTools.find((t) => t.name === "interact_page")!;
+
+    let waitCalls = 0;
+    const mockPageBridge: any = {
+      targetId: "tab-app-1",
+      targetUrl: "https://example.com/app/demoapp/list?ac=demoapp",
+      evaluate: vi.fn(async (expr: string) => {
+        if (expr.includes("isLoginPage")) {
+          return {
+            url: "https://example.com/app/demoapp/list?ac=demoapp",
+            title: "版本发布清单",
+            appCode: "demoapp",
+            isLoginPage: false,
+            isBlank: false,
+            errors: [],
+            dialogs: [],
+            headings: ["版本发布清单"],
+            tables: [{ headers: ["版本", "状态"], rowCount: 2, sampleRows: [] }],
+            interactive: { buttons: [{ text: "新增版本", disabled: false, inDialog: false }], menuItems: [], inputs: [] },
+            textPreview: "版本发布清单",
+          };
+        }
+        if (expr.includes("HTMLTextAreaElement.prototype")) {
+          return { ok: true, matchedLabel: "版本" };
+        }
+        if (expr.includes("ant-select-item-option")) {
+          return { ok: true, selected: "已发布" };
+        }
+        if (expr.includes("clickableSelector")) {
+          return { ok: true, matchedText: "编辑" };
+        }
+        waitCalls += 1;
+        return waitCalls >= 2;
+      }),
+    };
+
+    const snap = await inspectPage.execute(
+      null as any,
+      inspectPage.parameters.parse({ urlMatch: "demoapp" }),
+      { pageBridge: mockPageBridge }
+    );
+    expect(snap.targetId).toBe("tab-app-1");
+    expect(snap.appCode).toBe("demoapp");
+    expect(snap.isLoginPage).toBe(false);
+    expect(snap.tables[0].rowCount).toBe(2);
+
+    const clickRes = await interactPage.execute(
+      null as any,
+      interactPage.parameters.parse({ action: "click", text: "编辑", rowText: "v1.2.0" }),
+      { pageBridge: mockPageBridge }
+    );
+    expect(clickRes.success).toBe(true);
+    expect(clickRes.matchedText).toBe("编辑");
+
+    const fillRes = await interactPage.execute(
+      null as any,
+      interactPage.parameters.parse({ action: "fill", label: "版本", value: "v1.4.0", inDialog: true }),
+      { pageBridge: mockPageBridge }
+    );
+    expect(fillRes.success).toBe(true);
+    expect(fillRes.value).toBe("v1.4.0");
+
+    const selectRes = await interactPage.execute(
+      null as any,
+      interactPage.parameters.parse({ action: "select", label: "状态", value: "已发布", inDialog: true }),
+      { pageBridge: mockPageBridge }
+    );
+    expect(selectRes.success).toBe(true);
+    expect(selectRes.selected).toBe("已发布");
+
+    const waitRes = await interactPage.execute(
+      null as any,
+      interactPage.parameters.parse({ action: "wait_for_text", text: "v1.4.0", timeoutMs: 2000 }),
+      { pageBridge: mockPageBridge }
+    );
+    expect(waitRes.success).toBe(true);
+    expect(waitCalls).toBe(2);
+
+    await expect(
+      interactPage.execute(
+        null as any,
+        interactPage.parameters.parse({ action: "click" }),
+        { pageBridge: mockPageBridge }
+      )
+    ).rejects.toThrow(/text 或 selector/);
   });
 });

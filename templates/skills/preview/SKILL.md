@@ -100,14 +100,15 @@ IDE 开发的页面均为新版 React 应用（`applicationType === "2"`），**
    - （仅当 `applicationType === "1"` 的旧版后台应用时，才使用 `accessAddress + indexPath` 的 `#/` Hash 路由。）
 2. **打开应用并检查登录态（未登录必须先暂停）**：
    - 调用 `launch_browser({ url: entryUrl, newTab: true })` 打开目标应用（或刷新已打开的应用页）；
-   - 先用 `evaluate_browser` 检查当前是否落到了登录页（`location.pathname.includes("/login") || location.hash.includes("#/login") || Boolean(document.querySelector('input[type="password"]'))`）；
-   - **若处于未登录状态：立即暂停后续所有操作**（不要继续找菜单或验收），明确提示用户在刚打开的浏览器标签页中完成登录并回复“已登录”，待用户确认后再继续点击菜单与验收；
-   - 已登录时，在应用标签页通过 `evaluate_browser` 找到左侧/顶部菜单中新建的菜单项并点击跳转（或确认路由已进入对应 `Path`）。
-3. **验收渲染与接口**：
-   - 先等待目标内容渲染完成，再一次性调用 `evaluate_browser({ urlMatch: app.code, expression: "..." })` 检查：
-     - 页面是否白屏、是否存在错误提示（`.ant-message-error` / `.ant-alert-error`）；
-     - 标题、表格（`GridPlus` / `Table`）实际渲染行数、表单回填与按钮可见性；
-     - `Container` 等关键区块的 `getBoundingClientRect()` 是否存在异常拉伸或溢出；
+   - 优先调用 `inspect_page({ urlMatch: app.code })` 检查 `isLoginPage` 与 `appCode`；
+   - **若 `isLoginPage === true`：立即暂停后续所有操作**（不要继续找菜单或验收），明确提示用户在刚打开的浏览器标签页中完成登录并回复“已登录”，待用户确认后再继续点击菜单与验收；
+   - 已登录时，优先通过 `interact_page({ urlMatch: app.code, action: "click", text: "<新菜单名称>" })` 点击左侧/顶部菜单进入目标页面。
+3. **验收渲染、交互与接口**：
+   - 先用 `interact_page({ urlMatch: app.code, action: "wait_for_text", text: "<页面标题或关键字>" })` 等待目标内容渲染完成；
+   - 再调用 **1 次** `inspect_page({ urlMatch: app.code })` 一次性检查：
+     - `isBlank`（是否白屏）与 `errors`（是否存在错误提示）；
+     - `headings`、`tables`（表格表头、实际渲染行数与示例行）以及 `interactive`（按钮、菜单、输入框可见性）；
+   - 如需验证新增/编辑弹窗等业务交互，直接用 `interact_page`（`click` 支持 `rowText` / `inDialog`、`fill` / `select` 兼容 React 受控表单）完成测试；仅当需要检查特殊样式（如 `getBoundingClientRect()`）时再补充 `evaluate_browser`；
    - 最后调用 **1 次** `inspect_network({ urlMatch: app.code, action: "list" })` 检查业务接口（如 `/pages/page/...`）HTTP 状态码与返回内容，避免高频轮询。
    - **汇报挂载结果**：验收完成后，向用户明确输出「目标应用 → 父目录 → 新菜单名称 → 实际页面 URL」。
    - **注意事项**：验收期间保留 IDE 编辑标签页不要关闭；`evaluate_browser` 表达式应只返回精简的诊断 JSON。

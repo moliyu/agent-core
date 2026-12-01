@@ -190,7 +190,8 @@ export const drawerDetailPagePreset: PageLayoutPreset = {
 - \`get_ui_components\` / \`get_component_def\`: 查看可用组件列表与属性定义/预设
 - \`click_ui_element\`: 点击/高亮选中画布中的节点
 - \`save_page\`: 在 IDE 中保存当前页面并获取 \`PagesId\`
-- \`evaluate_browser\` / \`inspect_network\` / \`page_fetch\`: 在指定浏览器标签页执行只读验收（检查 DOM、样式、报错、网络请求）或通过 IDE Bridge 代理调用后台接口
+- \`inspect_page\` / \`interact_page\`: 仅用于真实业务应用或预览页的精简状态验收（登录态、报错、表格行数、按钮/菜单/输入框摘要）与交互测试（按文本点击菜单/行按钮、兼容 React 受控表单的输入/下拉选择、等待渲染），IDE 画布仍使用 \`inspect_ui_tree\` / \`edit_ui_tree\`
+- \`evaluate_browser\` / \`inspect_network\` / \`page_fetch\`: 在指定浏览器标签页执行自定义 JS 诊断、检查网络请求或通过 IDE Bridge / 同源会话调用后台接口
 
 ## 组件资产规范 (components/)
 - \`Container\`: 唯一的布局容器组件（支持 Flex 布局），其他组件严禁作为父级容器嵌套子节点。

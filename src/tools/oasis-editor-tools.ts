@@ -833,6 +833,619 @@ export const savePageTool: AgentToolDefinition = {
   },
 };
 
+export const inspectPageTool: AgentToolDefinition = {
+  name: "inspect_page",
+  description:
+    "仅用于真实业务应用或预览页的精简状态验收（IDE 画布编排仍用 inspect_ui_tree）。一次性返回页面 URL、appCode、是否登录页、是否白屏、报错提示、可见弹窗、标题、表格概览及可见菜单/按钮/输入框摘要，避免手写大段 evaluate_browser 诊断脚本。",
+  requiresPageOnly: true,
+  parameters: z.object({
+    targetId: z
+      .string()
+      .optional()
+      .describe("可选：目标标签页 targetId（可从 launch_browser 返回的 tabs 中获取）"),
+    urlMatch: z
+      .string()
+      .optional()
+      .describe("可选：按 URL 或标题关键字匹配标签页（如 '/app/'、'/preview'、appCode）"),
+    textFilter: z
+      .string()
+      .optional()
+      .describe("可选：仅筛选包含该关键字的按钮/菜单/输入框"),
+    maxItems: z
+      .number()
+      .int()
+      .min(5)
+      .max(100)
+      .optional()
+      .default(40)
+      .describe("每类交互元素最多返回的条数，默认 40"),
+  }),
+  execute: async (editor, args, context) => {
+    const pageBridge = context?.pageBridge || editor?.pageBridge;
+    if (!pageBridge) {
+      throw new Error("当前未连接到浏览器页面");
+    }
+
+    const filterStr = (args.textFilter || "").trim().toLowerCase();
+    const maxItems = args.maxItems ?? 40;
+
+    const snapshot = await pageBridge.evaluate<Record<string, unknown>>(
+      `(() => {
+        const filter = ${JSON.stringify(filterStr)};
+        const maxItems = ${JSON.stringify(maxItems)};
+        const norm = (s) => String(s || "").replace(/\\s+/g, " ").trim();
+        const isVisible = (el) => {
+          if (!el || !(el instanceof Element)) return false;
+          const style = window.getComputedStyle(el);
+          if (style.display === "none" || style.visibility === "hidden" || style.opacity === "0") return false;
+          const rect = el.getBoundingClientRect();
+          return rect.width > 0 && rect.height > 0;
+        };
+        const isInDialog = (el) => {
+          const dlg = el.closest('[role="dialog"], .ant-modal, .ant-drawer-content, .p-dialog');
+          return Boolean(dlg && isVisible(dlg));
+        };
+        const matchFilter = (txt) => !filter || txt.toLowerCase().includes(filter);
+
+        const bodyText = norm(document.body ? document.body.innerText : "");
+        const hasPasswordInput = Array.from(document.querySelectorAll('input[type="password"]')).some(isVisible);
+        const isLoginPage =
+          location.pathname.includes("/login") ||
+          location.hash.includes("#/login") ||
+          hasPasswordInput;
+
+        let appCode = "";
+        try {
+          appCode = sessionStorage.getItem("app-code") || "";
+        } catch {}
+
+        const errorSelectors = [
+          ".ant-message-error",
+          ".ant-alert-error",
+          ".ant-notification-notice-error",
+          ".p-toast-message-error",
+          ".ant-form-item-explain-error",
+          '[role="alert"]',
+        ];
+        const errors = [];
+        const seenErr = new Set();
+        for (const el of document.querySelectorAll(errorSelectors.join(","))) {
+          if (!isVisible(el)) continue;
+          const txt = norm(el.textContent);
+          if (txt && !seenErr.has(txt)) {
+            seenErr.add(txt);
+            errors.push(txt.slice(0, 200));
+          }
+          if (errors.length >= 10) break;
+        }
+
+        const dialogs = [];
+        for (const dlg of document.querySelectorAll('[role="dialog"], .ant-modal, .ant-drawer-content, .p-dialog')) {
+          if (!isVisible(dlg)) continue;
+          const titleEl = dlg.querySelector(".ant-modal-title, .ant-drawer-title, .p-dialog-title, h1, h2, h3");
+          dialogs.push({
+            title: norm(titleEl ? titleEl.textContent : "").slice(0, 120),
+            textPreview: norm(dlg.textContent).slice(0, 240),
+          });
+          if (dialogs.length >= 5) break;
+        }
+
+        const headings = [];
+        const seenH = new Set();
+        for (const el of document.querySelectorAll("h1, h2, h3, [class*='pageTitle'], [class*='page-title']")) {
+          if (!isVisible(el)) continue;
+          const txt = norm(el.textContent);
+          if (txt && !seenH.has(txt)) {
+            seenH.add(txt);
+            headings.push(txt.slice(0, 120));
+          }
+          if (headings.length >= 10) break;
+        }
+
+        const tables = [];
+        for (const tbl of document.querySelectorAll("table, .ant-table-wrapper")) {
+          if (!isVisible(tbl)) continue;
+          if (tbl.tagName === "TABLE" && tbl.closest(".ant-table-wrapper")) continue;
+          const headers = Array.from(tbl.querySelectorAll("thead th"))
+            .filter(isVisible)
+            .map((th) => norm(th.textContent))
+            .filter(Boolean)
+            .slice(0, 20);
+          const bodyRows = Array.from(tbl.querySelectorAll("tbody tr")).filter(
+            (tr) => isVisible(tr) && !tr.classList.contains("ant-table-measure-row") && !tr.classList.contains("ant-table-placeholder")
+          );
+          const sampleRows = bodyRows.slice(0, 3).map((tr) =>
+            Array.from(tr.querySelectorAll("td"))
+              .map((td) => norm(td.textContent).slice(0, 60))
+              .slice(0, 10)
+          );
+          tables.push({
+            headers,
+            rowCount: bodyRows.length,
+            sampleRows,
+          });
+          if (tables.length >= 5) break;
+        }
+
+        const buttons = [];
+        const seenBtn = new Set();
+        for (const el of document.querySelectorAll('button, [role="button"], a.ant-btn')) {
+          if (!isVisible(el)) continue;
+          const txt = norm(el.textContent || el.getAttribute("aria-label") || el.getAttribute("title"));
+          if (!txt || !matchFilter(txt)) continue;
+          const inDialog = isInDialog(el);
+          const disabled = Boolean(el.disabled || el.getAttribute("aria-disabled") === "true" || el.classList.contains("ant-btn-disabled"));
+          const key = txt + "|" + inDialog + "|" + disabled;
+          if (seenBtn.has(key)) continue;
+          seenBtn.add(key);
+          buttons.push({ text: txt.slice(0, 80), disabled, inDialog });
+          if (buttons.length >= maxItems) break;
+        }
+
+        const menuItems = [];
+        const seenMenu = new Set();
+        for (const el of document.querySelectorAll('.ant-menu-item, .ant-menu-submenu-title, [role="menuitem"], nav a')) {
+          if (!isVisible(el)) continue;
+          const txt = norm(el.textContent);
+          if (!txt || !matchFilter(txt) || seenMenu.has(txt)) continue;
+          seenMenu.add(txt);
+          const active =
+            el.classList.contains("ant-menu-item-selected") ||
+            el.getAttribute("aria-current") === "page";
+          menuItems.push({ text: txt.slice(0, 80), active });
+          if (menuItems.length >= maxItems) break;
+        }
+
+        const inputs = [];
+        for (const el of document.querySelectorAll('input:not([type="hidden"]), textarea, select, .ant-select')) {
+          if (!isVisible(el)) continue;
+          if (el.tagName === "INPUT" && el.closest(".ant-select")) continue;
+          const formItem = el.closest(".ant-form-item, .p-field, .form-item");
+          const labelEl = formItem
+            ? formItem.querySelector("label, .ant-form-item-label")
+            : el.id
+              ? document.querySelector('label[for="' + CSS.escape(el.id) + '"]')
+              : null;
+          const label = norm(labelEl ? labelEl.textContent : "").replace(/[*：:]+$/g, "").trim();
+          const placeholder = norm(
+            el.getAttribute("placeholder") ||
+              (el.querySelector && el.querySelector(".ant-select-selection-placeholder")?.textContent) ||
+              ""
+          );
+          const isSelect = el.tagName === "SELECT" || el.classList.contains("ant-select");
+          const val = isSelect
+            ? norm(
+                el.tagName === "SELECT"
+                  ? el.options?.[el.selectedIndex]?.textContent || el.value
+                  : el.querySelector(".ant-select-selection-item")?.textContent || ""
+              )
+            : el.type === "password"
+              ? (el.value ? "***" : "")
+              : norm(el.value || "");
+          const combined = label + " " + placeholder + " " + val;
+          if (!matchFilter(combined)) continue;
+          inputs.push({
+            label: label.slice(0, 60),
+            placeholder: placeholder.slice(0, 60),
+            type: isSelect ? "select" : (el.tagName === "TEXTAREA" ? "textarea" : (el.type || "text")),
+            value: val.slice(0, 100),
+            inDialog: isInDialog(el),
+          });
+          if (inputs.length >= maxItems) break;
+        }
+
+        return {
+          url: location.href,
+          title: document.title,
+          appCode,
+          isLoginPage,
+          isBlank: bodyText.length === 0,
+          errors,
+          dialogs,
+          headings,
+          tables,
+          interactive: {
+            buttons,
+            menuItems,
+            inputs,
+          },
+          textPreview: bodyText.slice(0, 600),
+        };
+      })()`,
+      { timeoutMs: 10000, awaitPromise: false, returnByValue: true }
+    );
+
+    return {
+      targetUrl: pageBridge.targetUrl,
+      targetId: pageBridge.targetId,
+      ...snapshot,
+    };
+  },
+};
+
+export const interactPageTool: AgentToolDefinition = {
+  name: "interact_page",
+  description:
+    "仅用于真实业务应用或预览页的交互验收（IDE 画布编辑仍用 edit_ui_tree / batch_edit_ui_tree）。支持按文本点击按钮/菜单/表格行操作、兼容 React 受控表单的输入与下拉选择，以及等待指定文本渲染完成或消失。",
+  requiresPageOnly: true,
+  parameters: z.object({
+    action: z
+      .enum(["click", "fill", "select", "wait_for_text"])
+      .describe("交互动作：click(点击)、fill(填充输入框)、select(下拉框选择)、wait_for_text(等待文本出现/消失)"),
+    targetId: z
+      .string()
+      .optional()
+      .describe("可选：目标标签页 targetId"),
+    urlMatch: z
+      .string()
+      .optional()
+      .describe("可选：按 URL 或标题关键字匹配标签页（如 '/app/'、'/preview'、appCode）"),
+    text: z
+      .string()
+      .optional()
+      .describe("click 时要点击的可见文本（按钮/菜单/链接）；wait_for_text 时要等待的目标文本"),
+    label: z
+      .string()
+      .optional()
+      .describe("fill / select 时按表单字段标签（或 placeholder）定位控件，如 '版本'、'发布内容'、'状态'"),
+    value: z
+      .string()
+      .optional()
+      .describe("fill 时要填入的值，或 select 时要选择的选项显示文本"),
+    selector: z
+      .string()
+      .optional()
+      .describe("可选：CSS 选择器（作为精确兜底定位）"),
+    rowText: z
+      .string()
+      .optional()
+      .describe("click 时可选：先定位包含该文本的表格行或列表项，再在其内部查找 text（如点某行的 '编辑' 按钮）"),
+    inDialog: z
+      .boolean()
+      .optional()
+      .default(false)
+      .describe("可选：是否限定在当前可见弹窗/抽屉内查找目标元素（操作弹窗表单/按钮时建议设为 true）"),
+    nth: z
+      .number()
+      .int()
+      .min(0)
+      .optional()
+      .default(0)
+      .describe("可选：匹配到多个元素时取第几个（从 0 开始），默认 0"),
+    absent: z
+      .boolean()
+      .optional()
+      .default(false)
+      .describe("wait_for_text 时可选：设为 true 表示等待目标文本消失（如等待弹窗关闭）"),
+    timeoutMs: z
+      .number()
+      .int()
+      .min(500)
+      .max(30000)
+      .optional()
+      .default(8000)
+      .describe("wait_for_text 超时时间（毫秒），默认 8000"),
+  }),
+  execute: async (editor, args, context) => {
+    const pageBridge = context?.pageBridge || editor?.pageBridge;
+    if (!pageBridge) {
+      throw new Error("当前未连接到浏览器页面");
+    }
+
+    if (args.action === "wait_for_text") {
+      if (!args.text || !args.text.trim()) {
+        throw new Error("wait_for_text 必须提供 text 参数");
+      }
+      const targetText = args.text.trim();
+      const wantAbsent = Boolean(args.absent);
+      const timeoutMs = args.timeoutMs ?? 8000;
+      const start = Date.now();
+
+      while (Date.now() - start <= timeoutMs) {
+        const present = await pageBridge.evaluate<boolean>(
+          `(() => {
+            const needle = ${JSON.stringify(targetText)};
+            const inDialog = ${JSON.stringify(Boolean(args.inDialog))};
+            const norm = (s) => String(s || "").replace(/\\s+/g, " ").trim();
+            const isVisible = (el) => {
+              if (!el || !(el instanceof Element)) return false;
+              const style = window.getComputedStyle(el);
+              if (style.display === "none" || style.visibility === "hidden" || style.opacity === "0") return false;
+              const rect = el.getBoundingClientRect();
+              return rect.width > 0 && rect.height > 0;
+            };
+            if (inDialog) {
+              const dlgs = Array.from(document.querySelectorAll('[role="dialog"], .ant-modal, .ant-drawer-content, .p-dialog')).filter(isVisible);
+              return dlgs.some((d) => norm(d.innerText).includes(needle));
+            }
+            return norm(document.body ? document.body.innerText : "").includes(needle);
+          })()`,
+          { timeoutMs: 5000, awaitPromise: false, returnByValue: true }
+        );
+
+        if ((!wantAbsent && present) || (wantAbsent && !present)) {
+          return {
+            success: true,
+            action: "wait_for_text",
+            text: targetText,
+            absent: wantAbsent,
+            elapsedMs: Date.now() - start,
+            targetId: pageBridge.targetId,
+            targetUrl: pageBridge.targetUrl,
+          };
+        }
+        await new Promise((r) => setTimeout(r, 250));
+      }
+
+      throw new Error(
+        `等待文本「${targetText}」${wantAbsent ? "消失" : "出现"}超时 (${timeoutMs}ms)`
+      );
+    }
+
+    if (args.action === "click") {
+      if (!args.text && !args.selector) {
+        throw new Error("click 必须提供 text 或 selector 参数");
+      }
+      const res = await pageBridge.evaluate<{ ok: boolean; matchedText?: string; reason?: string }>(
+        `(() => {
+          const text = ${JSON.stringify((args.text || "").trim())};
+          const selector = ${JSON.stringify((args.selector || "").trim())};
+          const rowText = ${JSON.stringify((args.rowText || "").trim())};
+          const inDialog = ${JSON.stringify(Boolean(args.inDialog))};
+          const nth = ${JSON.stringify(args.nth ?? 0)};
+          const norm = (s) => String(s || "").replace(/\\s+/g, " ").trim();
+          const isVisible = (el) => {
+            if (!el || !(el instanceof Element)) return false;
+            const style = window.getComputedStyle(el);
+            if (style.display === "none" || style.visibility === "hidden" || style.opacity === "0") return false;
+            const rect = el.getBoundingClientRect();
+            return rect.width > 0 && rect.height > 0;
+          };
+
+          let scope = document;
+          if (inDialog) {
+            const dlgs = Array.from(document.querySelectorAll('[role="dialog"], .ant-modal, .ant-drawer-content, .p-dialog')).filter(isVisible);
+            if (dlgs.length === 0) return { ok: false, reason: "当前页面没有可见的弹窗或抽屉" };
+            scope = dlgs[dlgs.length - 1];
+          }
+
+          if (rowText) {
+            const rowCandidates = Array.from(
+              scope.querySelectorAll('tr, [role="row"], .ant-list-item, [class*="row"], [class*="Row"]')
+            ).filter((el) => isVisible(el) && norm(el.innerText).includes(rowText));
+            if (rowCandidates.length === 0) {
+              return { ok: false, reason: "未找到包含文本「" + rowText + "」的行元素" };
+            }
+            // 选择最内层匹配行，避免选中外层整张表格容器
+            rowCandidates.sort((a, b) => norm(a.innerText).length - norm(b.innerText).length);
+            scope = rowCandidates[0];
+          }
+
+          let target = null;
+          if (selector) {
+            const list = Array.from(scope.querySelectorAll(selector)).filter(isVisible);
+            target = list[nth] || null;
+          } else {
+            const clickableSelector =
+              'button, [role="button"], a, .ant-menu-item, .ant-menu-submenu-title, [role="menuitem"], [role="tab"], .ant-tabs-tab';
+            const candidates = Array.from(scope.querySelectorAll(clickableSelector)).filter(isVisible);
+            const exact = candidates.filter((el) => {
+              const t = norm(el.textContent || el.getAttribute("aria-label") || el.getAttribute("title"));
+              return t === text;
+            });
+            const partial = exact.length > 0
+              ? exact
+              : candidates.filter((el) => {
+                  const t = norm(el.textContent || el.getAttribute("aria-label") || el.getAttribute("title"));
+                  return t.includes(text);
+                });
+            target = partial[nth] || null;
+          }
+
+          if (!target) {
+            return { ok: false, reason: "未找到可点击目标: " + (selector || text) };
+          }
+          target.scrollIntoView({ block: "center", inline: "nearest" });
+          target.click();
+          return {
+            ok: true,
+            matchedText: norm(target.textContent || target.getAttribute("aria-label") || target.tagName).slice(0, 100),
+          };
+        })()`,
+        { timeoutMs: 10000, awaitPromise: false, returnByValue: true }
+      );
+
+      if (!res.ok) {
+        throw new Error(res.reason || "点击失败");
+      }
+      return {
+        success: true,
+        action: "click",
+        matchedText: res.matchedText,
+        targetId: pageBridge.targetId,
+        targetUrl: pageBridge.targetUrl,
+      };
+    }
+
+    if (args.action === "fill") {
+      if (args.value === undefined) {
+        throw new Error("fill 必须提供 value 参数");
+      }
+      if (!args.label && !args.selector) {
+        throw new Error("fill 必须提供 label 或 selector 参数");
+      }
+      const res = await pageBridge.evaluate<{ ok: boolean; matchedLabel?: string; reason?: string }>(
+        `(() => {
+          const label = ${JSON.stringify((args.label || "").trim())};
+          const selector = ${JSON.stringify((args.selector || "").trim())};
+          const val = ${JSON.stringify(args.value)};
+          const inDialog = ${JSON.stringify(Boolean(args.inDialog))};
+          const nth = ${JSON.stringify(args.nth ?? 0)};
+          const norm = (s) => String(s || "").replace(/\\s+/g, " ").trim();
+          const isVisible = (el) => {
+            if (!el || !(el instanceof Element)) return false;
+            const style = window.getComputedStyle(el);
+            if (style.display === "none" || style.visibility === "hidden" || style.opacity === "0") return false;
+            const rect = el.getBoundingClientRect();
+            return rect.width > 0 && rect.height > 0;
+          };
+
+          let scope = document;
+          if (inDialog) {
+            const dlgs = Array.from(document.querySelectorAll('[role="dialog"], .ant-modal, .ant-drawer-content, .p-dialog')).filter(isVisible);
+            if (dlgs.length === 0) return { ok: false, reason: "当前页面没有可见的弹窗或抽屉" };
+            scope = dlgs[dlgs.length - 1];
+          }
+
+          let target = null;
+          let matchedLabel = "";
+          if (selector) {
+            const list = Array.from(scope.querySelectorAll(selector)).filter(isVisible);
+            target = list[nth] || null;
+            matchedLabel = selector;
+          } else {
+            const fields = Array.from(scope.querySelectorAll('input:not([type="hidden"]):not([type="checkbox"]):not([type="radio"]), textarea')).filter(
+              (el) => isVisible(el) && !el.closest(".ant-select")
+            );
+            const matched = fields.filter((el) => {
+              const formItem = el.closest(".ant-form-item, .p-field, .form-item");
+              const lblEl = formItem ? formItem.querySelector("label, .ant-form-item-label") : null;
+              const lbl = norm(lblEl ? lblEl.textContent : "").replace(/[*：:]+$/g, "").trim();
+              const ph = norm(el.getAttribute("placeholder") || "");
+              const aria = norm(el.getAttribute("aria-label") || "");
+              return lbl === label || lbl.includes(label) || ph.includes(label) || aria.includes(label);
+            });
+            target = matched[nth] || null;
+            matchedLabel = label;
+          }
+
+          if (!target) {
+            return { ok: false, reason: "未找到输入框: " + (selector || label) };
+          }
+
+          target.focus();
+          const proto =
+            target.tagName === "TEXTAREA"
+              ? Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, "value")
+              : Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value");
+          if (proto && proto.set) {
+            proto.set.call(target, val);
+          } else {
+            target.value = val;
+          }
+          target.dispatchEvent(new Event("input", { bubbles: true }));
+          target.dispatchEvent(new Event("change", { bubbles: true }));
+          return { ok: true, matchedLabel };
+        })()`,
+        { timeoutMs: 10000, awaitPromise: false, returnByValue: true }
+      );
+
+      if (!res.ok) {
+        throw new Error(res.reason || "填充输入框失败");
+      }
+      return {
+        success: true,
+        action: "fill",
+        matchedLabel: res.matchedLabel,
+        value: args.value,
+        targetId: pageBridge.targetId,
+        targetUrl: pageBridge.targetUrl,
+      };
+    }
+
+    // action === "select"
+    if (!args.value) {
+      throw new Error("select 必须提供 value 参数（选项显示文本）");
+    }
+    if (!args.label && !args.selector) {
+      throw new Error("select 必须提供 label 或 selector 参数");
+    }
+    const res = await pageBridge.evaluate<{ ok: boolean; selected?: string; reason?: string }>(
+      `(async () => {
+        const label = ${JSON.stringify((args.label || "").trim())};
+        const selector = ${JSON.stringify((args.selector || "").trim())};
+        const optText = ${JSON.stringify(args.value.trim())};
+        const inDialog = ${JSON.stringify(Boolean(args.inDialog))};
+        const nth = ${JSON.stringify(args.nth ?? 0)};
+        const norm = (s) => String(s || "").replace(/\\s+/g, " ").trim();
+        const isVisible = (el) => {
+          if (!el || !(el instanceof Element)) return false;
+          const style = window.getComputedStyle(el);
+          if (style.display === "none" || style.visibility === "hidden" || style.opacity === "0") return false;
+          const rect = el.getBoundingClientRect();
+          return rect.width > 0 && rect.height > 0;
+        };
+
+        let scope = document;
+        if (inDialog) {
+          const dlgs = Array.from(document.querySelectorAll('[role="dialog"], .ant-modal, .ant-drawer-content, .p-dialog')).filter(isVisible);
+          if (dlgs.length === 0) return { ok: false, reason: "当前页面没有可见的弹窗或抽屉" };
+          scope = dlgs[dlgs.length - 1];
+        }
+
+        let target = null;
+        if (selector) {
+          const list = Array.from(scope.querySelectorAll(selector)).filter(isVisible);
+          target = list[nth] || null;
+        } else {
+          const selects = Array.from(scope.querySelectorAll("select, .ant-select, .p-dropdown")).filter(isVisible);
+          const matched = selects.filter((el) => {
+            const formItem = el.closest(".ant-form-item, .p-field, .form-item");
+            const lblEl = formItem ? formItem.querySelector("label, .ant-form-item-label") : null;
+            const lbl = norm(lblEl ? lblEl.textContent : "").replace(/[*：:]+$/g, "").trim();
+            const ph = norm(el.querySelector(".ant-select-selection-placeholder")?.textContent || "");
+            return lbl === label || lbl.includes(label) || ph.includes(label);
+          });
+          target = matched[nth] || null;
+        }
+
+        if (!target) {
+          return { ok: false, reason: "未找到下拉选择框: " + (selector || label) };
+        }
+
+        if (target.tagName === "SELECT") {
+          const opt = Array.from(target.options).find(
+            (o) => norm(o.textContent) === optText || o.value === optText
+          );
+          if (!opt) return { ok: false, reason: "未找到下拉选项: " + optText };
+          target.value = opt.value;
+          target.dispatchEvent(new Event("change", { bubbles: true }));
+          return { ok: true, selected: norm(opt.textContent) };
+        }
+
+        const trigger = target.querySelector(".ant-select-selector") || target;
+        trigger.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
+        trigger.click();
+        await new Promise((r) => setTimeout(r, 250));
+
+        const options = Array.from(
+          document.querySelectorAll('.ant-select-dropdown:not(.ant-select-dropdown-hidden) .ant-select-item-option, .p-dropdown-panel .p-dropdown-item, [role="option"]')
+        ).filter(isVisible);
+        const matchOpt =
+          options.find((o) => norm(o.textContent) === optText) ||
+          options.find((o) => norm(o.textContent).includes(optText));
+        if (!matchOpt) {
+          return { ok: false, reason: "下拉已展开，但未找到选项: " + optText };
+        }
+        matchOpt.click();
+        return { ok: true, selected: norm(matchOpt.textContent) };
+      })()`,
+      { timeoutMs: 10000, awaitPromise: true, returnByValue: true }
+    );
+
+    if (!res.ok) {
+      throw new Error(res.reason || "下拉选择失败");
+    }
+    return {
+      success: true,
+      action: "select",
+      selected: res.selected,
+      targetId: pageBridge.targetId,
+      targetUrl: pageBridge.targetUrl,
+    };
+  },
+};
+
 export const allOasisTools: AgentToolDefinition[] = [
   launchBrowserTool,
   inspectUiTreeTool,
@@ -846,4 +1459,6 @@ export const allOasisTools: AgentToolDefinition[] = [
   inspectNetworkTool,
   pageFetchTool,
   evaluateBrowserTool,
+  inspectPageTool,
+  interactPageTool,
 ];
