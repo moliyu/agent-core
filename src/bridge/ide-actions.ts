@@ -646,6 +646,24 @@ async function savePageInternal(
         duplicateError?: boolean;
         reason?: string;
       }>(`(async () => {
+        const norm = (s) => String(s || "").replace(/\\s+/g, " ").trim();
+        const isDuplicateMsg = (msg) =>
+          Boolean(msg) &&
+          (msg.includes("已存在") ||
+            msg.includes("已经存在") ||
+            msg.includes("名称重复") ||
+            /already\\s+exists/i.test(msg));
+        const readDialogError = (dlg) => {
+          if (!dlg) return "";
+          const errs = Array.from(
+            dlg.querySelectorAll('[class*="errorMessage"], [class*="error"], .p-message-error')
+          )
+            .filter((el) => el.getBoundingClientRect().width > 0)
+            .map((el) => norm(el.innerText))
+            .filter(Boolean);
+          return errs.join(" | ");
+        };
+
         const nameInput = document.getElementById("saveAsPage.name");
         if (!nameInput) {
           return { ok: false, reason: "未找到保存页面弹窗中的名称输入框 (#saveAsPage.name)" };
@@ -658,28 +676,42 @@ async function savePageInternal(
         }
         nameInput.dispatchEvent(new Event("input", { bubbles: true }));
         nameInput.dispatchEvent(new Event("change", { bubbles: true }));
-        await new Promise((r) => setTimeout(r, 450));
 
-        const dialog = nameInput.closest('[role="dialog"]');
-        const dialogText = dialog ? (dialog.innerText || "") : "";
-        const isDuplicate =
-          dialogText.includes("已存在") ||
-          dialogText.includes("不能覆盖已有页面") ||
-          dialogText.includes("名称重复");
-        const saveBtn = dialog
-          ? Array.from(dialog.querySelectorAll("button")).find((b) => (b.innerText || "").trim() === "保存")
-          : null;
-        if (!saveBtn) {
-          return { ok: false, reason: "未找到弹窗中的【保存】按钮" };
-        }
-        if (saveBtn.disabled) {
-          if (isDuplicate) {
+        // 轮询等待后端判重接口 (/pages/page) 返回与【保存】按钮启用（最多 5 秒，避免 450ms 硬等待误判）
+        const waitStart = Date.now();
+        let lastError = "";
+        while (Date.now() - waitStart < 5000) {
+          await new Promise((r) => setTimeout(r, 200));
+          const dialog = nameInput.closest('[role="dialog"]');
+          if (!dialog) {
+            return { ok: false, reason: "保存弹窗已意外关闭" };
+          }
+          const errText = readDialogError(dialog);
+          if (errText) lastError = errText;
+          if (isDuplicateMsg(errText)) {
             return { ok: false, duplicateError: true };
           }
-          return { ok: false, reason: "弹窗中的【保存】按钮处于禁用状态，请检查页面名称是否合法或重复" };
+          const saveBtn = Array.from(dialog.querySelectorAll("button")).find(
+            (b) => norm(b.innerText) === "保存"
+          );
+          if (!saveBtn) {
+            return { ok: false, reason: "未找到弹窗中的【保存】按钮" };
+          }
+          if (!saveBtn.disabled) {
+            saveBtn.click();
+            return { ok: true };
+          }
         }
-        saveBtn.click();
-        return { ok: true };
+
+        if (isDuplicateMsg(lastError)) {
+          return { ok: false, duplicateError: true };
+        }
+        return {
+          ok: false,
+          reason: lastError
+            ? "弹窗中的【保存】按钮处于禁用状态：" + lastError
+            : "弹窗中的【保存】按钮持续禁用（等待 5 秒未启用），请检查页面名称是否合法或判重接口是否异常",
+        };
       })()`);
 
       if (!submitRes.ok && !submitRes.duplicateError) {
@@ -700,7 +732,7 @@ async function savePageInternal(
       throw new Error(`页面名称「${targetName}」重复且自动重命名重试 3 次后仍冲突，请手动指定唯一名称。`);
     }
 
-    // 4. 轮询等待保存完成；若提交后才出现重名校验提示，也继续自动追加后缀重试
+    // 4. 轮询等待保存完成；若提交后才出现重名或属性校验错误，立即处理/透传，不再空等 15 秒超时
     const startTime = Date.now();
     while (Date.now() - startTime < 15000) {
       await new Promise((r) => setTimeout(r, 400));
@@ -710,24 +742,51 @@ async function savePageInternal(
           pageName: string;
           dialogOpen: boolean;
           duplicateError: boolean;
+          dialogError?: string;
+          validationDetail?: string;
         }>(`(() => {
+          const norm = (s) => String(s || "").replace(/\\s+/g, " ").trim();
           const page = window.__OASIS_UI_EDITOR_BRIDGE__?.getSession?.()?.data?.page || {};
           const nameInput = document.querySelector('[role="dialog"] input#saveAsPage\\\\.name');
           const dialog = nameInput?.closest('[role="dialog"]');
-          const dialogText = dialog ? (dialog.innerText || "") : "";
+          const errList = dialog
+            ? Array.from(dialog.querySelectorAll('[class*="errorMessage"], [class*="error"], .p-message-error'))
+                .filter((el) => el.getBoundingClientRect().width > 0)
+                .map((el) => norm(el.innerText))
+                .filter(Boolean)
+            : [];
+          const dialogError = errList.join(" | ");
           const duplicateError =
-            Boolean(dialog) &&
-            (dialogText.includes("已存在") ||
-              dialogText.includes("不能覆盖已有页面") ||
-              dialogText.includes("名称重复"));
+            Boolean(dialogError) &&
+            (dialogError.includes("已存在") ||
+              dialogError.includes("已经存在") ||
+              dialogError.includes("名称重复") ||
+              /already\\s+exists/i.test(dialogError));
+          let validationDetail = "";
+          if (dialogError && !duplicateError) {
+            const bodyTail = (document.body?.innerText || "").slice(-2000);
+            const matches = bodyTail.match(/There are \\d+ properties in the page that do not pass validation: \\[[^\\]]*\\]/g);
+            if (matches && matches.length > 0) {
+              validationDetail = matches[matches.length - 1];
+            }
+          }
           return {
             pageId: String(page.id || ""),
             pageName: String(page.name || ""),
             dialogOpen: Boolean(nameInput),
             duplicateError,
+            dialogError,
+            validationDetail,
           };
         })()`)
-        .catch(() => ({ pageId: "", pageName: "", dialogOpen: false, duplicateError: false }));
+        .catch(() => ({
+          pageId: "",
+          pageName: "",
+          dialogOpen: false,
+          duplicateError: false,
+          dialogError: "",
+          validationDetail: "",
+        }));
 
       if (state.duplicateError && renameAttempt < 3) {
         renameAttempt += 1;
@@ -735,6 +794,11 @@ async function savePageInternal(
         finalTargetName = `${targetName}_${suffix}`;
         await submitSaveAsName(finalTargetName);
         continue;
+      }
+
+      if (state.dialogOpen && state.dialogError && !state.duplicateError) {
+        const detailSuffix = state.validationDetail ? ` (${state.validationDetail})` : "";
+        throw new Error(`保存新页面失败：${state.dialogError}${detailSuffix}`);
       }
 
       if (!state.dialogOpen) {
