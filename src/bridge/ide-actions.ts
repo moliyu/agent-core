@@ -63,8 +63,17 @@ export async function ensureIdeReady(
     };
   }
 
-  // 1. 若当前停留在空白页，自动导航到配置的 editorUrl
-  if (!initialState.href || initialState.href === "about:blank" || initialState.href.startsWith("about:")) {
+  // 1. 若当前停留在空白页（about:blank / chrome://newtab / edge://newtab），自动导航到配置的 editorUrl
+  const hrefLower = (initialState.href || "").trim().toLowerCase();
+  const isBlankHref =
+    !hrefLower ||
+    hrefLower === "about:blank" ||
+    hrefLower.startsWith("about:") ||
+    hrefLower === "chrome://newtab" ||
+    hrefLower === "chrome://newtab/" ||
+    hrefLower === "edge://newtab" ||
+    hrefLower === "edge://newtab/";
+  if (isBlankHref) {
     if (!options.editorUrl) {
       throw new Error(
         "当前浏览器停留在空白页，且 oasis.config.json 未配置 editor.url。请先在 oasis.config.json 中配置 editor.url（以及可选的 editor.username / editor.password），或在已打开的 Chrome 窗口中手动访问 Oasis IDE。"

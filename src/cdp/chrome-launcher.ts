@@ -14,6 +14,11 @@ export interface ChromeLauncherOptions {
 }
 
 export class ChromeLauncher {
+  private static readonly pendingLaunches = new Map<
+    string,
+    Promise<{ alreadyRunning: boolean; port: number }>
+  >();
+
   /**
    * 检查指定端口是否已提供 Chrome DevTools 服务
    */
@@ -107,28 +112,43 @@ export class ChromeLauncher {
   ): Promise<{ alreadyRunning: boolean; port: number }> {
     const port = options.port ?? 9222;
     const host = options.host ?? "127.0.0.1";
+    const key = `${host}:${port}`;
 
-    // 1. 如果已在监听，直接复用
-    const already = await this.isPortListening(port, host);
-    if (already) {
-      return { alreadyRunning: true, port };
+    const inflight = this.pendingLaunches.get(key);
+    if (inflight) {
+      return inflight;
     }
 
-    // 2. 否则启动独立实例
-    this.launch(options);
-
-    // 3. 轮询等待就绪
-    const startTime = Date.now();
-    while (Date.now() - startTime < waitTimeoutMs) {
-      await new Promise((r) => setTimeout(r, 400));
-      const ok = await this.isPortListening(port, host);
-      if (ok) {
-        return { alreadyRunning: false, port };
+    const task = (async () => {
+      // 1. 如果已在监听，直接复用
+      const already = await this.isPortListening(port, host);
+      if (already) {
+        return { alreadyRunning: true, port };
       }
-    }
 
-    throw new Error(
-      `Chrome 启动超时：在 ${waitTimeoutMs}ms 内未能连通 http://${host}:${port}/json/version`
-    );
+      // 2. 否则启动独立实例
+      this.launch(options);
+
+      // 3. 轮询等待就绪
+      const startTime = Date.now();
+      while (Date.now() - startTime < waitTimeoutMs) {
+        await new Promise((r) => setTimeout(r, 400));
+        const ok = await this.isPortListening(port, host);
+        if (ok) {
+          return { alreadyRunning: false, port };
+        }
+      }
+
+      throw new Error(
+        `Chrome 启动超时：在 ${waitTimeoutMs}ms 内未能连通 http://${host}:${port}/json/version`
+      );
+    })();
+
+    this.pendingLaunches.set(key, task);
+    try {
+      return await task;
+    } finally {
+      this.pendingLaunches.delete(key);
+    }
   }
 }

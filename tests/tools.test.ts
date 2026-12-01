@@ -3,6 +3,8 @@ import {
   allOasisTools,
   sanitizeEditorProps,
   formatEvaluateOutput,
+  findMatchingBrowserTab,
+  isBlankTabUrl,
 } from "../src/tools/oasis-editor-tools.js";
 
 describe("oasis-editor-tools tests", () => {
@@ -278,5 +280,62 @@ describe("oasis-editor-tools tests", () => {
         { pageBridge: mockPageBridge }
       )
     ).rejects.toThrow(/text 或 selector/);
+  });
+
+  it("should match existing browser tabs to avoid opening duplicate tabs", () => {
+    expect(isBlankTabUrl("about:blank")).toBe(true);
+    expect(isBlankTabUrl("chrome://newtab/")).toBe(true);
+    expect(isBlankTabUrl("edge://newtab/")).toBe(true);
+    expect(isBlankTabUrl("https://example.com/")).toBe(false);
+
+    const tabs = [
+      { id: "ide-1", url: "https://sitsprint18ide.tranzvision.com.cn/", isPreview: false },
+      { id: "preview-1", url: "https://sitsprint18ide.tranzvision.com.cn/preview", isPreview: true },
+      { id: "admin-1", url: "https://sitsprint18.tranzvision.com.cn/admin/#/dashboard", isPreview: false },
+      { id: "app-1", url: "https://sitsprint18.tranzvision.com.cn/app/customer-codex", isPreview: false },
+      { id: "blank-1", url: "chrome://newtab/", isPreview: false },
+    ];
+
+    // 1. newTab=true 复用同 URL 管理端页，不重复打开
+    expect(
+      findMatchingBrowserTab(tabs, "https://sitsprint18.tranzvision.com.cn/admin/#/dashboard", {
+        newTab: true,
+        isIdeTarget: false,
+      })?.id
+    ).toBe("admin-1");
+
+    // 2. newTab=true 复用已跳转子路由的同源 /app/ 业务应用页
+    expect(
+      findMatchingBrowserTab(
+        tabs,
+        "https://sitsprint18.tranzvision.com.cn/app/demoapp/dashboard?ac=demoapp",
+        { newTab: true, isIdeTarget: false }
+      )?.id
+    ).toBe("app-1");
+
+    // 3. newTab=true 对不存在的外部站点返回 undefined（允许新建 1 个标签页）
+    expect(
+      findMatchingBrowserTab(tabs, "https://other.example.com/dashboard", {
+        newTab: true,
+        isIdeTarget: false,
+      })
+    ).toBeUndefined();
+
+    // 4. IDE 目标页复用 IDE 标签页，不误选 /preview
+    expect(
+      findMatchingBrowserTab(
+        [tabs[1], tabs[0]],
+        "https://sitsprint18ide.tranzvision.com.cn/",
+        { newTab: false, isIdeTarget: true }
+      )?.id
+    ).toBe("ide-1");
+
+    // 5. 仅剩 chrome://newtab/ 时，IDE 目标页复用空白页而不新开标签
+    expect(
+      findMatchingBrowserTab([tabs[4]], "https://sitsprint18ide.tranzvision.com.cn/", {
+        newTab: false,
+        isIdeTarget: true,
+      })?.id
+    ).toBe("blank-1");
   });
 });
