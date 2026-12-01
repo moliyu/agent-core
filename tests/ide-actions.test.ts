@@ -421,4 +421,45 @@ describe("ensureIdeReady", () => {
       savePage(bridge, { autoSyncMetadataVersion: false })
     ).rejects.toThrow(/元数据版本 \(7\) 和当前版本 \(5\) 不一致/);
   });
+
+  it("savePage saveAs surfaces validation errors immediately and never treats static dialog text as duplicate", async () => {
+    const evaluatedScripts: string[] = [];
+    const bridge = createMockPageBridge({
+      onEvaluate: async (expr: string) => {
+        evaluatedScripts.push(expr);
+        if (expr.includes("b.getSession") && expr.includes("hasBridge")) {
+          return { hasBridge: true, pageId: "", pageName: "" };
+        }
+        if (expr.includes('new MouseEvent("contextmenu"')) {
+          return { ok: true, items: ["保存新页面"] };
+        }
+        if (expr.includes("保存新页面")) {
+          return { ok: true, mode: "saveAs" };
+        }
+        if (expr.includes('Boolean(document.getElementById("saveAsPage.name"))')) {
+          return true;
+        }
+        if (expr.includes("HTMLInputElement.prototype")) {
+          return { ok: true };
+        }
+        if (expr.includes("duplicateError")) {
+          return {
+            pageId: "",
+            pageName: "",
+            dialogOpen: true,
+            duplicateError: false,
+            dialogError: "页面中有 2 个属性未通过数据校验，请检查。",
+            validationDetail:
+              'There are 2 properties in the page that do not pass validation: ["GridPlus(PfUdIZ294K).globalOperationConfig","GridPlus(PfUdIZ294K).rowOperationConfig"]',
+          };
+        }
+        return {};
+      },
+    });
+
+    await expect(savePage(bridge, { name: "测试人员管理" })).rejects.toThrow(
+      /保存新页面失败：页面中有 2 个属性未通过数据校验.*GridPlus\(PfUdIZ294K\)\.globalOperationConfig/
+    );
+    expect(evaluatedScripts.some((s) => s.includes("不能覆盖已有页面"))).toBe(false);
+  });
 });
