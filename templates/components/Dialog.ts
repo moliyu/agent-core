@@ -32,7 +32,7 @@ export interface DialogFooterItem {
  *    - 弹窗内部子组件可直接通过 `context.onOpenDialog` / `context.onHideDialog` 控制当前弹窗（即使 `alias` 为空）。
  * 2. **设计态行为与隐藏打开按钮（重要）**：
  *    - **IDE 设计态不会直接唤起弹窗**：配置完 `Dialog` 后，**严禁**在 IDE 中点击业务按钮或调用 `click_ui_element` 试图唤起/验证弹窗打开；直接通过 `edit_ui_tree` 将 `Form` 等子组件插入 `Dialog` 节点即可，无需先打开弹窗；
- *    - **保留隐藏的弹窗打开按钮**：当弹窗由表格/外部按钮通过 `context[alias].onOpenDialog()` 唤起时，仍需保留一个隐藏的打开按钮（如设置 `showButton: true` 并隐藏按钮，或放置一个 `hidden: true` 的 `Button` 调用 `context[alias].onOpenDialog()`），以便人工在配置器里随时点开编辑内部的 `Form`。
+ *    - 由 `GridPlus` 或业务按钮通过 `context[alias].onOpenDialog()` 唤起时，设置 `Dialog` 自身 `showButton: false` 即可。
  * 3. **内容挂载模式与表单宽度**：
  *    - 无直接子组件时渲染内置 `slots.Container`；一旦向 `Dialog` 直接添加子组件（如 `Form`），则直接渲染这些子组件；
  *    - 若弹窗内放置 `layout: "vertical"` 的 `Form`，务必为 `Form` 设置 `labelWidth: "auto"`，否则默认的 `"6span"` 会生成 `ant-col-18`，导致所有表单控件只占弹窗宽度的 75%。
@@ -95,6 +95,7 @@ export const dialogPresets = {
     showButton,
     buttonLabel: "打开表单",
     footer: true,
+    forceRender: false,
     destroyOnClose: true,
     footerContent: [
       {
@@ -110,7 +111,7 @@ export const dialogPresets = {
         formAlias,
         theme: "primary",
         variant: "solid",
-        isCloseDialog: false,
+        isCloseDialog: true,
       },
     ],
   }),

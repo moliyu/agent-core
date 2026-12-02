@@ -14,7 +14,7 @@ export interface OasisEditorConfig {
 }
 
 export interface OasisPreviewConfig {
-  /** 是否自动保存并在真实应用/预览页验收，默认 true；设为 false 时仅在 IDE 画布中操作 */
+  /** 是否允许按需自动保存并在真实应用/预览页验收，默认 true（局部微调仅改画布，完整交付或明确要求时再保存/验收）；设为 false 时严格仅操作 IDE 画布 */
   auto?: boolean;
   /** 默认预览应用或预览页 URL（可选，如 'https://.../app/demoapp/dashboard?ac=demoapp'） */
   url?: string;

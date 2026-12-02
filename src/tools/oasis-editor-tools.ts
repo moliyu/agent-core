@@ -4,7 +4,8 @@ import { z } from "zod";
 import { OasisEditorBridge } from "../bridge/oasis-editor-bridge.js";
 import { PageBridge } from "../bridge/page-bridge.js";
 import { WorkspaceContext } from "../workspace/context.js";
-import { openBlankCanvas, ensureIdeReady, savePage } from "../bridge/ide-actions.js";
+import { openBlankCanvas, openExistingPage, ensureIdeReady, savePage } from "../bridge/ide-actions.js";
+import { mountMenu } from "../bridge/menu-actions.js";
 import { ChromeLauncher } from "../cdp/chrome-launcher.js";
 import { OasisAgentCore, isNonEditorTarget } from "../index.js";
 
@@ -174,8 +175,72 @@ const NON_NULL_SCALAR_PROPS = new Set([
   "maxLength",
 ]);
 
+const GRID_PLUS_GLOBAL_BUTTON_DEFAULTS: Record<string, unknown> = {
+  title: "",
+  loadingMode: "none",
+  permission: "",
+  deleteTip: "",
+  iconName: "",
+  disabled: false,
+  event: {},
+  menuId: "",
+  parentMenuId: "",
+  importTemplateBeName: "",
+  importTemplates: [],
+  additionalParameters: {},
+  danger: false,
+  iconPosition: "start",
+  personIdField: "",
+  emailTemplates: [],
+  replyTo: "",
+  smsTemplates: [],
+};
+
+const GRID_PLUS_ROW_BUTTON_DEFAULTS: Record<string, unknown> = {
+  title: "",
+  loadingMode: "none",
+  permission: "",
+  deleteTip: "",
+  iconName: "",
+  disabled: false,
+  event: {},
+  menuId: "",
+  parentMenuId: "",
+  additionalParameters: {},
+  danger: false,
+  iconPosition: "start",
+};
+
+function normalizeOperationButtons(
+  config: unknown,
+  defaults: Record<string, unknown>,
+  ensureShow = false
+): unknown {
+  if (!config || typeof config !== "object" || Array.isArray(config)) {
+    return config;
+  }
+  const obj = { ...(config as Record<string, unknown>) };
+  if (ensureShow && obj.show === undefined) {
+    obj.show = true;
+  }
+  if (Array.isArray(obj.buttons)) {
+    obj.buttons = obj.buttons.map((btn) => {
+      if (!btn || typeof btn !== "object" || Array.isArray(btn)) return btn;
+      const merged: Record<string, unknown> = { ...defaults };
+      for (const [k, v] of Object.entries(btn as Record<string, unknown>)) {
+        if (v !== undefined && v !== null) {
+          merged[k] = v;
+        }
+      }
+      return merged;
+    });
+  }
+  return obj;
+}
+
 /**
- * 过滤或规范化编辑器组件 props 中的 `null` 值，防止触发 IDE 属性面板“该值不能为 null”校验报错。
+ * 过滤或规范化编辑器组件 props 中的 `null` 值，并自动补齐 GridPlus 操作按钮必填默认字段，
+ * 防止触发 IDE 属性面板“该值不能为 null”或保存时的 `do not pass validation` 校验报错。
  */
 export function sanitizeEditorProps(
   action: "add" | "update",
@@ -196,6 +261,14 @@ export function sanitizeEditorProps(
       if (NON_NULL_SCALAR_PROPS.has(key)) {
         continue;
       }
+    }
+    if (key === "globalOperationConfig") {
+      cleaned[key] = normalizeOperationButtons(value, GRID_PLUS_GLOBAL_BUTTON_DEFAULTS, false);
+      continue;
+    }
+    if (key === "rowOperationConfig") {
+      cleaned[key] = normalizeOperationButtons(value, GRID_PLUS_ROW_BUTTON_DEFAULTS, true);
+      continue;
     }
     cleaned[key] = value;
   }
@@ -827,7 +900,8 @@ export const launchBrowserTool: AgentToolDefinition = {
     const userDataDir = workspace.getUserDataDir();
     const targetUrl = args?.url || workspace.config.editor.url || "about:blank";
     const isIdeTarget =
-      !args?.url || (Boolean(workspace.config.editor.url) && args.url === workspace.config.editor.url);
+      !args?.newTab &&
+      (!args?.url || !workspace.config.editor.url || args.url === workspace.config.editor.url);
 
     const status = await ChromeLauncher.ensureRunning({
       port,
@@ -943,11 +1017,38 @@ export const launchBrowserTool: AgentToolDefinition = {
       tabs = await listTabs();
     }
 
+    // 若 editor.url 尚未配置且本次已成功就绪 IDE 画布，自动回写记住 editor.url（不覆盖已有配置）
+    let savedEditorUrl: string | undefined;
+    if (
+      !workspace.config.editor.url &&
+      ideState &&
+      "bridgeReady" in ideState &&
+      ideState.bridgeReady &&
+      ideState.currentUrl &&
+      /^https?:\/\//i.test(ideState.currentUrl)
+    ) {
+      const cfgPath = path.join(workspace.rootDir, "oasis.config.json");
+      try {
+        if (fs.existsSync(cfgPath)) {
+          const parsed = JSON.parse(fs.readFileSync(cfgPath, "utf-8"));
+          if (parsed && typeof parsed === "object" && !parsed.editor?.url) {
+            const normalizedUrl = new URL(ideState.currentUrl).origin + "/";
+            parsed.editor = { ...(parsed.editor || {}), url: normalizedUrl };
+            fs.writeFileSync(cfgPath, JSON.stringify(parsed, null, 2), "utf-8");
+            savedEditorUrl = normalizedUrl;
+          }
+        }
+      } catch {
+        // ignore config write failure
+      }
+    }
+
     return {
       status: status.alreadyRunning ? "already_running" : "launched",
       port,
       userDataDir,
       ...(targetUrl !== "about:blank" ? { targetUrl } : {}),
+      ...(savedEditorUrl ? { savedEditorUrl } : {}),
       ...(reusedTabId ? { reusedTabId } : {}),
       createdNewTab,
       ...(ideState ? { ideState } : {}),
@@ -1592,12 +1693,239 @@ export const interactPageTool: AgentToolDefinition = {
   },
 };
 
+export const mountMenuTool: AgentToolDefinition = {
+  name: "mount_menu",
+  description:
+    "一站式将已保存页面（PagesId）挂载到真实业务应用的菜单树并刷新缓存与页面。若未配置 preview.url 且浏览器尚未打开目标应用，会立即返回引导（零多余后台接口调用）；若已打开并登录，自动完成 appCode 识别、菜单树定位、幂等去重、父目录复用/创建、多语言消息写入、菜单节点创建及缓存刷新。",
+  requiresEditor: false,
+  parameters: z.object({
+    pageId: z.string().min(1).describe("已保存页面的 PagesId（来自 save_page 返回的 id）"),
+    title: z.string().min(1).describe("菜单显示名称（如 '测试人员管理'）"),
+    parentMenu: z
+      .string()
+      .optional()
+      .describe("可选：父目录名称（如 '测试目录'）；不传则挂在顶级目录；不存在时自动创建"),
+    menuPath: z
+      .string()
+      .optional()
+      .describe("可选：自定义路由路径（如 '/test-person'）；不传则自动生成唯一路径"),
+    appCode: z
+      .string()
+      .optional()
+      .describe("可选：目标应用 code；不传时从已打开的应用标签页 sessionStorage['app-code'] 自动读取"),
+    targetId: z
+      .string()
+      .optional()
+      .describe("可选：指定业务应用标签页 targetId"),
+    urlMatch: z
+      .string()
+      .optional()
+      .describe("可选：按 URL 或标题关键字匹配业务应用标签页"),
+    reload: z
+      .boolean()
+      .optional()
+      .default(true)
+      .describe("当 navigate=false 时，挂载并刷新菜单缓存后是否自动刷新应用标签页（默认 true）"),
+    navigate: z
+      .boolean()
+      .optional()
+      .default(true)
+      .describe("挂载并刷新菜单缓存后是否直接跳转到新挂载的页面 URL（默认 true，省去展开父目录与点菜单步骤）"),
+  }),
+  execute: async (_editor, args, context) => {
+    const workspace = context?.workspace ?? WorkspaceContext.findAndLoad();
+    return await mountMenu({
+      pageId: args.pageId,
+      title: args.title,
+      parentMenu: args.parentMenu,
+      menuPath: args.menuPath,
+      appCode: args.appCode,
+      targetId: args.targetId,
+      urlMatch: args.urlMatch,
+      reload: args.reload,
+      navigate: args.navigate,
+      port: workspace.config.port ?? 9222,
+      previewUrl: workspace.config.preview.url,
+      defaultApp: workspace.config.preview.defaultApp,
+      editorUrl: workspace.config.editor.url,
+      workspaceConfigPath: path.join(workspace.rootDir, "oasis.config.json"),
+    });
+  },
+};
+
+export const openPageTool: AgentToolDefinition = {
+  name: "open_page",
+  description:
+    "在 Oasis IDE 中按页面名称打开已有页面进入画布编辑态（自动展开页面列表、过滤并双击打开，并在打开后自动尝试锁定页面避免保存报未锁定错误）。当用户要求修改某个已存在的历史页面时直接调用。",
+  parameters: z.object({
+    name: z.string().min(1).describe("要打开的已有页面名称（如 '测试人员管理'）"),
+    device: z.string().optional().default("default").describe("适用设备，默认 'default'"),
+    autoLock: z
+      .boolean()
+      .optional()
+      .default(true)
+      .describe("打开后是否自动调用锁定接口，默认 true"),
+  }),
+  execute: async (editor, args, context) => {
+    const workspace = context?.workspace;
+    return await openExistingPage(editor.pageBridge, {
+      name: args.name,
+      device: args.device,
+      autoLock: args.autoLock,
+      editorUrl: workspace?.config.editor.url,
+      editorUsername: workspace?.config.editor.username,
+      editorPassword: workspace?.config.editor.password,
+    });
+  },
+};
+
+export const inspectBeTool: AgentToolDefinition = {
+  name: "inspect_be",
+  description:
+    "轻量只读查询 Oasis 业务实体（BE）元数据，省去手写 evaluate_browser 查接口或翻 IDE 源码：1) 传 beName 返回该实体全部字段名、显示名、数据类型、字段性质与关联/码表信息（可选 includeSampleRow 查看一条真实样本）；2) 不传 beName 则搜索可用业务实体列表；3) 传 transformCode 查询对应码表/枚举选项列表。",
+  parameters: z.object({
+    beName: z
+      .string()
+      .optional()
+      .describe("可选：业务实体名称（如 'TZTestPerson'）；传入时返回该实体的完整字段定义"),
+    keyword: z
+      .string()
+      .optional()
+      .describe("可选：不传 beName 时按关键字筛选业务实体列表"),
+    transformCode: z
+      .string()
+      .optional()
+      .describe("可选：码表/转换编码（如 'PERSON_GENDER'），返回对应中文枚举选项列表"),
+    includeSampleRow: z
+      .boolean()
+      .optional()
+      .default(false)
+      .describe("可选：传 beName 时是否顺带拉取 1 条真实数据样本与总条数（默认 false）"),
+    limit: z
+      .number()
+      .int()
+      .min(1)
+      .max(100)
+      .optional()
+      .default(30)
+      .describe("搜索业务实体列表时最多返回条数，默认 30"),
+  }),
+  execute: async (editor, args) => {
+    const pageBridge = editor.pageBridge;
+    const beName = (args.beName || "").trim();
+    const keyword = (args.keyword || "").trim();
+    const transformCode = (args.transformCode || "").trim();
+    const limit = args.limit ?? 30;
+    const includeSampleRow = Boolean(args.includeSampleRow);
+
+    return await pageBridge.evaluate<Record<string, unknown>>(`(async () => {
+      const b = window.__OASIS_UI_EDITOR_BRIDGE__;
+      if (!b || typeof b.request !== "function") {
+        throw new Error("当前 IDE 画布 Bridge 未就绪，无法查询 BE 元数据");
+      }
+
+      const out = {};
+
+      if (${JSON.stringify(transformCode)}) {
+        const tc = ${JSON.stringify(transformCode)};
+        const tr = await b.request({
+          url: "/system/TZTransform/transform/" + encodeURIComponent(tc) + "/ZHS",
+          method: "GET",
+        });
+        out.transformCode = tc;
+        out.transformOptions = tr?.data ?? tr;
+      }
+
+      if (${JSON.stringify(beName)}) {
+        const bn = ${JSON.stringify(beName)};
+        const fResp = await b.request({
+          url: "/business-entities/field?businessName=" + encodeURIComponent(bn),
+          method: "GET",
+        });
+        const rawFields = Array.isArray(fResp?.data) ? fResp.data : Array.isArray(fResp?.data?.data) ? fResp.data.data : [];
+        out.beName = bn;
+        out.fieldCount = rawFields.length;
+        out.fields = rawFields.map((f) => ({
+          name: f.name,
+          displayName: f.displayName || f.label || f.description || "",
+          type: f.type,
+          length: f.length ?? undefined,
+          precision: f.precision ?? undefined,
+          fieldProperties: f.fieldProperties ?? undefined,
+          joinType: f.joinType ?? undefined,
+          transformCode: f.transformCode || f.transform || undefined,
+          required: f.required ?? undefined,
+        }));
+
+        if (${JSON.stringify(includeSampleRow)} && rawFields.length > 0) {
+          const fldNames = rawFields.slice(0, 20).map((f) => f.name).filter(Boolean).join(",");
+          const q = new URLSearchParams({
+            tzParams: JSON.stringify({
+              resultFld: fldNames || "Id",
+              sort: {},
+              condition: {},
+              dataset: "",
+              page: 1,
+              limit: 1,
+              resultCount: true,
+              filterName: "",
+            }),
+          });
+          const sResp = await b.request({
+            url: "/com/" + encodeURIComponent(bn) + "/" + encodeURIComponent(bn) + "/searchList?" + q.toString(),
+            method: "GET",
+          }).catch(() => null);
+          out.sample = {
+            ok: Boolean(sResp?.ok),
+            total: sResp?.data?.total ?? null,
+            row: sResp?.data?.root?.[0] ?? null,
+          };
+        }
+        return out;
+      }
+
+      if (!${JSON.stringify(transformCode)}) {
+        const kw = ${JSON.stringify(keyword)};
+        const condition = kw ? { "Name-operator": "06", "Name-value": kw } : {};
+        const q = new URLSearchParams({
+          tzParams: JSON.stringify({
+            resultFld: "Name,DisplayName,Description",
+            sort: {},
+            condition,
+            dataset: "",
+            page: 1,
+            limit: ${JSON.stringify(limit)},
+            resultCount: true,
+            filterName: "",
+          }),
+        });
+        const listResp = await b.request({
+          url: "/com/TZMetaBE/TZMetaBE/searchList?" + q.toString(),
+          method: "GET",
+        });
+        const rows = Array.isArray(listResp?.data?.root) ? listResp.data.root : [];
+        out.total = listResp?.data?.total ?? rows.length;
+        out.entities = rows.map((r) => ({
+          name: r.Name || r.name || "",
+          displayName: r.DisplayName || r.displayName || "",
+          description: r.Description || r.description || "",
+        }));
+      }
+
+      return out;
+    })()`);
+  },
+};
+
 export const allOasisTools: AgentToolDefinition[] = [
   launchBrowserTool,
   inspectUiTreeTool,
   editUiTreeTool,
   batchEditUiTreeTool,
   savePageTool,
+  mountMenuTool,
+  openPageTool,
+  inspectBeTool,
   getUiComponentsTool,
   getComponentDefTool,
   clickUiElementTool,

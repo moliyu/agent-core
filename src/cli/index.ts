@@ -1,4 +1,4 @@
-import { runInit } from "./init.js";
+import { runInit, runUpdate } from "./init.js";
 import { ChromeLauncher } from "../cdp/chrome-launcher.js";
 import { WorkspaceContext } from "../workspace/context.js";
 import { startMcpServer } from "../mcp/server.js";
@@ -24,7 +24,22 @@ export async function runCli(argv: string[]): Promise<void> {
       );
       process.exit(1);
     }
-    runInit({ port, urlMatch });
+    const isUpdateFlag = argv.includes("--update") || argv.includes("-u");
+    if (isUpdateFlag) {
+      runUpdate();
+    } else {
+      runInit({ port, urlMatch });
+    }
+    return;
+  }
+
+  if (command === "update") {
+    try {
+      runUpdate();
+    } catch (err: any) {
+      console.error(`[agent-core] ${err?.message || err}`);
+      process.exit(1);
+    }
     return;
   }
 
@@ -68,6 +83,7 @@ Oasis Agent Core - Universal UI Editor Bridge & MCP Server
 
 常用命令:
   init              在当前工作目录初始化工作区（生成 oasis.config.json, tsconfig.json 与组件规范目录）
+  update            刷新当前工作区的内置规范与 Skills（AGENTS.md/.agents/skills/components），保留 oasis.config.json
   launch-chrome     拉起独立免弹窗调试 Chrome (指定用户 Profile，免除频繁登录)
   mcp               以当前工作区为上下文，启动标准 MCP (Model Context Protocol) 服务
 

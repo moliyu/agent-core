@@ -106,7 +106,7 @@ agent-core init
 | `urlMatch` | 识别 Oasis IDE 标签页的 URL/标题关键字，默认 `"oasis"`；若私有部署域名不含常见关键字，可改为实际域名片段 |
 | `editor.url` | Oasis IDE 地址；填写后 AI 启动浏览器会自动打开该地址 |
 | `editor.username` / `editor.password` | IDE 登录账号密码（可选）；填写后自动登录，留空则在浏览器中手动登录 |
-| `preview.auto` | 是否自动保存并预览验收，默认 `true`；设为 `false` 时 AI **只操作 IDE 画布**，不自动保存和挂菜单 |
+| `preview.auto` | 是否允许按需保存与预览验收，默认 `true`（局部微调仅改画布，说“保存”仅保存，说“预览/验收”或端到端新建交付时才保存并验收）；设为 `false` 时严格只操作 IDE 画布 |
 | `preview.url` | 默认预览应用地址（如 `https://xxx/app/demoapp/dashboard?ac=demoapp`），留空则运行时动态识别 |
 | `preview.defaultApp` | 默认挂载菜单的应用名称或 `appCode`（可选） |
 | `preview.adminUrl` | 管理后台地址（可选，一般无需填写，运行时自动发现） |
@@ -128,7 +128,7 @@ agent-core init
 > 帮我保存这个页面，并挂到应用菜单里看看效果。
 
 - AI 会自动保存页面（名称重复时自动重命名）；
-- 如果未配置 `preview.url` / `preview.defaultApp` 且尚未打开应用，AI 会提示你在调试 Chrome **新建一个标签页**打开并登录目标应用（不要覆盖 IDE 标签页），登录后回复 **`已登录`**，AI 会自动挂载菜单、刷新缓存并完成页面验收。
+- 如果未配置 `preview.url` 且浏览器尚未打开目标应用，AI 会先暂停（不会盲目调一堆后台接口）并引导你在调试 Chrome **新建一个标签页**打开并登录目标应用（不要覆盖 IDE 标签页），登录后回复 **`已登录`**，AI 再调用 `mount_menu` 一键挂载菜单、刷新缓存并完成页面验收（首次挂载成功后会自动把该应用地址记住到 `oasis.config.json` 的 `preview.url`，以后免引导）。
 
 ### 3. 持续增量修改
 > 在列表上面加一个「新增版本」按钮，点击后弹出表单弹窗，可以填写版本、发布内容和状态，提交后添加到列表里并更新预览。
@@ -143,9 +143,15 @@ agent-core init
    - 确认 AI 客户端是在执行过 `agent-core init` 的目录中启动的；如未初始化，先在该目录运行 `agent-core init`（无需重启 MCP，初始化后可直接继续）。
 2. **遇到登录页、验证码或二次验证**
    - AI 会自动暂停并提示你处理，直接在弹出的调试 Chrome 窗口中完成登录，然后回到对话回复 **`已登录`** 即可继续。
-3. **只想让 AI 改画布，不想自动保存和挂菜单**
-   - 将 `oasis.config.json` 中的 `preview.auto` 改为 `false`。
+3. **不想让 AI 主动保存或挂菜单预览**
+   - 默认（`preview.auto: true`）下，日常局部修改本身就只改画布，不会每步强制保存和验收；如希望彻底禁止 AI 主动保存/预览（除非当次明确要求），可将 `oasis.config.json` 中的 `preview.auto` 改为 `false`。
 4. **Windows / macOS 找不到 Chrome 路径**
    - 如果 Chrome 安装在非默认位置，可配置环境变量 `CHROME_PATH` 指向 Chrome 可执行文件路径。
-5. **Codex 执行时频繁弹出审批确认**
+5. **升级 `@moliyu/agent-core` 后如何同步工作区规范与 Skills**
+   - 升级全局包（`npm install -g @moliyu/agent-core@latest`）后，在工作区目录运行：
+     ```bash
+     agent-core update
+     ```
+   - 该命令会刷新 `AGENTS.md`、`.agents/skills/`、`components/` 与 `presets/`，**完整保留你的 `oasis.config.json` 配置**。
+6. **Codex 执行时频繁弹出审批确认**
    - 在受控环境下可使用 `codex --approve-for-me` 或 `codex --dangerously-bypass-approvals-and-sandbox` 启动。

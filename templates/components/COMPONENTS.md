@@ -262,7 +262,7 @@ Oasis 中 `Container` 的 `flexRatio` 默认值为 `1`（相当于 CSS `flex: 1 
 ### 5.3 `Dialog` / `Drawer` 弹窗与抽屉设计态规范
 * **标题与底部按钮字段**：`Dialog` 标题使用 `headTitle`（不是 `title`）；底部按钮使用 `footer: true` + `footerContent: [...]`（提交表单用 `buttonBehavior: "submit"` + `formAlias`，关闭弹窗用 `buttonBehavior: "cancel"` + `isCloseDialog: true`）。`Drawer` 则使用 `title` 及自动生成的 `DrawerExtra` / `DrawerFooter` Linked Node。
 * **IDE 设计态不会直接唤起弹窗/抽屉**：在 IDE 配置器中直接点击 `GridPlus` 新建/编辑按钮或普通业务 `Button` 不会弹出关联的 `Dialog` / `Drawer`。配置完 `Dialog` / `Drawer` 后，**严禁**点击画布触发按钮或调用 `click_ui_element` 试图唤起/验证打开；往内部添加 `Form` 等组件时直接通过 `edit_ui_tree` 插入节点即可。
-* **保留隐藏的打开按钮**：由业务按钮通过 `context[alias].onOpenDialog()` / `onShowDrawer()` 唤起时，仍需保留一个隐藏的打开按钮（如保留 `showButton: true` 配合隐藏样式，或配置一个 `hidden: true` 的 `Button` 调用 `onOpenDialog()` / `onShowDrawer()`），以便人工在配置器里随时点开编辑内部内容。
+* 由 `GridPlus` 或业务按钮通过 `context[alias].onOpenDialog()` / `onShowDrawer()` 唤起时，设置 `Dialog` / `Drawer` 自身 `showButton: false` 即可。
 * **弹窗/抽屉内垂直表单 (`layout: "vertical"`) 的宽度规范**：`Form` 默认 `labelWidth: "6span"`（缺省也会回退为 `"6span"`），会注入 `wrapperCol: { span: 18 }`（`ant-col-18`），导致垂直布局下表单控件宽度只有 75%、右侧留出 25% 空白。在 `Dialog` / `Drawer` 中使用 `layout: "vertical"` 的 `Form` 时，**必须显式设置 `labelWidth: "auto"`**（参考 `formPresets.verticalDrawerForm`）。
 
 ---

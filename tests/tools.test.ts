@@ -15,6 +15,9 @@ describe("oasis-editor-tools tests", () => {
     expect(names).toContain("edit_ui_tree");
     expect(names).toContain("batch_edit_ui_tree");
     expect(names).toContain("save_page");
+    expect(names).toContain("mount_menu");
+    expect(names).toContain("open_page");
+    expect(names).toContain("inspect_be");
     expect(names).toContain("get_ui_components");
     expect(names).toContain("get_component_def");
     expect(names).toContain("click_ui_element");
@@ -337,5 +340,64 @@ describe("oasis-editor-tools tests", () => {
         isIdeTarget: true,
       })?.id
     ).toBe("blank-1");
+  });
+
+  it("should auto-fill missing GridPlus globalOperationConfig and rowOperationConfig button defaults", () => {
+    const sanitized = sanitizeEditorProps("add", {
+      alias: "testGrid",
+      globalOperationConfig: {
+        quantity: 5,
+        buttons: [{ operationType: "add", buttonName: "新增", theme: "primary" }],
+      },
+      rowOperationConfig: {
+        quantity: 2,
+        buttons: [{ operationType: "update", buttonName: "编辑", deleteTip: null }],
+      },
+    }) as any;
+
+    const gBtn = sanitized.globalOperationConfig.buttons[0];
+    expect(gBtn.operationType).toBe("add");
+    expect(gBtn.buttonName).toBe("新增");
+    expect(gBtn.loadingMode).toBe("none");
+    expect(gBtn.importTemplates).toEqual([]);
+    expect(gBtn.additionalParameters).toEqual({});
+    expect(gBtn.iconPosition).toBe("start");
+
+    expect(sanitized.rowOperationConfig.show).toBe(true);
+    const rBtn = sanitized.rowOperationConfig.buttons[0];
+    expect(rBtn.operationType).toBe("update");
+    expect(rBtn.deleteTip).toBe("");
+    expect(rBtn.loadingMode).toBe("none");
+    expect(rBtn.event).toEqual({});
+  });
+
+  it("should execute inspect_be for fields and transform options", async () => {
+    const inspectBe = allOasisTools.find((t) => t.name === "inspect_be")!;
+    const mockEditor = {
+      pageBridge: {
+        evaluate: vi.fn(async (expr: string) => {
+          expect(expr).toContain("TZTestPerson");
+          expect(expr).toContain("PERSON_GENDER");
+          return {
+            beName: "TZTestPerson",
+            fieldCount: 2,
+            fields: [
+              { name: "Name", displayName: "姓名", type: "Varchar" },
+              { name: "Gender", displayName: "性别", type: "Varchar", transformCode: "PERSON_GENDER" },
+            ],
+            transformCode: "PERSON_GENDER",
+            transformOptions: [{ code: "M", label: "男" }],
+          };
+        }),
+      },
+    } as any;
+
+    const res = await inspectBe.execute(
+      mockEditor,
+      inspectBe.parameters.parse({ beName: "TZTestPerson", transformCode: "PERSON_GENDER" })
+    );
+    expect(res.beName).toBe("TZTestPerson");
+    expect(res.fieldCount).toBe(2);
+    expect(res.transformOptions).toEqual([{ code: "M", label: "男" }]);
   });
 });

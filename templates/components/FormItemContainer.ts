@@ -8,8 +8,8 @@
  *
  * @usageGuidelines
  * - **无持久化可配置属性**：props 必须为空对象 `{}`，**严禁**配置 `gap`、`style` 等属性；
- * - **简单等宽分栏**：将字段控件直接放在 `FormItemContainer` 下，由 `Form.columns`（`"1" | "2" | "3"`）控制 1~3 列等宽 Grid；
- * - **复杂/灵活布局**：并非只能用 `FormItemContainer`——需要 `gap`、分组、跨列或自定义 Flex/Grid 时，**可以直接在 `Form` 下放 `Container`**（也可将 `Form.columns` 设为 `"1"` 后在 `FormItemContainer` 下放 `Container`），再把字段控件放入该 `Container`；
+ * - **⚠️ 多列无间距陷阱**：`FormItemContainer` 搭配 `Form.columns > 1` 时底层 CSS Grid 默认 `column-gap: 0`（左右两列控件会紧贴在一起）；
+ * - **推荐做法（有间距的多列/弹窗表单）**：在 `Form`（`columns: "1"`）下直接放一个 **`Container`**（`display: "block"`, `flexRatio: 0`, `style: { display: "grid", gridTemplateColumns: "repeat(2, minmax(0, 1fr))", columnGap: "16px", rowGap: "12px", width: "100%" }`），再把字段控件放入该 `Container`，即可同时获得等宽分栏与舒适的行列间距；
  * - 两条路径中的字段控件均处于同一 `FormContext` 中，自动继承 `Form.labelWidth` 并参与校验与提交。
  */
 // eslint-disable-next-line @typescript-eslint/no-empty-object-type

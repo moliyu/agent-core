@@ -1,6 +1,7 @@
 import { describe, it, expect, vi } from "vitest";
 import {
   ensureIdeReady,
+  openExistingPage,
   savePage,
   parseMetadataVersionMismatch,
 } from "../src/bridge/ide-actions.js";
@@ -461,5 +462,79 @@ describe("ensureIdeReady", () => {
       /保存新页面失败：页面中有 2 个属性未通过数据校验.*GridPlus\(PfUdIZ294K\)\.globalOperationConfig/
     );
     expect(evaluatedScripts.some((s) => s.includes("不能覆盖已有页面"))).toBe(false);
+  });
+
+  it("savePage auto-locks and retries when IDE shows unlocked page toast error", async () => {
+    let attempt = 0;
+    let lockCalled = false;
+    const bridge = createMockPageBridge({
+      onEvaluate: async (expr: string) => {
+        if (expr.includes("b.getSession") && expr.includes("hasBridge")) {
+          return { hasBridge: true, pageId: "", pageName: "版本发布清单", pageDevice: "default" };
+        }
+        if (expr.includes('new MouseEvent("contextmenu"')) {
+          return { ok: true, items: ["保存此页面"] };
+        }
+        if (expr.includes("保存此页面") && expr.includes("preferSaveAs")) {
+          attempt += 1;
+          return { ok: true, mode: "save" };
+        }
+        if (expr.includes("saveBtnReady")) {
+          if (attempt === 1) {
+            return {
+              toastError: "页面锁定错误 页面并未被锁定，无法保存。请先锁定页面。",
+              dialogPresent: false,
+              saveBtnReady: false,
+              dialogError: "",
+            };
+          }
+          return { toastError: "", dialogPresent: true, saveBtnReady: true, dialogError: "" };
+        }
+        if (expr.includes("/lock?rid=") && expr.includes('method: "PUT"')) {
+          lockCalled = true;
+          return { ok: true };
+        }
+        if (expr.includes('document.querySelector(".tz-page-root")') && expr.includes("getSession")) {
+          return true;
+        }
+        if (expr.includes("dialogError") && expr.includes("保存此页面")) {
+          return { pageId: "0-000locked001", pageName: "版本发布清单", dialogOpen: false, dialogError: "" };
+        }
+        return {};
+      },
+    });
+
+    const res = await savePage(bridge, {});
+    expect(lockCalled).toBe(true);
+    expect(attempt).toBe(2);
+    expect(res.success).toBe(true);
+    expect(res.autoLocked).toBe(true);
+    expect(res.id).toBe("0-000locked001");
+  });
+
+  it("openExistingPage returns immediately and locks when target page is already open", async () => {
+    let lockCalled = false;
+    const bridge = createMockPageBridge({
+      onEvaluate: async (expr: string) => {
+        if (expr.includes("getAvailability")) {
+          return { href: "https://sitsprint18ide.tranzvision.com.cn/", bridgeReady: true };
+        }
+        if (expr.includes("currentName")) {
+          return { currentName: "测试人员管理", nodeCount: 12 };
+        }
+        if (expr.includes("/lock?rid=")) {
+          lockCalled = true;
+          return true;
+        }
+        return {};
+      },
+    });
+
+    const res = await openExistingPage(bridge, { name: "测试人员管理" });
+    expect(res.success).toBe(true);
+    expect(res.name).toBe("测试人员管理");
+    expect(res.nodeCount).toBe(12);
+    expect(res.locked).toBe(true);
+    expect(lockCalled).toBe(true);
   });
 });

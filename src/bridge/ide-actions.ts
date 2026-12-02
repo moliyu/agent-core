@@ -396,6 +396,8 @@ export interface SavePageOptions {
   saveAs?: boolean;
   /** 当编辑已有页面出现服务端与本地元数据版本不一致时，是否自动同步 localStorage 元数据版本并刷新重存（默认 true） */
   autoSyncMetadataVersion?: boolean;
+  /** 当保存已有页面遇到「页面并未被锁定」Toast 报错时，是否自动调用锁定接口并刷新重存（默认 true） */
+  autoLockOnUnlocked?: boolean;
 }
 
 export interface SavePageResult {
@@ -408,6 +410,7 @@ export interface SavePageResult {
     from: number;
     to: number;
   };
+  autoLocked?: boolean;
 }
 
 /**
@@ -500,28 +503,31 @@ export async function savePage(
   pageBridge: PageBridge,
   options: SavePageOptions = {}
 ): Promise<SavePageResult> {
-  return await savePageInternal(pageBridge, options, false);
+  return await savePageInternal(pageBridge, options, false, false);
 }
 
 async function savePageInternal(
   pageBridge: PageBridge,
   options: SavePageOptions,
-  alreadySyncedMetadata: boolean
+  alreadySyncedMetadata: boolean,
+  alreadyAutoLocked: boolean
 ): Promise<SavePageResult> {
   const sessionBefore = await pageBridge.evaluate<{
     hasBridge: boolean;
     pageId: string;
     pageName: string;
+    pageDevice?: string;
   }>(`(() => {
     const b = window.__OASIS_UI_EDITOR_BRIDGE__;
     if (!b || typeof b.getSession !== "function") {
-      return { hasBridge: false, pageId: "", pageName: "" };
+      return { hasBridge: false, pageId: "", pageName: "", pageDevice: "default" };
     }
     const page = b.getSession()?.data?.page || {};
     return {
       hasBridge: true,
       pageId: String(page.id || ""),
       pageName: String(page.name || ""),
+      pageDevice: String(page.device || "default"),
     };
   })()`);
 
@@ -865,6 +871,60 @@ async function savePageInternal(
       .catch(() => ({ toastError: "", dialogPresent: false, saveBtnReady: false, dialogError: "" }));
 
     if (dialogState.toastError) {
+      const isNotLockedBySelf =
+        (dialogState.toastError.includes("并未被锁定") ||
+          dialogState.toastError.includes("未被锁定") ||
+          /not\s+locked/i.test(dialogState.toastError)) &&
+        !dialogState.toastError.includes("其他") &&
+        !/locked\s+by\s+others/i.test(dialogState.toastError);
+
+      if (
+        isNotLockedBySelf &&
+        options.autoLockOnUnlocked !== false &&
+        !alreadyAutoLocked &&
+        finalTargetName
+      ) {
+        const device = sessionBefore.pageDevice || "default";
+        const lockRes = await pageBridge
+          .evaluate<{ ok: boolean; reason?: string }>(`(async () => {
+            const b = window.__OASIS_UI_EDITOR_BRIDGE__;
+            if (!b || typeof b.request !== "function") {
+              return { ok: false, reason: "bridge.request 不可用" };
+            }
+            const rid = typeof crypto !== "undefined" && crypto.randomUUID ? crypto.randomUUID() : String(Date.now());
+            const r = await b.request({
+              url: "/pages/page/" + encodeURIComponent(${JSON.stringify(finalTargetName)}) + "/" + encodeURIComponent(${JSON.stringify(device)}) + "/lock?rid=" + encodeURIComponent(rid),
+              method: "PUT",
+            }).catch((e) => ({ ok: false, error: String(e) }));
+            if (r && r.ok === false) {
+              return { ok: false, reason: String(r.error || "锁定接口返回失败") };
+            }
+            location.reload();
+            return { ok: true };
+          })()`)
+          .catch((e) => ({ ok: false, reason: String(e) }));
+
+        if (lockRes.ok) {
+          const reloadStart = Date.now();
+          let readyAfterLock = false;
+          while (Date.now() - reloadStart < 15000) {
+            await new Promise((r) => setTimeout(r, 500));
+            readyAfterLock = await pageBridge
+              .evaluate<boolean>(`Boolean(window.__OASIS_UI_EDITOR_BRIDGE__?.getSession?.()?.ok && document.querySelector(".tz-page-root"))`)
+              .catch(() => false);
+            if (readyAfterLock) break;
+          }
+          if (readyAfterLock) {
+            await new Promise((r) => setTimeout(r, 1500));
+            const retryRes = await savePageInternal(pageBridge, options, alreadySyncedMetadata, true);
+            return {
+              ...retryRes,
+              autoLocked: true,
+              message: `检测到页面「${finalTargetName}」未锁定，已自动锁定并重新保存成功 (${retryRes.id ? `id: ${retryRes.id}, ` : ""}name: ${retryRes.name})`,
+            };
+          }
+        }
+      }
       throw new Error(`保存已有页面失败：${dialogState.toastError}`);
     }
     if (dialogState.dialogError) {
@@ -973,7 +1033,7 @@ async function savePageInternal(
         // 等待 RTK Query 的账户与页面锁定状态 (usePageLockingInfo) 拉取落稳后再触发保存
         await new Promise((r) => setTimeout(r, 1800));
 
-        const retryRes = await savePageInternal(pageBridge, options, true);
+        const retryRes = await savePageInternal(pageBridge, options, true, alreadyAutoLocked);
         return {
           ...retryRes,
           metadataSynced: {
@@ -1005,4 +1065,198 @@ async function savePageInternal(
   }
 
   throw new Error("页面保存超时（15秒内弹窗未关闭），请检查 IDE 页面是否有校验错误或元数据版本不一致提示。");
+}
+
+export interface OpenExistingPageOptions extends OpenBlankCanvasOptions {
+  /** 要打开的已有页面名称 */
+  name: string;
+  /** 适用设备，默认 "default" */
+  device?: string;
+  /** 打开后是否自动调用锁定接口，避免后续保存报“页面并未被锁定”（默认 true） */
+  autoLock?: boolean;
+}
+
+export interface OpenExistingPageResult {
+  success: boolean;
+  name: string;
+  device: string;
+  nodeCount: number;
+  locked: boolean;
+  message: string;
+}
+
+/**
+ * 在 Oasis IDE 中按页面名称打开已有页面进入画布编辑态，并可选自动锁定该页面。
+ */
+export async function openExistingPage(
+  pageBridge: PageBridge,
+  options: OpenExistingPageOptions
+): Promise<OpenExistingPageResult> {
+  const targetName = (options.name || "").trim();
+  const device = (options.device || "default").trim() || "default";
+  if (!targetName) {
+    throw new Error("open_page 必须提供要打开的页面名称 name。");
+  }
+
+  // 1. 确保 IDE 页面已就绪并完成登录
+  await ensureIdeReady(pageBridge, options);
+
+  // 2. 若当前画布已经打开了目标页面，直接确认锁定并返回
+  const currentInfo = await pageBridge
+    .evaluate<{ currentName: string; nodeCount: number }>(`(() => {
+      const b = window.__OASIS_UI_EDITOR_BRIDGE__;
+      const page = b?.getSession?.()?.data?.page || {};
+      const snap = b?.getSnapshot?.()?.data;
+      const nodeCount = snap?.serializedNodes ? Object.keys(snap.serializedNodes).length : 0;
+      return { currentName: String(page.name || ""), nodeCount };
+    })()`)
+    .catch(() => ({ currentName: "", nodeCount: 0 }));
+
+  const tryLockPage = async (): Promise<boolean> => {
+    if (options.autoLock === false) return false;
+    return await pageBridge
+      .evaluate<boolean>(`(async () => {
+        const b = window.__OASIS_UI_EDITOR_BRIDGE__;
+        if (!b || typeof b.request !== "function") return false;
+        const rid = typeof crypto !== "undefined" && crypto.randomUUID ? crypto.randomUUID() : String(Date.now());
+        const r = await b.request({
+          url: "/pages/page/" + encodeURIComponent(${JSON.stringify(targetName)}) + "/" + encodeURIComponent(${JSON.stringify(device)}) + "/lock?rid=" + encodeURIComponent(rid),
+          method: "PUT",
+        }).catch(() => null);
+        return Boolean(r && r.ok !== false);
+      })()`)
+      .catch(() => false);
+  };
+
+  if (currentInfo.currentName === targetName && currentInfo.nodeCount > 0) {
+    const locked = await tryLockPage();
+    return {
+      success: true,
+      name: targetName,
+      device,
+      nodeCount: currentInfo.nodeCount,
+      locked,
+      message: `页面「${targetName}」已在当前画布打开（共 ${currentInfo.nodeCount} 个节点）${locked ? "，已确保锁定" : ""}。`,
+    };
+  }
+
+  // 3. 确保「页面列表」面板可见（若不可见，通过顶栏【视图 -> 页面列表】展开）
+  await pageBridge.evaluate(`(async () => {
+    const norm = (s) => String(s || "").replace(/\\s+/g, " ").trim();
+    const isVisible = (el) => {
+      if (!el) return false;
+      const r = el.getBoundingClientRect();
+      return r.width > 0 && r.height > 0;
+    };
+    const hasPageTree = () =>
+      Array.from(document.querySelectorAll('[class*="pageTreeWrapper"], .p-tree')).some(isVisible);
+
+    if (hasPageTree()) return true;
+
+    const menuLinks = Array.from(document.querySelectorAll('.p-menubar .p-menuitem-link, [role="menubar"] [role="menuitem"]')).filter(isVisible);
+    const viewMenu = menuLinks.find((el) => norm(el.innerText) === "视图" || norm(el.innerText) === "View");
+    if (viewMenu) {
+      viewMenu.click();
+      await new Promise((r) => setTimeout(r, 300));
+      const items = Array.from(document.querySelectorAll('.p-submenu-list .p-menuitem-link, [role="menuitem"]')).filter(isVisible);
+      const pageListItem = items.find((el) => norm(el.innerText).includes("页面列表") || norm(el.innerText).toLowerCase().includes("page list"));
+      if (pageListItem) {
+        pageListItem.click();
+        await new Promise((r) => setTimeout(r, 400));
+      }
+    }
+    return hasPageTree();
+  })()`);
+
+  // 4. 在页面列表过滤框输入目标名称并双击匹配节点
+  const clickResult = await pageBridge.evaluate<{ ok: boolean; matched?: string; reason?: string }>(`(async () => {
+    const norm = (s) => String(s || "").replace(/\\s+/g, " ").trim();
+    const isVisible = (el) => {
+      if (!el) return false;
+      const r = el.getBoundingClientRect();
+      return r.width > 0 && r.height > 0;
+    };
+    const target = ${JSON.stringify(targetName)};
+
+    const treeContainer =
+      Array.from(document.querySelectorAll('[class*="PageList_wrapper"], [class*="pageTreeWrapper"]')).find(isVisible) ||
+      Array.from(document.querySelectorAll(".p-tree")).find(isVisible)?.parentElement;
+
+    if (!treeContainer) {
+      return { ok: false, reason: "未找到可见的 IDE「页面列表」面板，请确认已进入 IDE 工作台并展开页面列表。" };
+    }
+
+    const filterInput = Array.from(treeContainer.querySelectorAll("input")).find(isVisible);
+    if (filterInput) {
+      const proto = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value");
+      if (proto?.set) proto.set.call(filterInput, target);
+      else filterInput.value = target;
+      filterInput.dispatchEvent(new Event("input", { bubbles: true }));
+      filterInput.dispatchEvent(new Event("change", { bubbles: true }));
+      await new Promise((r) => setTimeout(r, 450));
+    }
+
+    const candidates = Array.from(
+      treeContainer.querySelectorAll('.p-treenode-content, [role="treeitem"]')
+    ).filter(isVisible);
+
+    const exact = candidates.find((el) => {
+      const txt = norm(el.innerText);
+      return txt === target || txt.startsWith(target + " ") || txt.startsWith(target + "(");
+    });
+    const partial = exact || candidates.find((el) => norm(el.innerText).includes(target));
+
+    if (!partial) {
+      return { ok: false, reason: "在页面列表中未找到页面「" + target + "」" };
+    }
+
+    partial.scrollIntoView({ block: "center", inline: "nearest" });
+    partial.dispatchEvent(new MouseEvent("dblclick", { bubbles: true, cancelable: true }));
+    await new Promise((r) => setTimeout(r, 400));
+
+    // 若画布有未保存改动弹出确认框，自动点确定
+    const confirmAccept = document.querySelector(".p-confirm-dialog-accept, .p-confirm-dialog button[aria-label='确定'], .p-confirm-dialog button[aria-label='是']");
+    if (confirmAccept && isVisible(confirmAccept)) {
+      confirmAccept.click();
+    }
+
+    return { ok: true, matched: norm(partial.innerText) };
+  })()`);
+
+  if (!clickResult.ok) {
+    throw new Error(clickResult.reason || `打开页面「${targetName}」失败`);
+  }
+
+  // 5. 等待画布加载目标页面完成
+  const startTime = Date.now();
+  while (Date.now() - startTime < 15000) {
+    await new Promise((r) => setTimeout(r, 500));
+    const loaded = await pageBridge
+      .evaluate<{ matched: boolean; nodeCount: number }>(`(() => {
+        const b = window.__OASIS_UI_EDITOR_BRIDGE__;
+        if (!b || typeof b.getSession !== "function") return { matched: false, nodeCount: 0 };
+        const page = b.getSession()?.data?.page || {};
+        const snap = b.getSnapshot?.()?.data;
+        const nodeCount = snap?.serializedNodes ? Object.keys(snap.serializedNodes).length : 0;
+        return {
+          matched: String(page.name || "") === ${JSON.stringify(targetName)} && nodeCount > 0,
+          nodeCount,
+        };
+      })()`)
+      .catch(() => ({ matched: false, nodeCount: 0 }));
+
+    if (loaded.matched) {
+      const locked = await tryLockPage();
+      return {
+        success: true,
+        name: targetName,
+        device,
+        nodeCount: loaded.nodeCount,
+        locked,
+        message: `已成功打开已有页面「${targetName}」（共 ${loaded.nodeCount} 个节点）${locked ? "并自动锁定" : ""}。`,
+      };
+    }
+  }
+
+  throw new Error(`双击打开页面「${targetName}」后，15 秒内画布未完成加载，请检查 IDE 页面是否弹出锁定提示或网络异常。`);
 }

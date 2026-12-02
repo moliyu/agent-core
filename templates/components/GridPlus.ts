@@ -383,7 +383,15 @@ export interface GridPlusFormDialogProperty {
  *    - 列点击 `columns[].events` 和行内编辑 `inlineEditing.events` 是**数组**：`[{ trigger, code }]`；
  *    - 全局/行操作按钮 `event` 和 `customerProperty.events` 是**包装对象**：`{ id, events: [{ trigger, code }] }`；
  *    - 内置 `add`/`update`/`delete` 按钮如无自定义逻辑，直接省略 `event`。
- * 4. **编辑器托管字段**：`quickSettings`、`formProperty` 由编辑器初始化写入，Agent 不应主动构造。
+ * 4. **CRUD 弹窗（平级 `Dialog` + `Form`）联动铁律（新建/编辑必配，缺一不可）**：
+ *    - 平级 `Dialog` 不在 `GridPlus` 子树内，`Form` 无法隐式读到 `context.grid.selectData`，因此**必须显式完成以下 4 项绑定**：
+ *      1. `GridPlus.formDialogProperty` 填写实际的 `addDialogNodeId`/`addFormNodeId`/`updateDialogNodeId`/`updateFormNodeId`；
+ *      2. `Dialog` 必须保持 `destroyOnClose: true`、`forceRender: false`（防止新建时残留上一次表单数据），且 `footerContent` 中 `buttonBehavior: "submit"` 按钮必须设 `isCloseDialog: true`（保存后自动关闭弹窗）；
+ *      3. `Form.id` 必须使用 `JSExpression` 绑定 `GridPlus` 的 `selectData.Id`：
+ *         `{ _type: "JSExpression", value: "return context.<gridAlias>?.selectData?.Id || '';", defaultValue: "" }`
+ *         （点「新建」时 `selectData.Id` 自动置空走 `addObj`，点「编辑」时自动写入当前行 `Id` 触发 `searchObj` 回填并走 `updateObj`）；
+ *      4. `Form.events` 必须配置 `[{ trigger: "afterToSubmit", code: "context.<gridAlias>?.refreshGrid?.();" }]`，提交成功后立即刷新列表。
+ * 5. **编辑器托管字段**：`quickSettings`、`formProperty` 由编辑器初始化写入，Agent 不应主动构造。
  */
 export interface GridPlusProps {
   /** 编辑器节点内部标识，保留原有值即可 */

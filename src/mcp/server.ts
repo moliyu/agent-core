@@ -11,7 +11,7 @@ import { zodToJsonSchema } from "zod-to-json-schema";
 import { OasisAgentCore, isNonEditorTarget } from "../index.js";
 import { OasisEditorBridge } from "../bridge/oasis-editor-bridge.js";
 import { PageBridge } from "../bridge/page-bridge.js";
-import { openBlankCanvas, ensureIdeReady } from "../bridge/ide-actions.js";
+import { openBlankCanvas, openExistingPage, ensureIdeReady } from "../bridge/ide-actions.js";
 import { allOasisTools } from "../tools/oasis-editor-tools.js";
 import { allGitHubTools } from "../tools/github-issue-tools.js";
 import { WorkspaceContext } from "../workspace/context.js";
@@ -365,6 +365,34 @@ export async function startMcpServer(options: McpServerOptions = {}): Promise<vo
           const pageBridge = await getOrInitPageBridge();
           await pageBridge.activate();
           const out = await openBlankCanvas(pageBridge, {
+            editorUrl: workspace.config.editor.url,
+            editorUsername: workspace.config.editor.username,
+            editorPassword: workspace.config.editor.password,
+          });
+          editorBridge = new OasisEditorBridge(pageBridge);
+          await editorBridge.waitForReady(15000);
+          saveLastTargetId(pageBridge.targetId, pageBridge.targetUrl);
+          return out;
+        });
+        return {
+          content: [
+            {
+              type: "text",
+              text: JSON.stringify(res, null, 2),
+            },
+          ],
+        };
+      }
+
+      if (name === "open_page") {
+        const validatedArgs = tool.parameters.parse(args ?? {});
+        const res = await enqueueEditorMutation(async () => {
+          const pageBridge = await getOrInitPageBridge();
+          await pageBridge.activate();
+          const out = await openExistingPage(pageBridge, {
+            name: validatedArgs.name,
+            device: validatedArgs.device,
+            autoLock: validatedArgs.autoLock,
             editorUrl: workspace.config.editor.url,
             editorUsername: workspace.config.editor.username,
             editorPassword: workspace.config.editor.password,

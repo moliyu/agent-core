@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
-import { runInit } from "../src/cli/init.js";
+import { runInit, runUpdate } from "../src/cli/init.js";
 import { WorkspaceContext } from "../src/workspace/context.js";
 
 describe("Workspace & CLI Init", () => {
@@ -95,5 +95,29 @@ describe("Workspace & CLI Init", () => {
     );
     const ws = WorkspaceContext.findAndLoad(tmpDir);
     expect(ws.getUserDataDir()).toBe(path.join(os.homedir(), ".oasis-agent-profile"));
+  });
+
+  it("runUpdate refreshes AGENTS.md and skills while preserving oasis.config.json", () => {
+    expect(() => runUpdate({ targetDir: tmpDir, silent: true })).toThrow(/尚未初始化/);
+
+    runInit({ targetDir: tmpDir, silent: true });
+    const configPath = path.join(tmpDir, "oasis.config.json");
+    const agentsPath = path.join(tmpDir, "AGENTS.md");
+    const previewSkillPath = path.join(tmpDir, ".agents/skills/preview/SKILL.md");
+
+    const customConfig = JSON.parse(fs.readFileSync(configPath, "utf-8"));
+    customConfig.editor.url = "https://custom-ide.example.com/";
+    customConfig.preview.auto = false;
+    fs.writeFileSync(configPath, JSON.stringify(customConfig, null, 2), "utf-8");
+    fs.writeFileSync(agentsPath, "# stale agents", "utf-8");
+    fs.writeFileSync(previewSkillPath, "# stale skill", "utf-8");
+
+    runUpdate({ targetDir: tmpDir, silent: true });
+
+    const updatedConfig = JSON.parse(fs.readFileSync(configPath, "utf-8"));
+    expect(updatedConfig.editor.url).toBe("https://custom-ide.example.com/");
+    expect(updatedConfig.preview.auto).toBe(false);
+    expect(fs.readFileSync(agentsPath, "utf-8")).toContain("mount_menu");
+    expect(fs.readFileSync(previewSkillPath, "utf-8")).toContain("mount_menu");
   });
 });
