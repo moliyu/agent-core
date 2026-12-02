@@ -23,6 +23,15 @@ export interface McpServerOptions {
   autoLaunchBrowser?: boolean;
 }
 
+const MCP_SERVER_INSTRUCTIONS = [
+  "你是 Oasis 低代码可视化页面编排助手，请严格遵循以下工作流（即使客户端未自动加载 AGENTS.md 或 Skills）：",
+  "1. 浏览器管理（严禁反复开关浏览器）：始终通过 launch_browser 探测或启动调试 Chrome，禁止在终端执行 Chrome 启动/杀死/重启命令，也不要反复关闭再打开浏览器；浏览器已在运行时直接复用现有标签页。",
+  "2. 进入画布：新建空白页调用 open_blank_canvas；打开已有历史页面调用 open_page；搭 GridPlus/Form 前先用 inspect_be 查业务实体与字段。",
+  "3. 搭建与修改：先调用 inspect_ui_tree(mode='outline') 查看当前节点 ID，结合工作区 components/ 规范优先用 batch_edit_ui_tree 一次搭建整棵子树，局部修改用 edit_ui_tree。",
+  "4. 关键规范：非拉伸 Container 必须设 flexRatio: 0；垂直 Form 必须设 labelWidth: 'auto'；配置 Dialog/Drawer 时不要在设计态点击打开验证；可选属性未配置时省略或传空字符串，严禁传 null。",
+  "5. 保存与预览：局部增量编辑默认只改 IDE 画布；明确要求保存时调 save_page；明确要求预览/挂菜单/端到端交付时依次调用 save_page -> mount_menu -> inspect_page / interact_page + inspect_network。",
+].join("\n");
+
 export async function startMcpServer(options: McpServerOptions = {}): Promise<void> {
   let workspace = WorkspaceContext.findAndLoad();
   if (!workspace.isInitialized()) {
@@ -42,6 +51,7 @@ export async function startMcpServer(options: McpServerOptions = {}): Promise<vo
       capabilities: {
         tools: {},
       },
+      instructions: MCP_SERVER_INSTRUCTIONS,
     }
   );
 

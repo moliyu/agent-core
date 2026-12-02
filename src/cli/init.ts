@@ -191,10 +191,8 @@ export const drawerDetailPagePreset: PageLayoutPreset = {
     fs.writeFileSync(presetSamplePath, presetSampleContent, "utf-8");
   }
 
-  // 6. 创建或更新 AGENTS.md (供 Codex, Cursor, Claude 等 Agent 快速识别低代码指令上下文)
-  const agentsMdPath = path.join(targetDir, "AGENTS.md");
-  if (overwriteAssets || !fs.existsSync(agentsMdPath)) {
-    const agentsMdContent = `# Oasis Low-Code Project Instructions
+  // 6. 创建或更新 AGENTS.md 及 Trae 原生项目规则 (.trae/rules/oasis.md)
+  const agentsMdContent = `# Oasis Low-Code Project Instructions
 
 本工作区是一个 Oasis 低代码可视化页面编排工程。
 
@@ -230,7 +228,9 @@ export const drawerDetailPagePreset: PageLayoutPreset = {
 
 ## 行为准则（自动执行，无需用户在提示词中写技术细节）
 即使用户只用自然语言描述业务需求（如“配置一个版本发布清单页面并挂到应用里验收”），也必须自动遵守以下全部工程规范：
-1. **自动启动与建画布**：未打开浏览器时自动调用 \`launch_browser\`；尚未进入画布或需新建页面时自动调用 \`open_blank_canvas\` 初始化空白画布（详见 \`.agents/skills/start/SKILL.md\` 与 \`oasis-blank-canvas/SKILL.md\`）；
+1. **自动启动与建画布（严禁反复开关浏览器）**：
+   - 始终通过 MCP 工具 \`launch_browser\` 探测或拉起调试 Chrome，**严禁在终端执行 Chrome 启动/杀死/重启命令，也不要反复关闭再打开浏览器**；浏览器已在运行时直接复用其标签页；
+   - 尚未进入画布或需新建页面时自动调用 \`open_blank_canvas\` 初始化空白画布（详见 \`.agents/skills/start/SKILL.md\` 与 \`oasis-blank-canvas/SKILL.md\`）；编辑已有页面时直接调用 \`open_page\`；
 2. **先看后改、批量搭建**：优先调用 \`inspect_ui_tree\` 查看当前画布节点 ID，结合 \`components/\` 规范与预设，优先使用 \`batch_edit_ui_tree\` 一次搭建整棵子树；
 3. **布局防踩坑（\`Container\` 与 \`Form\`）**：
    - \`Container\` 运行时默认 \`flexRatio: 1\`，**所有无需拉伸的容器**（顶栏、工具栏、列表行、卡片、右侧按钮组、流式卡片等）**必须显式设置 \`flexRatio: 0\`**；纵向页面骨架容器需设置 \`flexAlignItems: "flex-start"\` + \`style: { alignItems: "stretch" }\`（参考 \`containerPresets.verticalStack\`）；
@@ -245,12 +245,35 @@ export const drawerDetailPagePreset: PageLayoutPreset = {
    - **当 \`preview.auto === false\` 时**：严格**只在 IDE 中操作画布**，不主动保存、挂载菜单或打开预览页（除非用户在当次指令中明确要求）。
 6. **工作区配置按需更新（\`oasis.config.json\`）**：当用户明确要求切换环境、更改默认 IDE/预览地址或开关 \`preview.auto\` 时，可直接修改 \`oasis.config.json\`（修改即时生效，无需重启 MCP）；不要在用户仅临时访问其他地址时静默覆盖已有配置。
 `;
+
+  const agentsMdPath = path.join(targetDir, "AGENTS.md");
+  if (overwriteAssets || !fs.existsSync(agentsMdPath)) {
     fs.writeFileSync(agentsMdPath, agentsMdContent, "utf-8");
   }
 
-  // 7. 注入工作区专用 Agent Skills (.agents/skills/)
+  // Trae 原生自动加载 .trae/rules/*.md（AGENTS.md 在 Trae 中默认关闭需手动导入）
+  const traeRulesDir = path.join(targetDir, ".trae/rules");
+  const traeRulePath = path.join(traeRulesDir, "oasis.md");
+  if (overwriteAssets || !fs.existsSync(traeRulePath)) {
+    if (!fs.existsSync(traeRulesDir)) {
+      fs.mkdirSync(traeRulesDir, { recursive: true });
+    }
+    const traeRuleContent = `---
+alwaysApply: true
+description: Oasis 低代码可视化页面编排工作流、MCP 工具使用规范与组件约束
+---
+
+${agentsMdContent.replaceAll(".agents/skills/", ".trae/skills/")}`;
+    fs.writeFileSync(traeRulePath, traeRuleContent, "utf-8");
+    log(`[agent-core] ${overwriteAssets ? "更新" : "注入"} Trae 项目规则: ${traeRulePath}`);
+  }
+
+  // 7. 注入工作区专用 Agent Skills (.agents/skills/ 与 Trae 原生 .trae/skills/)
   const templateSkillsDir = path.resolve(__dirname, "../../templates/skills");
-  const targetSkillsDir = path.join(targetDir, ".agents/skills");
+  const targetSkillsDirs = [
+    path.join(targetDir, ".agents/skills"),
+    path.join(targetDir, ".trae/skills"),
+  ];
   if (fs.existsSync(templateSkillsDir)) {
     function copyDirRecursive(src: string, dest: string) {
       if (!fs.existsSync(dest)) {
@@ -268,15 +291,17 @@ export const drawerDetailPagePreset: PageLayoutPreset = {
         }
       }
     }
-    copyDirRecursive(templateSkillsDir, targetSkillsDir);
-    log(`[agent-core] ${overwriteAssets ? "更新" : "注入"}工作区专属 Skills: ${targetSkillsDir}`);
+    for (const targetSkillsDir of targetSkillsDirs) {
+      copyDirRecursive(templateSkillsDir, targetSkillsDir);
+      log(`[agent-core] ${overwriteAssets ? "更新" : "注入"}工作区专属 Skills: ${targetSkillsDir}`);
+    }
   }
 
   if (overwriteAssets) {
     log(`
 ✅ Oasis Agent 工作区规范与模板已更新！
 工作目录: ${targetDir}
-已刷新: AGENTS.md、.agents/skills/、components/、presets/page-templates.ts
+已刷新: AGENTS.md、.agents/skills/、.trae/rules/oasis.md、.trae/skills/、components/、presets/page-templates.ts
 已完整保留: oasis.config.json、tsconfig.json、.gitignore
 `);
     return { targetDir };
@@ -295,7 +320,7 @@ export const drawerDetailPagePreset: PageLayoutPreset = {
 2) Claude Code:
    claude mcp add oasis-editor -- agent-core mcp
 
-3) Cursor / Windsurf / Claude Desktop / Pi (~/.pi/agent/mcp.json):
+3) Cursor / Windsurf / Trae / Claude Desktop / Pi (~/.pi/agent/mcp.json):
    {
      "mcpServers": {
        "oasis-editor": {

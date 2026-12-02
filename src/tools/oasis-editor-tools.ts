@@ -879,7 +879,7 @@ export function findMatchingBrowserTab(
 export const launchBrowserTool: AgentToolDefinition = {
   name: "launch_browser",
   description:
-    "探测或拉起当前工作区对应的独立调试 Chrome 浏览器（绕过终端沙箱限制）；若配置了 editorUrl / editorUsername / editorPassword 或传入 url，会自动复用已有匹配标签页（避免重复打开多个标签页），仅在不存在匹配页时新建标签页并在需要时尝试登录，返回当前标签页列表。",
+    "探测或拉起当前工作区对应的独立调试 Chrome 浏览器（绕过终端沙箱限制，严禁通过终端手动启停或反复关闭浏览器）；若配置了 editor.url / editor.username / editor.password 或传入 url，会自动复用已有匹配标签页（避免重复打开多个标签页），仅在不存在匹配页时新建标签页并在需要时尝试登录，返回当前标签页列表。",
   requiresEditor: false,
   parameters: z.object({
     url: z

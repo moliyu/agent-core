@@ -1,6 +1,6 @@
 {
   "name": "@moliyu/agent-core",
-  "version": "0.1.6",
+  "version": "0.1.7",
   "description": "Universal Agent bridge for browser page control via Chrome DevTools Protocol (CDP)",
   "type": "module",
   "main": "./dist/index.js",
