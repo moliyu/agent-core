@@ -33,7 +33,16 @@ describe("Workspace & CLI Init", () => {
     expect(fs.existsSync(path.join(tmpDir, "components/COMPONENTS.md"))).toBe(true);
     expect(fs.existsSync(path.join(tmpDir, "AGENTS.md"))).toBe(true);
     expect(fs.existsSync(path.join(tmpDir, ".agents/skills/oasis-blank-canvas/SKILL.md"))).toBe(true);
+    expect(fs.existsSync(path.join(tmpDir, ".trae/rules/oasis.md"))).toBe(true);
+    expect(fs.existsSync(path.join(tmpDir, ".trae/skills/start/SKILL.md"))).toBe(true);
+    expect(fs.existsSync(path.join(tmpDir, ".trae/skills/preview/SKILL.md"))).toBe(true);
+    expect(fs.existsSync(path.join(tmpDir, ".trae/skills/oasis-blank-canvas/SKILL.md"))).toBe(true);
     expect(fs.existsSync(path.join(tmpDir, "presets/page-templates.ts"))).toBe(true);
+
+    const traeRule = fs.readFileSync(path.join(tmpDir, ".trae/rules/oasis.md"), "utf-8");
+    expect(traeRule).toContain("alwaysApply: true");
+    expect(traeRule).toContain(".trae/skills/start/SKILL.md");
+    expect(traeRule).not.toContain(".agents/skills/");
 
     const config = JSON.parse(fs.readFileSync(path.join(tmpDir, "oasis.config.json"), "utf-8"));
     expect(config.port).toBe(9333);
@@ -104,6 +113,8 @@ describe("Workspace & CLI Init", () => {
     const configPath = path.join(tmpDir, "oasis.config.json");
     const agentsPath = path.join(tmpDir, "AGENTS.md");
     const previewSkillPath = path.join(tmpDir, ".agents/skills/preview/SKILL.md");
+    const traeRulePath = path.join(tmpDir, ".trae/rules/oasis.md");
+    const traePreviewSkillPath = path.join(tmpDir, ".trae/skills/preview/SKILL.md");
 
     const customConfig = JSON.parse(fs.readFileSync(configPath, "utf-8"));
     customConfig.editor.url = "https://custom-ide.example.com/";
@@ -111,6 +122,8 @@ describe("Workspace & CLI Init", () => {
     fs.writeFileSync(configPath, JSON.stringify(customConfig, null, 2), "utf-8");
     fs.writeFileSync(agentsPath, "# stale agents", "utf-8");
     fs.writeFileSync(previewSkillPath, "# stale skill", "utf-8");
+    fs.writeFileSync(traeRulePath, "# stale trae rule", "utf-8");
+    fs.writeFileSync(traePreviewSkillPath, "# stale trae skill", "utf-8");
 
     runUpdate({ targetDir: tmpDir, silent: true });
 
@@ -119,5 +132,8 @@ describe("Workspace & CLI Init", () => {
     expect(updatedConfig.preview.auto).toBe(false);
     expect(fs.readFileSync(agentsPath, "utf-8")).toContain("mount_menu");
     expect(fs.readFileSync(previewSkillPath, "utf-8")).toContain("mount_menu");
+    expect(fs.readFileSync(traeRulePath, "utf-8")).toContain("alwaysApply: true");
+    expect(fs.readFileSync(traeRulePath, "utf-8")).toContain(".trae/skills/preview/SKILL.md");
+    expect(fs.readFileSync(traePreviewSkillPath, "utf-8")).toContain("mount_menu");
   });
 });

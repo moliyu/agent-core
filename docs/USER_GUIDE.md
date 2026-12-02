@@ -1,6 +1,6 @@
 # Oasis AI 页面搭建助手（`@moliyu/agent-core`）使用说明
 
-`@moliyu/agent-core` 是一个基于 Chrome DevTools Protocol (CDP) 的 MCP 服务，可以让 **Codex、Claude Code、Cursor、Windsurf、Claude Desktop** 等 AI 客户端直接控制 Oasis 低代码 IDE，通过自然语言完成**页面搭建、增量修改、保存页面、挂载菜单与真实应用预览验收**。
+`@moliyu/agent-core` 是一个基于 Chrome DevTools Protocol (CDP) 的 MCP 服务，可以让 **Codex、Claude Code、Cursor、Windsurf、Trae、Claude Desktop** 等 AI 客户端直接控制 Oasis 低代码 IDE，通过自然语言完成**页面搭建、增量修改、保存页面、挂载菜单与真实应用预览验收**。
 
 ---
 
@@ -40,9 +40,10 @@ agent-core init
 
 初始化完成后，目录中会自动生成：
 - `oasis.config.json`：工作区配置文件
-- `AGENTS.md`：给 AI 的操作规范
+- `AGENTS.md`：给 AI 的通用操作规范
 - `components/`：内置 129 个 Oasis 组件规范与排版指南
 - `.agents/skills/`：内置启动（`start`）、新建空白画布（`oasis-blank-canvas`）、保存与预览验收（`preview`）技能
+- `.trae/rules/oasis.md` 与 `.trae/skills/`：Trae IDE 原生自动加载的项目规则与技能（老工作区运行 `agent-core update` 即可自动补齐）
 
 ### 第 3 步：在 AI 客户端接入 `oasis-editor` MCP
 
@@ -56,7 +57,7 @@ agent-core init
   ```bash
   claude mcp add oasis-editor -- agent-core mcp
   ```
-- **Cursor / Windsurf / Claude Desktop / Pi**（在对应 `mcp.json` 中添加）
+- **Cursor / Windsurf / Trae / Claude Desktop / Pi**（在对应 MCP 配置中添加）
   ```json
   {
     "mcpServers": {
