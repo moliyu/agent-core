@@ -7,7 +7,7 @@ import {
   CallToolRequestSchema,
   ListToolsRequestSchema,
 } from "@modelcontextprotocol/sdk/types.js";
-import { zodToJsonSchema } from "zod-to-json-schema";
+import { z } from "zod";
 import { OasisAgentCore, isNonEditorTarget } from "../index.js";
 import { OasisEditorBridge } from "../bridge/oasis-editor-bridge.js";
 import { PageBridge } from "../bridge/page-bridge.js";
@@ -298,7 +298,7 @@ export async function startMcpServer(options: McpServerOptions = {}): Promise<vo
   server.setRequestHandler(ListToolsRequestSchema, async () => {
     return {
       tools: allTools.map((t) => {
-        const jsonSchema = zodToJsonSchema(t.parameters, { target: "openApi3" }) as any;
+        const jsonSchema = z.toJSONSchema(t.parameters, { target: "openapi-3.0" }) as any;
         return {
           name: t.name,
           description: t.description,
@@ -350,7 +350,7 @@ export async function startMcpServer(options: McpServerOptions = {}): Promise<vo
       }
 
       if (tool.requiresPageOnly) {
-        const validatedArgs = tool.parameters.parse(args ?? {});
+        const validatedArgs = tool.parameters.parse(args ?? {}) as Record<string, any>;
         const pageBridge = await getPageBridgeForTarget(
           validatedArgs?.targetId,
           validatedArgs?.urlMatch
@@ -395,7 +395,7 @@ export async function startMcpServer(options: McpServerOptions = {}): Promise<vo
       }
 
       if (name === "open_page") {
-        const validatedArgs = tool.parameters.parse(args ?? {});
+        const validatedArgs = tool.parameters.parse(args ?? {}) as Record<string, any>;
         const res = await enqueueEditorMutation(async () => {
           const pageBridge = await getOrInitPageBridge();
           await pageBridge.activate();
