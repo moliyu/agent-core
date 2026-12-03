@@ -1,4 +1,5 @@
 import { PageBridge } from "./page-bridge.js";
+import type { DeclarativeTreeNode } from "./tree-compiler.js";
 
 export const OASIS_UI_EDITOR_BRIDGE_KEY = "__OASIS_UI_EDITOR_BRIDGE__";
 
@@ -185,5 +186,339 @@ export class OasisEditorBridge {
    */
   public async redo(): Promise<any> {
     return this.invokeBridgeMethod("redo");
+  }
+
+  /**
+   * 在浏览器内通过单次 CDP evaluate 批量落地声明式嵌套树（含 slots 懒挂载自动唤醒与失败自动 undo 回滚）
+   */
+  public async applyDeclarativeTree(input: {
+    parentId: string;
+    nodes: DeclarativeTreeNode[];
+    index?: number;
+    replaceChildren?: boolean;
+    rootProps?: Record<string, unknown>;
+  }): Promise<{
+    createdCount: number;
+    idMap: Record<string, string>;
+    serializedNodes: Record<string, any>;
+    selectedNodeId?: string;
+  }> {
+    const payload = JSON.stringify(input);
+    const script = `(async () => {
+      const b = window.${OASIS_UI_EDITOR_BRIDGE_KEY};
+      if (!b || !b.getAvailability || !b.getAvailability().ok) {
+        return { ok: false, error: "Oasis Bridge 尚未就绪" };
+      }
+      const input = ${payload};
+      const idMap = {};
+      let createdCount = 0;
+      let executedOps = 0;
+
+      const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+      const extractLabelText = (item) => {
+        if (!item || typeof item !== "object") return "";
+        const lbl = item.label ?? item.header ?? item.title;
+        if (typeof lbl === "string") return lbl.trim();
+        if (lbl && typeof lbl === "object") {
+          return String(lbl.value || lbl.message || "").trim();
+        }
+        return "";
+      };
+
+      const findSlotMeta = (node, slotKey) => {
+        const list =
+          (Array.isArray(node.props?.tabItem) && node.props.tabItem) ||
+          (Array.isArray(node.props?.collapseItem) && node.props.collapseItem) ||
+          [];
+        const idx = list.findIndex((it) => it && String(it.key) === String(slotKey));
+        if (idx >= 0) {
+          return { indexKey: String(idx), labelText: extractLabelText(list[idx]) };
+        }
+        const numIdx = Number(slotKey);
+        if (Number.isInteger(numIdx) && numIdx >= 0 && numIdx < list.length) {
+          return { indexKey: String(numIdx), labelText: extractLabelText(list[numIdx]) };
+        }
+        return { indexKey: null, labelText: "" };
+      };
+
+      const pickLinkedNodeId = (linked, slotKey, indexKey) => {
+        if (!linked || typeof linked !== "object") return undefined;
+        if (linked[slotKey]) return linked[slotKey];
+        if (indexKey !== null && linked[indexKey]) return linked[indexKey];
+        return undefined;
+      };
+
+      const resolveSlotNodeId = async (parentNodeId, node, slotKey, initialLinked) => {
+        const { indexKey, labelText } = findSlotMeta(node, slotKey);
+        const direct = pickLinkedNodeId(initialLinked, slotKey, indexKey);
+        if (direct) {
+          return { slotNodeId: direct, switched: false };
+        }
+        await sleep(80);
+        const refreshed = await b.getNode(parentNodeId);
+        const linked = refreshed?.data?.linkedNodes || {};
+        const afterRefresh = pickLinkedNodeId(linked, slotKey, indexKey);
+        if (afterRefresh) {
+          return { slotNodeId: afterRefresh, switched: false };
+        }
+        // 懒挂载槽位（如 Tab / Collapse 非首屏页签）：自动点击页签头唤醒
+        if (labelText && typeof b.clickNodeElementByText === "function") {
+          let clicked = await b.clickNodeElementByText({
+            nodeId: parentNodeId,
+            text: labelText,
+            match: "exact",
+          });
+          if (!clicked || clicked.ok === false) {
+            clicked = await b.clickNodeElementByText({
+              nodeId: parentNodeId,
+              text: labelText,
+              match: "contains",
+            });
+          }
+          if (clicked && clicked.ok !== false) {
+            for (let i = 0; i < 12; i++) {
+              await sleep(80);
+              const after = await b.getNode(parentNodeId);
+              const afterLinked = after?.data?.linkedNodes || {};
+              const hit = pickLinkedNodeId(afterLinked, slotKey, indexKey);
+              if (hit) {
+                return { slotNodeId: hit, switched: true };
+              }
+            }
+          }
+        }
+        throw new Error(\`无法定位节点 [\${parentNodeId}] (\${node.type}) 的槽位 "\${slotKey}"（可能尚未在画布中展开/挂载）\`);
+      };
+
+      const hasNestedSlots = (n) => {
+        if (!n || typeof n !== "object") return false;
+        if (n.slots && Object.keys(n.slots).length > 0) return true;
+        if (Array.isArray(n.children)) {
+          return n.children.some((c) => hasNestedSlots(c));
+        }
+        return false;
+      };
+
+      const openOverlayIfNeeded = async (nodeId, node) => {
+        const isOverlay = node.type === "Dialog" || node.type === "Drawer";
+        if (!isOverlay || !hasNestedSlots({ children: node.children, slots: node.slots })) {
+          return { opened: false, restoreShowButtonFalse: false };
+        }
+
+        const wasHiddenBtn = node.props?.showButton === false;
+        if (wasHiddenBtn) {
+          await b.setNodeProps(nodeId, { showButton: true });
+          executedOps++;
+          await sleep(250);
+        }
+
+        // 优先用组件自带的按钮文案点击打开弹窗/抽屉
+        const candidateTexts = [];
+        const rawLabel = node.props?.label ?? node.props?.buttonLabel ?? node.props?.buttonText;
+        if (typeof rawLabel === "string" && rawLabel.trim()) candidateTexts.push(rawLabel.trim());
+        else if (rawLabel && typeof rawLabel === "object" && rawLabel.value) {
+          candidateTexts.push(String(rawLabel.value).trim());
+        }
+        candidateTexts.push("Open", "打开");
+
+        let clicked = false;
+        if (typeof b.clickNodeElementByText === "function") {
+          for (const txt of candidateTexts) {
+            const c = await b.clickNodeElementByText({ nodeId, text: txt, match: "exact" });
+            if (c && c.ok !== false) {
+              clicked = true;
+              break;
+            }
+          }
+          if (!clicked) {
+            for (const txt of candidateTexts) {
+              const c = await b.clickNodeElementByText({ nodeId, text: txt, match: "contains" });
+              if (c && c.ok !== false) {
+                clicked = true;
+                break;
+              }
+            }
+          }
+        }
+
+        if (clicked) {
+          const selector = node.type === "Drawer" ? ".ant-drawer-content" : ".ant-modal-content";
+          for (let i = 0; i < 15; i++) {
+            await sleep(100);
+            const openEl = Array.from(document.querySelectorAll(selector)).find((el) => {
+              const r = el.getBoundingClientRect();
+              return r.width > 0 && r.height > 0;
+            });
+            if (openEl) break;
+          }
+          await sleep(150);
+        }
+
+        return { opened: clicked, restoreShowButtonFalse: wasHiddenBtn };
+      };
+
+      const closeOverlayAfterFill = async (nodeId, node, state) => {
+        if (state.opened) {
+          const closeSel = node.type === "Drawer" ? ".ant-drawer-close" : ".ant-modal-close";
+          const closeBtns = Array.from(document.querySelectorAll(closeSel)).filter((el) => {
+            const r = el.getBoundingClientRect();
+            return r.width > 0 && r.height > 0;
+          });
+          const topClose = closeBtns[closeBtns.length - 1];
+          if (topClose && typeof topClose.click === "function") {
+            topClose.click();
+            await sleep(250);
+          }
+        }
+        if (state.restoreShowButtonFalse) {
+          await b.setNodeProps(nodeId, { showButton: false });
+          executedOps++;
+        }
+      };
+
+      const insertNode = async (node, parentId, insertIndex) => {
+        const addPayload = {
+          componentType: node.type,
+          parentId,
+          props: node.props || {},
+        };
+        if (typeof insertIndex === "number") {
+          addPayload.index = insertIndex;
+        }
+        const res = await b.addComponent(addPayload);
+        if (!res || res.ok === false || !res.data?.nodeId) {
+          throw new Error(
+            \`插入组件 [\${node.type}] 到父节点 [\${parentId}] 失败: \${res?.message || "未知错误"}\`
+          );
+        }
+        executedOps++;
+        createdCount++;
+        const createdId = res.data.nodeId;
+        if (node.id) {
+          idMap[node.id] = createdId;
+        }
+
+        const overlayState = await openOverlayIfNeeded(createdId, node);
+
+        try {
+          if (Array.isArray(node.children) && node.children.length > 0) {
+            for (const child of node.children) {
+              await insertNode(child, createdId, undefined);
+            }
+          }
+
+          if (node.slots && typeof node.slots === "object") {
+            const slotEntries = Object.entries(node.slots);
+            let switchedTab = false;
+            let latestLinked = res.data?.node?.linkedNodes || {};
+            for (const [slotKey, slotChildren] of slotEntries) {
+              if (!Array.isArray(slotChildren) || slotChildren.length === 0) continue;
+              const resolved = await resolveSlotNodeId(createdId, node, slotKey, latestLinked);
+              if (resolved.switched) switchedTab = true;
+              for (const child of slotChildren) {
+                await insertNode(child, resolved.slotNodeId, undefined);
+              }
+              const cur = await b.getNode(createdId);
+              if (cur?.data?.linkedNodes) latestLinked = cur.data.linkedNodes;
+            }
+            // 若切换过 Tab 页签，切回默认激活页签
+            if (switchedTab && node.type === "Tab" && node.props?.defaultTabActiveKey) {
+              const { labelText: defLabel } = findSlotMeta(node, node.props.defaultTabActiveKey);
+              if (defLabel && typeof b.clickNodeElementByText === "function") {
+                try {
+                  await b.clickNodeElementByText({
+                    nodeId: createdId,
+                    text: defLabel,
+                    match: "exact",
+                  });
+                } catch {}
+              }
+            }
+          }
+        } finally {
+          await closeOverlayAfterFill(createdId, node, overlayState);
+        }
+
+        return createdId;
+      };
+
+      try {
+        if (input.rootProps && Object.keys(input.rootProps).length > 0) {
+          const rootRes = await b.setNodeProps("ROOT", input.rootProps);
+          if (!rootRes || rootRes.ok === false) {
+            throw new Error(\`更新 ROOT 属性失败: \${rootRes?.message || "未知错误"}\`);
+          }
+          executedOps++;
+        }
+
+        if (input.replaceChildren) {
+          const parentInfo = await b.getNode(input.parentId);
+          if (!parentInfo || parentInfo.ok === false) {
+            throw new Error(\`目标父节点 [\${input.parentId}] 不存在\`);
+          }
+          const existingChildren = Array.isArray(parentInfo.data?.childIds)
+            ? [...parentInfo.data.childIds]
+            : [];
+          for (const cid of existingChildren) {
+            const delRes = await b.deleteNode(cid);
+            if (!delRes || delRes.ok === false) {
+              throw new Error(\`清理旧子节点 [\${cid}] 失败: \${delRes?.message || "未知错误"}\`);
+            }
+            executedOps++;
+          }
+        }
+
+        for (let i = 0; i < input.nodes.length; i++) {
+          const idx = typeof input.index === "number" ? input.index + i : undefined;
+          await insertNode(input.nodes[i], input.parentId, idx);
+        }
+
+        const snap = await b.getSnapshot();
+        return {
+          ok: true,
+          createdCount,
+          idMap,
+          serializedNodes: snap?.data?.serializedNodes || {},
+          selectedNodeId: snap?.data?.selectedNodeId,
+        };
+      } catch (err) {
+        let rolledBackSteps = 0;
+        if (executedOps > 0 && typeof b.undo === "function") {
+          for (let i = 0; i < executedOps; i++) {
+            try {
+              const u = await b.undo();
+              if (u && u.ok !== false) rolledBackSteps++;
+            } catch {
+              break;
+            }
+          }
+        }
+        return {
+          ok: false,
+          error: err?.message || String(err),
+          rolledBackSteps,
+          executedOps,
+        };
+      }
+    })()`;
+
+    const result = await this.pageBridge.evaluate<any>(script, { timeoutMs: 45000 });
+    if (!result || result.ok === false) {
+      const rollbackHint =
+        result?.rolledBackSteps > 0
+          ? `（已自动 undo 回滚 ${result.rolledBackSteps}/${result.executedOps} 步）`
+          : "";
+      throw new Error(
+        `[applyDeclarativeTree] ${result?.error || "执行失败"}${rollbackHint}`
+      );
+    }
+
+    return {
+      createdCount: result.createdCount,
+      idMap: result.idMap || {},
+      serializedNodes: result.serializedNodes || {},
+      selectedNodeId: result.selectedNodeId,
+    };
   }
 }

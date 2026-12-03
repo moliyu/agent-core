@@ -283,14 +283,20 @@ export async function openBlankCanvas(
 
   // 2. 若不在操作面板上，从左上角菜单开始进入
   if (!isOpPanel) {
-    // 2.1 点击【工程】菜单
-    const clickProject = await pageBridge.evaluate<{ success: boolean; reason?: string }>(`(() => {
-      const el = document.querySelector(".menubar_projectMenu__6e2_s .p-menuitem-link") ||
-                 Array.from(document.querySelectorAll(".p-menuitem-link, .p-menuitem-text"))
-                   .find(e => (e.innerText || "").trim() === "工程");
-      if (!el) return { success: false, reason: "未在顶部菜单栏找到【工程】" };
-      (el.closest("a") || el).click();
-      return { success: true };
+    // 2.1 轮询等待顶部菜单栏渲染并点击【工程】菜单（最多等待 6 秒，兼容刚进入 IDE 时的异步挂载）
+    const clickProject = await pageBridge.evaluate<{ success: boolean; reason?: string }>(`(async () => {
+      const deadline = Date.now() + 6000;
+      while (Date.now() < deadline) {
+        const el = document.querySelector(".menubar_projectMenu__6e2_s .p-menuitem-link") ||
+                   Array.from(document.querySelectorAll(".p-menuitem-link, .p-menuitem-text"))
+                     .find(e => (e.innerText || "").trim() === "工程");
+        if (el) {
+          (el.closest("a") || el).click();
+          return { success: true };
+        }
+        await new Promise(r => setTimeout(r, 250));
+      }
+      return { success: false, reason: "未在顶部菜单栏找到【工程】" };
     })()`);
 
     if (!clickProject.success) {

@@ -23,21 +23,21 @@ describe("Workspace & CLI Init", () => {
     expect(res.targetDir).toBe(tmpDir);
 
     expect(fs.existsSync(path.join(tmpDir, "oasis.config.json"))).toBe(true);
-    expect(fs.existsSync(path.join(tmpDir, "tsconfig.json"))).toBe(true);
     expect(fs.existsSync(path.join(tmpDir, ".gitignore"))).toBe(true);
-    expect(fs.existsSync(path.join(tmpDir, "components/README.md"))).toBe(true);
-    expect(fs.existsSync(path.join(tmpDir, "components/Text.ts"))).toBe(true);
-    expect(fs.existsSync(path.join(tmpDir, "components/Tag.ts"))).toBe(true);
-    expect(fs.existsSync(path.join(tmpDir, "components/Button.ts"))).toBe(true);
-    expect(fs.existsSync(path.join(tmpDir, "components/Container.ts"))).toBe(true);
-    expect(fs.existsSync(path.join(tmpDir, "components/COMPONENTS.md"))).toBe(true);
+    expect(fs.existsSync(path.join(tmpDir, "QUICKREF.md"))).toBe(true);
+    expect(fs.existsSync(path.join(tmpDir, "components"))).toBe(false);
+    expect(fs.existsSync(path.join(tmpDir, "tsconfig.json"))).toBe(false);
     expect(fs.existsSync(path.join(tmpDir, "AGENTS.md"))).toBe(true);
     expect(fs.existsSync(path.join(tmpDir, ".agents/skills/oasis-blank-canvas/SKILL.md"))).toBe(true);
     expect(fs.existsSync(path.join(tmpDir, ".trae/rules/oasis.md"))).toBe(true);
     expect(fs.existsSync(path.join(tmpDir, ".trae/skills/start/SKILL.md"))).toBe(true);
     expect(fs.existsSync(path.join(tmpDir, ".trae/skills/preview/SKILL.md"))).toBe(true);
     expect(fs.existsSync(path.join(tmpDir, ".trae/skills/oasis-blank-canvas/SKILL.md"))).toBe(true);
-    expect(fs.existsSync(path.join(tmpDir, "presets/page-templates.ts"))).toBe(true);
+
+    const quickRef = fs.readFileSync(path.join(tmpDir, "QUICKREF.md"), "utf-8");
+    expect(quickRef).toContain("apply_ui_tree");
+    expect(quickRef).toContain("GridPlus");
+    expect(quickRef.length).toBeLessThan(10000);
 
     const traeRule = fs.readFileSync(path.join(tmpDir, ".trae/rules/oasis.md"), "utf-8");
     expect(traeRule).toContain("alwaysApply: true");

@@ -6,6 +6,16 @@ import { PageBridge } from "../bridge/page-bridge.js";
 import { WorkspaceContext } from "../workspace/context.js";
 import { openBlankCanvas, openExistingPage, ensureIdeReady, savePage } from "../bridge/ide-actions.js";
 import { mountMenu } from "../bridge/menu-actions.js";
+import {
+  compileDeclarativeTree,
+  DeclarativeTreeNode,
+  normalizeComponentProps,
+} from "../bridge/tree-compiler.js";
+import {
+  getComponentContract,
+  listBuiltInComponents,
+  searchBuiltInComponents,
+} from "../knowledge/component-catalog.js";
 import { ChromeLauncher } from "../cdp/chrome-launcher.js";
 import { OasisAgentCore, isNonEditorTarget } from "../index.js";
 
@@ -27,7 +37,7 @@ export interface AgentToolDefinition {
   ) => Promise<any>;
 }
 
-function formatTreeOutline(
+export function formatTreeOutline(
   serializedNodes: Record<string, any>,
   selectedNodeId?: string
 ): string {
@@ -244,35 +254,10 @@ function normalizeOperationButtons(
  */
 export function sanitizeEditorProps(
   action: "add" | "update",
-  props?: Record<string, unknown>
+  props?: Record<string, unknown>,
+  componentType?: string
 ): Record<string, unknown> | undefined {
-  if (!props) return props;
-  const cleaned: Record<string, unknown> = {};
-  for (const [key, value] of Object.entries(props)) {
-    if (value === null) {
-      if (action === "add") {
-        // add 阶段直接省略 null 字段，使用组件默认值
-        continue;
-      }
-      if (NON_NULL_STRING_PROPS.has(key)) {
-        cleaned[key] = "";
-        continue;
-      }
-      if (NON_NULL_SCALAR_PROPS.has(key)) {
-        continue;
-      }
-    }
-    if (key === "globalOperationConfig") {
-      cleaned[key] = normalizeOperationButtons(value, GRID_PLUS_GLOBAL_BUTTON_DEFAULTS, false);
-      continue;
-    }
-    if (key === "rowOperationConfig") {
-      cleaned[key] = normalizeOperationButtons(value, GRID_PLUS_ROW_BUTTON_DEFAULTS, true);
-      continue;
-    }
-    cleaned[key] = value;
-  }
-  return cleaned;
+  return normalizeComponentProps(componentType, action, props).props;
 }
 
 const editActionItemSchema = z.object({
@@ -311,7 +296,9 @@ type EditActionItem = z.infer<typeof editActionItemSchema>;
 async function executeSingleEditAction(
   editor: OasisEditorBridge,
   step: EditActionItem,
-  idMap: Map<string, string>
+  idMap: Map<string, string>,
+  appliedFixes?: string[],
+  warnings?: string[]
 ): Promise<any> {
   const resolveId = (id?: string) => (id ? idMap.get(id) ?? id : undefined);
   const parentId = resolveId(step.parentId);
@@ -322,11 +309,19 @@ async function executeSingleEditAction(
       if (!step.componentType || !parentId) {
         throw new Error("添加组件必须提供 componentType 和 parentId");
       }
+      const norm = normalizeComponentProps(
+        step.componentType,
+        "add",
+        step.props,
+        step.tempId ? `${step.componentType}(${step.tempId})` : step.componentType
+      );
+      appliedFixes?.push(...norm.appliedFixes);
+      warnings?.push(...norm.warnings);
       const res = await editor.addComponent({
         componentType: step.componentType,
         parentId,
         index: step.index,
-        props: sanitizeEditorProps("add", step.props),
+        props: norm.props,
       });
       if (step.tempId && res?.nodeId) {
         idMap.set(step.tempId, res.nodeId);
@@ -336,10 +331,10 @@ async function executeSingleEditAction(
     case "update": {
       if (!nodeId) throw new Error("更新组件属性必须提供 nodeId");
       if (!step.props) throw new Error("更新组件属性必须提供 props");
-      return await editor.setNodeProps(
-        nodeId,
-        sanitizeEditorProps("update", step.props) ?? {}
-      );
+      const norm = normalizeComponentProps(step.componentType, "update", step.props, nodeId);
+      appliedFixes?.push(...norm.appliedFixes);
+      warnings?.push(...norm.warnings);
+      return await editor.setNodeProps(nodeId, norm.props ?? {});
     }
     case "move": {
       if (!nodeId || !parentId) {
@@ -409,10 +404,105 @@ export const editUiTreeTool: AgentToolDefinition = {
   },
 };
 
+const declarativeNodeSchema = z.object({
+  id: z
+    .string()
+    .optional()
+    .describe("可选临时标识（如 '$dialog'），执行后会在 idMap 中映射到真实 nodeId"),
+  type: z
+    .string()
+    .describe("Oasis 组件类型名，如 'Container', 'GridPlus', 'Dialog', 'Form', 'Tab', 'Input'"),
+  props: z
+    .record(z.string(), z.unknown())
+    .optional()
+    .describe("组件属性字典；确定性平台默认值（如垂直 Form 的 labelWidth='auto'）会自动补齐"),
+  children: z
+    .array(z.record(z.string(), z.unknown()))
+    .optional()
+    .describe("嵌套子节点数组，结构与顶层节点相同：{ id?, type, props?, children?, slots? }"),
+  slots: z
+    .record(z.string(), z.array(z.record(z.string(), z.unknown())))
+    .optional()
+    .describe(
+      "命名槽位子节点映射，如 Tab 的 { base: [...], log: [...] } 或 Dialog 的 { footerContent: [...] }；懒挂载页签会自动点击唤醒"
+    ),
+});
+
+export const applyUiTreeTool: AgentToolDefinition = {
+  name: "apply_ui_tree",
+  description:
+    "【推荐首选】一次提交声明式嵌套页面树（支持 children 与 Tab/Collapse/Dialog/Drawer 的 slots）。自动在本地做静态校验与确定性属性补齐（显式回显 appliedFixes），再在浏览器内单次批执行落地（失败自动 undo 回滚），并直接返回最新精简 outline。",
+  parameters: z.object({
+    parentId: z
+      .string()
+      .default("ROOT")
+      .describe("挂载目标父节点 ID，默认 'ROOT'"),
+    nodes: z
+      .array(declarativeNodeSchema)
+      .min(1)
+      .describe("声明式嵌套节点数组，支持递归 children 与命名 slots"),
+    index: z
+      .number()
+      .int()
+      .optional()
+      .describe("可选：插入到父节点的起始下标"),
+    replaceChildren: z
+      .boolean()
+      .optional()
+      .describe("可选：为 true 时先清空 parentId 下已有子节点再写入，默认 false"),
+    rootProps: z
+      .record(z.string(), z.unknown())
+      .optional()
+      .describe(
+        "可选：同步更新页面根节点 ROOT (PageRoot) 的属性，例如 { bmName: 'TZTestPerson' }（页面中存在绑定 BE 的 GridPlus 或 Form 时必填，除非 ROOT 已配置 bmName）"
+      ),
+  }),
+  execute: async (editor, args) => {
+    let existingRootBmName = "";
+    try {
+      if (typeof editor.getNode === "function") {
+        const rootNode = await editor.getNode("ROOT");
+        if (typeof rootNode?.props?.bmName === "string") {
+          existingRootBmName = rootNode.props.bmName.trim();
+        }
+      }
+    } catch {
+      // ignore mock or offline root probe error
+    }
+
+    const compiled = compileDeclarativeTree(args.nodes as DeclarativeTreeNode[], {
+      existingRootBmName,
+      rootProps: args.rootProps,
+    });
+    if (!compiled.ok) {
+      throw new Error(
+        `声明式树本地校验未通过（未修改画布，共 ${compiled.errors.length} 处错误）：\n- ${compiled.errors.join("\n- ")}`
+      );
+    }
+
+    const res = await editor.applyDeclarativeTree({
+      parentId: args.parentId || "ROOT",
+      nodes: compiled.compiledNodes,
+      index: args.index,
+      replaceChildren: args.replaceChildren,
+      rootProps: args.rootProps,
+    });
+
+    return {
+      success: true,
+      createdCount: res.createdCount,
+      idMap: res.idMap,
+      ...(compiled.appliedFixes.length > 0 ? { appliedFixes: compiled.appliedFixes } : {}),
+      ...(compiled.warnings.length > 0 ? { warnings: compiled.warnings } : {}),
+      outline: formatTreeOutline(res.serializedNodes, res.selectedNodeId),
+    };
+  },
+};
+
 export const batchEditUiTreeTool: AgentToolDefinition = {
   name: "batch_edit_ui_tree",
   description:
-    "批量顺序修改页面 UI 组件树（适合一次搭建整棵子树）。add 步骤可指定 tempId（如 '$box'），后续步骤的 parentId/nodeId 可直接引用该 tempId。",
+    "批量顺序修改页面 UI 组件树（适合包含 update/move/delete 的混合批量修改；新建整棵子树优先用 apply_ui_tree）。add 步骤可指定 tempId（如 '$box'），后续步骤的 parentId/nodeId 可直接引用该 tempId。",
   parameters: z.object({
     actions: z
       .array(editActionItemSchema)
@@ -421,24 +511,46 @@ export const batchEditUiTreeTool: AgentToolDefinition = {
   }),
   execute: async (editor, args) => {
     const idMap = new Map<string, string>();
-    const results: any[] = [];
+    const appliedFixes: string[] = [];
+    const warnings: string[] = [];
+    const summary: Array<{
+      index: number;
+      action: string;
+      nodeId?: string;
+      componentType?: string;
+    }> = [];
     for (let i = 0; i < args.actions.length; i++) {
       const step = args.actions[i];
       try {
-        const res = await executeSingleEditAction(editor, step, idMap);
-        results.push({ index: i, action: step.action, ...res });
+        const res = await executeSingleEditAction(editor, step, idMap, appliedFixes, warnings);
+        summary.push({
+          index: i,
+          action: step.action,
+          nodeId: res?.nodeId || step.nodeId,
+          componentType: step.componentType || res?.node?.type,
+        });
       } catch (err: any) {
         throw new Error(
-          `批量编辑第 ${i + 1}/${args.actions.length} 步 (${step.action}) 失败: ${err?.message || err}。已完成 ${results.length} 步，已生成的 tempId 映射: ${JSON.stringify(Object.fromEntries(idMap))}`
+          `批量编辑第 ${i + 1}/${args.actions.length} 步 (${step.action}) 失败: ${err?.message || err}。已完成 ${summary.length} 步，已生成的 tempId 映射: ${JSON.stringify(Object.fromEntries(idMap))}`
         );
       }
+    }
+    let outline: string | undefined;
+    try {
+      const snap = await editor.getSnapshot();
+      outline = formatTreeOutline(snap.serializedNodes, snap.selectedNodeId);
+    } catch {
+      // ignore outline fallback error
     }
     return {
       batch: true,
       total: args.actions.length,
-      succeeded: results.length,
+      succeeded: summary.length,
       idMap: Object.fromEntries(idMap),
-      results,
+      ...(appliedFixes.length > 0 ? { appliedFixes } : {}),
+      ...(warnings.length > 0 ? { warnings } : {}),
+      summary,
+      ...(outline ? { outline } : {}),
     };
   },
 };
@@ -446,7 +558,7 @@ export const batchEditUiTreeTool: AgentToolDefinition = {
 export const getUiComponentsTool: AgentToolDefinition = {
   name: "get_ui_components",
   description:
-    "获取当前页面支持的组件库列表，或查看某个特定组件类型的属性配置与元数据。",
+    "获取当前页面支持的组件库列表，或查看某个特定组件类型的运行时元数据（查组件完整 TS 属性签名请优先用 get_component_def 批量查询）。",
   parameters: z.object({
     componentType: z
       .string()
@@ -456,22 +568,18 @@ export const getUiComponentsTool: AgentToolDefinition = {
       ),
   }),
   execute: async (editor, args, context) => {
-    // 优先从工作区自举资产读取组件
-    if (args.componentType && context?.workspace) {
-      const compDir = context.workspace.getComponentsDir();
-      const safeName = args.componentType.replace(/[^a-zA-Z0-9_$]/g, "_");
-      const tsPath = path.join(compDir, `${safeName}.ts`);
-      if (fs.existsSync(tsPath)) {
-        const content = fs.readFileSync(tsPath, "utf-8");
+    if (args.componentType) {
+      const contract = getComponentContract(args.componentType, {
+        detail: "compact",
+        fallbackWorkspaceDir: context?.workspace?.getComponentsDir(),
+      });
+      if (contract.found) {
         return {
-          source: "workspace_typescript_asset",
+          source: "builtin_typescript_contract",
           componentType: args.componentType,
-          typescriptContract: content,
+          typescriptContract: contract.code,
         };
       }
-    }
-
-    if (args.componentType) {
       return await editor.getComponentMetadata(args.componentType);
     }
     return await editor.listComponents();
@@ -482,33 +590,88 @@ export const getComponentDefTool: AgentToolDefinition = {
   name: "get_component_def",
   requiresEditor: false,
   description:
-    "从工作区 components/ 读取指定组件的完整 TypeScript 规范代码（包括字段说明、严格枚举联合类型、默认值和预设模版）。比死板的 JSON 更精准，杜绝属性名与枚举幻觉。",
+    "从内置知识库一次批量查询多个组件的完整 TypeScript 契约（默认 compact 模式：去除冗余注释但 100% 保留全部属性名与枚举联合类型，1 轮查完无需二次请求）。也支持 query 关键词检索可用组件名。",
   parameters: z.object({
+    componentTypes: z
+      .array(z.string())
+      .optional()
+      .describe("推荐：一次批量查询多个组件名，如 ['GridPlus', 'Dialog', 'Form', 'Input']"),
     componentType: z
       .string()
-      .describe("组件类型名称，如 'Button', 'Container', 'Table' 等"),
+      .optional()
+      .describe("兼容单组件查询，如 'Button'"),
+    query: z
+      .string()
+      .optional()
+      .describe("可选：按中英文关键字检索可用组件名（如 '上传'、'表格'、'date'）"),
+    detail: z
+      .enum(["compact", "full"])
+      .optional()
+      .default("compact")
+      .describe("compact（默认）：完整属性与枚举，去冗长注释；full：含全部预设示例与长注释"),
   }),
-  execute: async (editor, args, context) => {
-    const ws = context?.workspace || WorkspaceContext.findAndLoad();
-    if (!ws.isInitialized()) {
-      throw new Error(ws.getUninitializedErrorMessage());
-    }
-    const compDir = ws.getComponentsDir();
-    const safeName = args.componentType.replace(/[^a-zA-Z0-9_$]/g, "_");
-    const tsPath = path.join(compDir, `${safeName}.ts`);
+  execute: async (_editor, args, context) => {
+    const wsDir = context?.workspace?.getComponentsDir();
 
-    if (fs.existsSync(tsPath)) {
-      const content = fs.readFileSync(tsPath, "utf-8");
+    if (args.query && !args.componentType && (!args.componentTypes || args.componentTypes.length === 0)) {
+      const matches = searchBuiltInComponents(args.query);
       return {
-        componentType: args.componentType,
-        filePath: tsPath,
-        code: content,
+        query: args.query,
+        totalBuiltIn: listBuiltInComponents().length,
+        matches,
       };
     }
 
-    throw new Error(
-      `工作区 components/ 中尚未维护组件 [${args.componentType}] 的 TypeScript 规范文件 (${tsPath})。`
-    );
+    const requested = Array.from(
+      new Set([
+        ...(Array.isArray(args.componentTypes) ? args.componentTypes : []),
+        ...(args.componentType ? [args.componentType] : []),
+      ])
+    ).filter(Boolean);
+
+    if (requested.length === 0) {
+      const all = listBuiltInComponents();
+      return {
+        totalBuiltIn: all.length,
+        components: all,
+        hint: "请传入 componentTypes: ['GridPlus', 'Form', ...] 一次批量获取契约，或传 query 检索。",
+      };
+    }
+
+    const detail = args.detail || "compact";
+
+    if (requested.length === 1 && args.componentType && !args.componentTypes) {
+      const single = getComponentContract(requested[0], {
+        detail,
+        fallbackWorkspaceDir: wsDir,
+      });
+      if (!single.found) {
+        throw new Error(single.error || `未找到组件 [${requested[0]}]`);
+      }
+      return {
+        componentType: single.componentType,
+        detail: single.detail,
+        code: single.code,
+      };
+    }
+
+    const definitions: Record<string, string> = {};
+    const missing: string[] = [];
+    for (const name of requested) {
+      const res = getComponentContract(name, { detail, fallbackWorkspaceDir: wsDir });
+      if (res.found && res.code) {
+        definitions[name] = res.code;
+      } else {
+        missing.push(res.error || name);
+      }
+    }
+
+    return {
+      detail,
+      count: Object.keys(definitions).length,
+      definitions,
+      ...(missing.length > 0 ? { missing } : {}),
+    };
   },
 };
 
@@ -1787,11 +1950,15 @@ export const inspectBeTool: AgentToolDefinition = {
     beName: z
       .string()
       .optional()
-      .describe("可选：业务实体名称（如 'TZTestPerson'）；传入时返回该实体的完整字段定义"),
+      .describe("可选：业务实体名称（如 'TZTestPerson'）；传入时返回该实体的完整字段定义及匹配的业务模型 bmName 候选"),
+    bmName: z
+      .string()
+      .optional()
+      .describe("可选：业务模型名称（如 'TZTestPerson'）；配合 includeSampleRow 查真实样本数据时使用"),
     keyword: z
       .string()
       .optional()
-      .describe("可选：不传 beName 时按关键字筛选业务实体列表"),
+      .describe("可选：不传 beName 时按中英文关键字同时筛选业务模型 (BM) 与业务实体 (BE) 列表"),
     transformCode: z
       .string()
       .optional()
@@ -1808,11 +1975,12 @@ export const inspectBeTool: AgentToolDefinition = {
       .max(100)
       .optional()
       .default(30)
-      .describe("搜索业务实体列表时最多返回条数，默认 30"),
+      .describe("搜索列表时最多返回条数，默认 30"),
   }),
   execute: async (editor, args) => {
     const pageBridge = editor.pageBridge;
     const beName = (args.beName || "").trim();
+    const bmNameArg = (args.bmName || "").trim();
     const keyword = (args.keyword || "").trim();
     const transformCode = (args.transformCode || "").trim();
     const limit = args.limit ?? 30;
@@ -1823,6 +1991,28 @@ export const inspectBeTool: AgentToolDefinition = {
       if (!b || typeof b.request !== "function") {
         throw new Error("当前 IDE 画布 Bridge 未就绪，无法查询 BE 元数据");
       }
+
+      const fetchAllBms = async () => {
+        try {
+          const resp = await b.request({
+            url: "/com/TZMessageCollection/TZMessageCollection/promptSearch/BmConfiguration?tzParams=" +
+              encodeURIComponent(JSON.stringify({ sort: {}, condition: {}, resultCount: false })),
+            method: "GET",
+          });
+          const rows = Array.isArray(resp?.data?.root)
+            ? resp.data.root
+            : Array.isArray(resp?.data)
+              ? resp.data
+              : [];
+          return rows.map((r) => ({
+            name: r.Name || r.name || "",
+            module: r.Module || r.module || "",
+            comments: r.Comments || r.comments || "",
+          })).filter((x) => x.name);
+        } catch {
+          return [];
+        }
+      };
 
       const out = {};
 
@@ -1838,12 +2028,28 @@ export const inspectBeTool: AgentToolDefinition = {
 
       if (${JSON.stringify(beName)}) {
         const bn = ${JSON.stringify(beName)};
-        const fResp = await b.request({
-          url: "/business-entities/field?businessName=" + encodeURIComponent(bn),
-          method: "GET",
-        });
+        const [fResp, allBms] = await Promise.all([
+          b.request({
+            url: "/business-entities/field?businessName=" + encodeURIComponent(bn),
+            method: "GET",
+          }),
+          fetchAllBms(),
+        ]);
         const rawFields = Array.isArray(fResp?.data) ? fResp.data : Array.isArray(fResp?.data?.data) ? fResp.data.data : [];
+        const bnLower = bn.toLowerCase();
+        const exactBm = allBms.filter((m) => m.name.toLowerCase() === bnLower);
+        const partialBm = allBms.filter(
+          (m) =>
+            m.name.toLowerCase() !== bnLower &&
+            (m.name.toLowerCase().includes(bnLower) || bnLower.includes(m.name.toLowerCase()))
+        );
+        const suggestedBmNames = [...exactBm, ...partialBm].slice(0, 8).map((m) => m.name);
+
         out.beName = bn;
+        out.suggestedBmNames = suggestedBmNames;
+        out.bmHint = suggestedBmNames.length > 0
+          ? "使用该 BE 时必须在 ROOT (PageRoot) 上配置 bmName（推荐: " + suggestedBmNames[0] + "），可通过 apply_ui_tree 的 rootProps: { bmName } 一次设置。"
+          : "未找到同名 BM，请先调用 inspect_be({ keyword }) 从 businessModels 确认对应 bmName 并配到 ROOT.bmName，否则表格无法加载数据。";
         out.fieldCount = rawFields.length;
         out.fields = rawFields.map((f) => ({
           name: f.name,
@@ -1858,6 +2064,7 @@ export const inspectBeTool: AgentToolDefinition = {
         }));
 
         if (${JSON.stringify(includeSampleRow)} && rawFields.length > 0) {
+          const effectiveBm = ${JSON.stringify(bmNameArg)} || suggestedBmNames[0] || bn;
           const fldNames = rawFields.slice(0, 20).map((f) => f.name).filter(Boolean).join(",");
           const q = new URLSearchParams({
             tzParams: JSON.stringify({
@@ -1872,10 +2079,11 @@ export const inspectBeTool: AgentToolDefinition = {
             }),
           });
           const sResp = await b.request({
-            url: "/com/" + encodeURIComponent(bn) + "/" + encodeURIComponent(bn) + "/searchList?" + q.toString(),
+            url: "/com/" + encodeURIComponent(effectiveBm) + "/" + encodeURIComponent(bn) + "/searchList?" + q.toString(),
             method: "GET",
           }).catch(() => null);
           out.sample = {
+            bmName: effectiveBm,
             ok: Boolean(sResp?.ok),
             total: sResp?.data?.total ?? null,
             row: sResp?.data?.root?.[0] ?? null,
@@ -1886,30 +2094,51 @@ export const inspectBeTool: AgentToolDefinition = {
 
       if (!${JSON.stringify(transformCode)}) {
         const kw = ${JSON.stringify(keyword)};
-        const condition = kw ? { "Name-operator": "06", "Name-value": kw } : {};
+        const kwLower = kw.toLowerCase();
         const q = new URLSearchParams({
           tzParams: JSON.stringify({
-            resultFld: "Name,DisplayName,Description",
+            resultFld: "Name,Module,Table,Comments",
             sort: {},
-            condition,
+            condition: {},
             dataset: "",
             page: 1,
-            limit: ${JSON.stringify(limit)},
+            limit: 300,
             resultCount: true,
             filterName: "",
           }),
         });
-        const listResp = await b.request({
-          url: "/com/TZMetaBE/TZMetaBE/searchList?" + q.toString(),
-          method: "GET",
-        });
-        const rows = Array.isArray(listResp?.data?.root) ? listResp.data.root : [];
-        out.total = listResp?.data?.total ?? rows.length;
-        out.entities = rows.map((r) => ({
+        const [listResp, allBms] = await Promise.all([
+          b.request({
+            url: "/com/TZMetaBE/TZMetaBE/searchList?" + q.toString(),
+            method: "GET",
+          }),
+          fetchAllBms(),
+        ]);
+        const rawBeRows = Array.isArray(listResp?.data?.root) ? listResp.data.root : [];
+        const allBes = rawBeRows.map((r) => ({
           name: r.Name || r.name || "",
-          displayName: r.DisplayName || r.displayName || "",
-          description: r.Description || r.description || "",
-        }));
+          module: r.Module || r.module || "",
+          table: r.Table || r.table || "",
+          comments: r.Comments || r.comments || "",
+        })).filter((x) => x.name);
+
+        const matchKw = (x) => {
+          if (!kwLower) return true;
+          return (
+            x.name.toLowerCase().includes(kwLower) ||
+            (x.comments || "").toLowerCase().includes(kwLower) ||
+            (x.module || "").toLowerCase().includes(kwLower) ||
+            (x.table || "").toLowerCase().includes(kwLower)
+          );
+        };
+
+        const filteredBms = allBms.filter(matchKw);
+        const filteredBes = allBes.filter(matchKw);
+        out.totalBusinessModels = filteredBms.length;
+        out.businessModels = filteredBms.slice(0, ${JSON.stringify(limit)});
+        out.total = filteredBes.length;
+        out.entities = filteredBes.slice(0, ${JSON.stringify(limit)});
+        out.bmHint = "页面绑定 BE 时，请选用同时存在于 businessModels（作为 ROOT.bmName）和 entities（作为 beName）的实体组合，或通过 inspect_be({ beName, includeSampleRow: true }) 验证可查出真实数据。";
       }
 
       return out;
@@ -1920,6 +2149,7 @@ export const inspectBeTool: AgentToolDefinition = {
 export const allOasisTools: AgentToolDefinition[] = [
   launchBrowserTool,
   inspectUiTreeTool,
+  applyUiTreeTool,
   editUiTreeTool,
   batchEditUiTreeTool,
   savePageTool,

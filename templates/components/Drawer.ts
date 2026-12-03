@@ -9,7 +9,7 @@ import type { EventItem, ExpressionValue, MessageValue, StyleProps } from "./typ
  * @usageGuidelines
  * - 非空 `alias` 会向页面上下文发布 `onShowDrawer()` 与 `onHideDrawer()`；
  * - **IDE 设计态不会直接唤起抽屉**：配置完 `Drawer` 后，**严禁**在 IDE 中点击业务按钮或调用 `click_ui_element` 试图唤起/验证抽屉打开；写入内部内容时先用 `inspect_ui_tree` 读取真实节点 ID，再直接通过 `edit_ui_tree` 插入子组件即可；
- * - 由表格或业务按钮通过 `context[alias].onShowDrawer()` 唤起时，设置 `Drawer` 自身 `showButton: false` 即可；
+ * - 由表格或业务按钮通过 `context[alias].onShowDrawer()` 唤起时，保持 `showButton: true` 并设 `visible: false`（设计态可点自带按钮弹出编辑，运行态隐藏）；
  * - 新建 `Drawer` 会自动生成 `DrawerExtra`（仅放 `Button`）、内容容器和 `DrawerFooter` 三个 Linked Node；
  * - 自定义宽度请直接配置 `width`（如 `600`、`"600px"`、`"60vw"`），使用 `size` 预设时省略 `width`。
  */

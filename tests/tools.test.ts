@@ -54,7 +54,8 @@ describe("oasis-editor-tools tests", () => {
 
     const getDefTool = allOasisTools.find((t) => t.name === "get_component_def")!;
     expect(getDefTool.parameters.safeParse({ componentType: "Button" }).success).toBe(true);
-    expect(getDefTool.parameters.safeParse({}).success).toBe(false);
+    expect(getDefTool.parameters.safeParse({ componentTypes: ["GridPlus", "Form"] }).success).toBe(true);
+    expect(getDefTool.parameters.safeParse({ detail: "invalid" }).success).toBe(false);
 
     const networkTool = allOasisTools.find((t) => t.name === "inspect_network")!;
     expect(networkTool.parameters.safeParse({ action: "list", method: "POST" }).success).toBe(true);

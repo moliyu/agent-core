@@ -12,8 +12,7 @@ import { OasisAgentCore, isNonEditorTarget } from "../index.js";
 import { OasisEditorBridge } from "../bridge/oasis-editor-bridge.js";
 import { PageBridge } from "../bridge/page-bridge.js";
 import { openBlankCanvas, openExistingPage, ensureIdeReady } from "../bridge/ide-actions.js";
-import { allOasisTools } from "../tools/oasis-editor-tools.js";
-import { allGitHubTools } from "../tools/github-issue-tools.js";
+import { allOasisTools, formatTreeOutline } from "../tools/oasis-editor-tools.js";
 import { WorkspaceContext } from "../workspace/context.js";
 import { ChromeLauncher } from "../cdp/chrome-launcher.js";
 import { syncWorkspaceTemplatesIfNeeded } from "../cli/init.js";
@@ -31,11 +30,11 @@ export interface McpServerOptions {
 }
 
 const MCP_SERVER_INSTRUCTIONS = [
-  "你是 Oasis 低代码可视化页面编排助手，请严格遵循以下工作流（即使客户端未自动加载 AGENTS.md 或 Skills）：",
-  "1. 浏览器管理（严禁反复开关浏览器）：始终通过 launch_browser 探测或启动调试 Chrome，禁止在终端执行 Chrome 启动/杀死/重启命令，也不要反复关闭再打开浏览器；浏览器已在运行时直接复用现有标签页。",
-  "2. 进入画布：新建空白页调用 open_blank_canvas；打开已有历史页面调用 open_page；搭 GridPlus/Form 前先用 inspect_be 查业务实体与字段。",
-  "3. 搭建与修改：先调用 inspect_ui_tree(mode='outline') 查看当前节点 ID，结合工作区 components/ 规范优先用 batch_edit_ui_tree 一次搭建整棵子树，局部修改用 edit_ui_tree。",
-  "4. 关键规范：非拉伸 Container 必须设 flexRatio: 0；垂直 Form 必须设 labelWidth: 'auto'；配置 Dialog/Drawer 时不要在设计态点击打开验证；可选属性未配置时省略或传空字符串，严禁传 null。",
+  "你是 Oasis 低代码可视化页面编排助手，请严格遵循以下高效工作流（即使客户端未自动加载 AGENTS.md 或 Skills）：",
+  "1. 浏览器与进入画布：新建空白页直接调用 open_blank_canvas，打开历史页面直接调用 open_page（均会自动复用/拉起调试 Chrome 并附带初始画布 outline，无需额外先调 launch_browser 或 inspect_ui_tree）；禁止在终端手动启动或杀死 Chrome。",
+  "2. 查数据与查组件（最少轮次）：搭 BE 列表/表单前先调 inspect_be；查组件属性与枚举时调用一次 get_component_def({ componentTypes: ['GridPlus', 'Dialog', 'Form', ...] }) 批量获取紧凑完整契约，不要逐个翻本地源码。",
+  "3. 搭建与修改：搭建整页/弹窗/Tab 子树优先用 apply_ui_tree（支持嵌套 children 与 slots，一次落画布并返回最新 outline + appliedFixes）；混合更新/移动/删除用 batch_edit_ui_tree，单节点微调用 edit_ui_tree。",
+  "4. 关键规范：非拉伸 Container 需显式设 flexRatio: 0；配置 Dialog/Drawer 时直接往内部插子节点，不要在设计态点击打开验证；垂直 Form 的 labelWidth='auto'、null 清洗、GridPlus 必填按钮字段已由 MCP 自动补齐。",
   "5. 保存与预览：局部增量编辑默认只改 IDE 画布；明确要求保存时调 save_page；明确要求预览/挂菜单/端到端交付时依次调用 save_page -> mount_menu -> inspect_page / interact_page + inspect_network。",
 ].join("\n");
 
@@ -358,7 +357,7 @@ export async function startMcpServer(options: McpServerOptions = {}): Promise<vo
     );
   }
 
-  const allTools = [...allOasisTools, ...allGitHubTools];
+  const allTools = [...allOasisTools];
 
   // 1. 注册工具列表
   server.setRequestHandler(ListToolsRequestSchema, async () => {
@@ -389,19 +388,16 @@ export async function startMcpServer(options: McpServerOptions = {}): Promise<vo
       };
     }
 
-    const isOasisTool = allOasisTools.some((t) => t.name === name);
-    if (isOasisTool) {
-      if (!workspace.isInitialized()) {
-        return {
-          isError: true,
-          content: [{ type: "text", text: workspace.getUninitializedErrorMessage() }],
-        };
-      }
-      workspace = WorkspaceContext.findAndLoad(workspace.rootDir);
+    if (!workspace.isInitialized()) {
+      return {
+        isError: true,
+        content: [{ type: "text", text: workspace.getUninitializedErrorMessage() }],
+      };
     }
+    workspace = WorkspaceContext.findAndLoad(workspace.rootDir);
 
     try {
-      // 2.1 针对无需编辑器的工具（如 GitHub Issues 系列），无需拉起 Chrome 或连接 CDP
+      // 2.1 针对无需编辑器的工具（如 launch_browser、get_component_def），无需连接画布 Bridge
       if (tool.requiresEditor === false) {
         const validatedArgs = tool.parameters.parse(args ?? {});
         const result = await tool.execute(null as any, validatedArgs, { workspace });
@@ -434,7 +430,14 @@ export async function startMcpServer(options: McpServerOptions = {}): Promise<vo
           editorBridge = new OasisEditorBridge(pageBridge);
           await editorBridge.waitForReady(15000);
           saveLastTargetId(pageBridge.targetId, pageBridge.targetUrl);
-          return out;
+          let outline: string | undefined;
+          try {
+            const snap = await editorBridge.getSnapshot();
+            outline = formatTreeOutline(snap.serializedNodes, snap.selectedNodeId);
+          } catch {
+            // ignore outline error
+          }
+          return { ...out, ...(outline ? { outline } : {}) };
         });
         return buildToolResponse(res);
       }
@@ -455,14 +458,24 @@ export async function startMcpServer(options: McpServerOptions = {}): Promise<vo
           editorBridge = new OasisEditorBridge(pageBridge);
           await editorBridge.waitForReady(15000);
           saveLastTargetId(pageBridge.targetId, pageBridge.targetUrl);
-          return out;
+          let outline: string | undefined;
+          try {
+            const snap = await editorBridge.getSnapshot();
+            outline = formatTreeOutline(snap.serializedNodes, snap.selectedNodeId);
+          } catch {
+            // ignore outline error
+          }
+          return { ...out, ...(outline ? { outline } : {}) };
         });
         return buildToolResponse(res);
       }
 
       const validatedArgs = tool.parameters.parse(args ?? {});
       const isMutationTool =
-        name === "edit_ui_tree" || name === "batch_edit_ui_tree" || name === "save_page";
+        name === "apply_ui_tree" ||
+        name === "edit_ui_tree" ||
+        name === "batch_edit_ui_tree" ||
+        name === "save_page";
       const shouldActivateCanvas = isMutationTool || name === "click_ui_element";
       const result = isMutationTool
         ? await enqueueEditorMutation(async () => {
