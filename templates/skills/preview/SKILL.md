@@ -86,3 +86,13 @@ IDE 开发的页面均为新版 React 应用（`applicationType === "2"`），**
    - 最后调用 **1 次** `inspect_network({ urlMatch: app.code, action: "list" })` 检查业务接口（如 `/pages/page/...`）HTTP 状态码与返回内容，避免高频轮询。
    - **汇报挂载结果**：验收完成后，向用户明确输出「目标应用 → 父目录 → 新菜单名称 → 实际页面 URL」。
    - **注意事项**：验收期间保留 IDE 编辑标签页不要关闭；`evaluate_browser` 表达式应只返回精简的诊断 JSON。
+
+---
+
+## 路径三：清理测试菜单与测试页面（强制两步用户确认）
+当用户要求删除测试菜单或测试页面时，使用内置 MCP 工具 `delete_menu` 与 `delete_page`（均为不可逆删除操作，**严禁未经用户确认直接传 `confirm: true`**）：
+1. **第 1 步（预览待删目标）**：先不传 `confirm`（默认 `false`）调用：
+   - 删菜单：`delete_menu({ pageId })` 或 `delete_menu({ title: "菜单名", parentMenu: "父目录" })`（若删非空目录需显式 `recursive: true`）
+   - 删页面：`delete_page({ name: "页面名称" })`
+   工具只查询并返回 `status: "confirmation_required"` 与完整待删除清单，不会真正删除。
+2. **第 2 步（用户确认后执行）**：向用户展示待删除的菜单/页面信息，等用户明确回复确认后，再携带 `confirm: true` 重新调用完成删除并刷新菜单缓存。

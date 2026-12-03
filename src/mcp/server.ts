@@ -11,7 +11,7 @@ import { z } from "zod";
 import { OasisAgentCore, isNonEditorTarget } from "../index.js";
 import { OasisEditorBridge } from "../bridge/oasis-editor-bridge.js";
 import { PageBridge } from "../bridge/page-bridge.js";
-import { openBlankCanvas, openExistingPage, ensureIdeReady } from "../bridge/ide-actions.js";
+import { openBlankCanvas, openExistingPage, ensureIdeReady, deletePage } from "../bridge/ide-actions.js";
 import { allOasisTools, formatTreeOutline } from "../tools/oasis-editor-tools.js";
 import { WorkspaceContext } from "../workspace/context.js";
 import { ChromeLauncher } from "../cdp/chrome-launcher.js";
@@ -36,6 +36,7 @@ const MCP_SERVER_INSTRUCTIONS = [
   "3. 搭建与修改：搭建整页/弹窗/Tab 子树优先用 apply_ui_tree（支持嵌套 children 与 slots，一次落画布并返回最新 outline + appliedFixes）；混合更新/移动/删除用 batch_edit_ui_tree，单节点微调用 edit_ui_tree。",
   "4. 关键规范：非拉伸 Container 需显式设 flexRatio: 0；配置 Dialog/Drawer 时直接往内部插子节点，不要在设计态点击打开验证；垂直 Form 的 labelWidth='auto'、null 清洗、GridPlus 必填按钮字段已由 MCP 自动补齐。",
   "5. 保存与预览：默认（preview.auto 为 false）只操作 IDE 画布，不主动保存或切应用验收；仅当用户明确要求保存时调 save_page，明确要求预览/挂菜单/验收（或 preview.auto 显式设为 true 且端到端交付整页）时，才依次调用 save_page -> mount_menu -> inspect_page / interact_page + inspect_network。",
+  "6. 破坏性删除（强制用户确认）：调用 delete_page 或 delete_menu 清理页面/菜单时，首次必须不传 confirm（默认 false）以预览待删目标，向用户展示具体页面/菜单并等待用户明确确认后，才允许传 confirm: true 执行真实删除。",
 ].join("\n");
 
 export async function startMcpServer(options: McpServerOptions = {}): Promise<void> {
@@ -486,7 +487,40 @@ export async function startMcpServer(options: McpServerOptions = {}): Promise<vo
       // 2.1 针对无需编辑器的工具（如 launch_browser、get_component_def），无需连接画布 Bridge
       if (tool.requiresEditor === false) {
         const validatedArgs = tool.parameters.parse(args ?? {});
-        const result = await tool.execute(null as any, validatedArgs, { workspace });
+        const getLiveEditor = async (): Promise<OasisEditorBridge | null> => {
+          if (editorBridge) {
+            try {
+              const av = await editorBridge.getAvailability();
+              if (av && av.available) return editorBridge;
+            } catch {
+              // ignore stale bridge
+            }
+          }
+          try {
+            const pb = await OasisAgentCore.connect({
+              port: getPort(),
+              preferredTargetId: loadLastTargetId(),
+              timeoutMs: 2500,
+            });
+            const candidate = new OasisEditorBridge(pb);
+            const av = await candidate.getAvailability();
+            if (av && av.available) {
+              editorBridge = candidate;
+              pageBridgeInstance = pb;
+              return candidate;
+            }
+            try {
+              pb.connection.close();
+            } catch {}
+          } catch {
+            // IDE not open or bridge not ready; stay offline
+          }
+          return null;
+        };
+        const result = await tool.execute(null as any, validatedArgs, {
+          workspace,
+          getLiveEditor,
+        });
         return buildToolResponse(result);
       }
 
@@ -527,6 +561,26 @@ export async function startMcpServer(options: McpServerOptions = {}): Promise<vo
             // ignore outline error
           }
           return { ...out, ...(outline ? { outline } : {}) };
+        });
+        return buildToolResponse(res);
+      }
+
+      if (name === "delete_page") {
+        const validatedArgs = tool.parameters.parse(args ?? {}) as Record<string, any>;
+        const overrideEditorUrl =
+          typeof validatedArgs.editorUrl === "string" ? validatedArgs.editorUrl.trim() : undefined;
+        const res = await enqueueEditorMutation(async () => {
+          const pageBridge = await getOrInitPageBridge(undefined, overrideEditorUrl);
+          const out = await deletePage(pageBridge, {
+            name: validatedArgs.name,
+            device: validatedArgs.device,
+            confirm: validatedArgs.confirm,
+            editorUrl: overrideEditorUrl || workspace.config.editor.url,
+            editorUsername: workspace.config.editor.username,
+            editorPassword: workspace.config.editor.password,
+          });
+          saveLastTargetId(pageBridge.targetId, pageBridge.targetUrl);
+          return out;
         });
         return buildToolResponse(res);
       }

@@ -880,3 +880,482 @@ export async function mountMenu(
     }
   }
 }
+
+export interface DeleteMenuOptions {
+  /** 可选：精确指定要删除的菜单节点 Id */
+  menuId?: string;
+  /** 可选：按绑定的页面 PagesId 匹配待删除菜单项 */
+  pageId?: string;
+  /** 可选：按菜单显示名称精确匹配（可搭配 parentMenu 限定父目录） */
+  title?: string;
+  /** 可选：搭配 title 使用，限定父目录名称以避免误删同名菜单 */
+  parentMenu?: string;
+  /** 删除目录节点时若包含子菜单，是否级联删除（默认 false，遇到非空目录将拦截并列出子菜单） */
+  recursive?: boolean;
+  /** 是否已获用户明确确认；默认 false（仅查询待删菜单并返回 confirmation_required，不执行删除） */
+  confirm?: boolean;
+  /** 可选：目标应用 code（不传时从已打开的 App 标签页 sessionStorage["app-code"] 自动读取） */
+  appCode?: string;
+  /** 可选：指定 App 标签页 targetId */
+  targetId?: string;
+  /** 可选：按 URL 或标题匹配 App 标签页 */
+  urlMatch?: string;
+  /** 删除并刷新缓存后是否重新加载应用标签页（默认 true） */
+  reload?: boolean;
+  /** Chrome 远程调试端口，默认 9222 */
+  port?: number;
+  /** 工作区配置的 preview.url（可选） */
+  previewUrl?: string;
+  /** 工作区配置的 preview.defaultApp（可选） */
+  defaultApp?: string;
+  /** 工作区配置的 editor.url（用于排除 IDE 标签页） */
+  editorUrl?: string;
+}
+
+export interface DeleteMenuTarget {
+  id: string;
+  title: string;
+  type: "catalog" | "item";
+  parentId?: string;
+  path?: string;
+  pageId?: string;
+}
+
+export type DeleteMenuStatus =
+  | "confirmation_required"
+  | "deleted"
+  | "not_found"
+  | "has_children"
+  | "need_app_tab"
+  | "need_login";
+
+export interface DeleteMenuResult {
+  success: boolean;
+  status: DeleteMenuStatus;
+  message: string;
+  appCode?: string;
+  treeId?: string;
+  targets?: DeleteMenuTarget[];
+  deletedCount?: number;
+  targetId?: string;
+  targetUrl?: string;
+  reloaded?: boolean;
+}
+
+function getNodeParentId(node: RawMenuNode): string {
+  return String(node.ParentId ?? node.parentId ?? "0").trim() || "0";
+}
+
+function toDeleteTarget(node: RawMenuNode): DeleteMenuTarget {
+  const pathVal = getNodePath(node);
+  const pagesIdVal = getNodePagesId(node);
+  return {
+    id: getNodeId(node),
+    title: getNodeTitle(node) || getNodeId(node),
+    type: isCatalogNode(node) ? "catalog" : "item",
+    parentId: getNodeParentId(node),
+    ...(pathVal ? { path: pathVal } : {}),
+    ...(pagesIdVal ? { pageId: pagesIdVal } : {}),
+  };
+}
+
+/**
+ * 一站式删除真实业务应用中的菜单节点（官方接口：POST /menu/TZMenuTree/TZMenuTree/{treeId}/TZMenuNode/deleteObj/{id} + GET /infra/menu/refresh/{treeId}）。
+ * 默认 confirm=false 仅查询并返回待删除菜单清单，需用户明确确认后再传 confirm=true 执行真实删除。
+ */
+export async function deleteMenu(
+  options: DeleteMenuOptions,
+  deps: MountMenuDeps = {}
+): Promise<DeleteMenuResult> {
+  const port = options.port ?? 9222;
+  const menuId = options.menuId?.trim() || "";
+  const pageId = options.pageId?.trim() || "";
+  const title = options.title?.trim() || "";
+  const parentMenu = options.parentMenu?.trim() || "";
+  const recursive = options.recursive === true;
+  const confirmed = options.confirm === true;
+  const shouldReload = options.reload !== false;
+
+  if (!menuId && !pageId && !title) {
+    throw new Error("delete_menu 至少需要提供 menuId、pageId 或 title 中的一个来定位待删除菜单。");
+  }
+
+  const getTabs = deps.listTabs ?? listPageTabs;
+  const openNewTab =
+    deps.openTab ??
+    (async (p: number, url: string): Promise<string | undefined> => {
+      const endpoint = `http://127.0.0.1:${p}/json/new?${encodeURIComponent(url)}`;
+      const resp = await fetch(endpoint, { method: "PUT", signal: AbortSignal.timeout(3000) })
+        .catch(() => fetch(endpoint, { method: "GET", signal: AbortSignal.timeout(3000) }))
+        .catch(() => null);
+      const createdJson = resp?.ok
+        ? ((await resp.json().catch(() => null)) as { id?: string } | null)
+        : null;
+      await new Promise((r) => setTimeout(r, 1500));
+      return createdJson?.id;
+    });
+  const connectToTab =
+    deps.connectTab ??
+    ((p: number, targetId: string) =>
+      OasisAgentCore.connect({
+        port: p,
+        preferredTargetId: targetId,
+        includeNonEditor: true,
+      }));
+
+  // 1. 查找目标业务应用标签页
+  let tabs = await getTabs(port);
+  let appTab = pickCandidateAppTab(tabs, {
+    targetId: options.targetId,
+    urlMatch: options.urlMatch,
+    previewUrl: options.previewUrl,
+    editorUrl: options.editorUrl,
+  });
+
+  if (!appTab && options.previewUrl) {
+    const createdId = await openNewTab(port, options.previewUrl);
+    tabs = await getTabs(port);
+    appTab =
+      pickCandidateAppTab(tabs, {
+        previewUrl: options.previewUrl,
+        editorUrl: options.editorUrl,
+      }) || (createdId ? tabs.find((t) => t.id === createdId) : undefined);
+  }
+
+  if (!appTab || !appTab.id) {
+    return {
+      success: false,
+      status: "need_app_tab",
+      message:
+        "当前未找到已打开的目标业务应用标签页。请在调试 Chrome 中新建标签页打开并登录目标应用，完成后再调用 delete_menu。",
+    };
+  }
+
+  // 2. 连接应用标签页，读取登录态、appCode 与 Bearer Token
+  const pageBridge = await connectToTab(port, appTab.id);
+  try {
+    const appState = await pageBridge.evaluate<{
+      url: string;
+      isLoginPage: boolean;
+      appCode: string;
+      authToken: string;
+    }>(`(() => {
+      const isVisible = (el) => {
+        if (!el || !(el instanceof Element)) return false;
+        const s = window.getComputedStyle(el);
+        if (s.display === "none" || s.visibility === "hidden" || s.opacity === "0") return false;
+        const r = el.getBoundingClientRect();
+        return r.width > 0 && r.height > 0;
+      };
+      const hasPassword = Array.from(document.querySelectorAll('input[type="password"]')).some(isVisible);
+      const isLoginPage =
+        location.pathname.includes("/login") ||
+        location.hash.includes("#/login") ||
+        hasPassword;
+      let appCode = "";
+      try {
+        appCode = sessionStorage.getItem("app-code") || "";
+      } catch {}
+      if (!appCode) {
+        try {
+          appCode = new URLSearchParams(location.search).get("ac") || "";
+        } catch {}
+      }
+      const jwtRegex = /eyJ[A-Za-z0-9_-]{10,}\\.[A-Za-z0-9_-]{10,}\\.[A-Za-z0-9_-]{10,}/;
+      let authToken = "";
+      const scanStorage = (store) => {
+        if (!store) return "";
+        const preferredKeys = [];
+        const otherKeys = [];
+        for (let i = 0; i < store.length; i++) {
+          const k = store.key(i);
+          if (!k) continue;
+          if (/token|auth|jwt/i.test(k)) preferredKeys.push(k);
+          else otherKeys.push(k);
+        }
+        for (const k of [...preferredKeys, ...otherKeys]) {
+          try {
+            const v = store.getItem(k) || "";
+            const m = v.match(jwtRegex);
+            if (m) return m[0];
+          } catch {}
+        }
+        return "";
+      };
+      try {
+        authToken = scanStorage(localStorage) || scanStorage(sessionStorage);
+      } catch {}
+      return { url: location.href, isLoginPage, appCode, authToken };
+    })()`);
+
+    if (appState.isLoginPage) {
+      return {
+        success: false,
+        status: "need_login",
+        targetId: appTab.id,
+        targetUrl: appState.url || appTab.url,
+        message: "目标业务应用当前处于登录页，请先在调试 Chrome 中完成登录后再调用 delete_menu。",
+      };
+    }
+
+    const appCode = (options.appCode || appState.appCode || options.defaultApp || "").trim();
+    if (!appCode) {
+      return {
+        success: false,
+        status: "need_app_tab",
+        targetId: appTab.id,
+        targetUrl: appState.url || appTab.url,
+        message:
+          "已找到标签页但未能识别目标应用的 appCode（sessionStorage['app-code'] 为空）。请确认已在目标业务应用首页完成登录，或显式指定 appCode。",
+      };
+    }
+
+    const baseHeaders: Record<string, string> = {};
+    if (appState.authToken) {
+      baseHeaders["Authorization"] = `Bearer ${appState.authToken}`;
+    }
+
+    const apiFetch = async (
+      apiPath: string,
+      method: "GET" | "POST" = "GET",
+      body?: unknown
+    ): Promise<PageFetchResult> => {
+      const fullUrl = apiPath.startsWith("/admin/api") ? apiPath : `/admin/api${apiPath}`;
+      return await pageBridge.fetch({
+        url: fullUrl,
+        method,
+        headers: baseHeaders,
+        body,
+      });
+    };
+
+    const checkUnauthorized = (res: PageFetchResult): DeleteMenuResult | null => {
+      if (res.status === 401) {
+        return {
+          success: false,
+          status: "need_login",
+          appCode,
+          targetId: appTab!.id,
+          targetUrl: appState.url || appTab!.url,
+          message: "调用应用菜单接口返回 401（登录态已过期）。请在目标业务应用标签页刷新并重新登录。",
+        };
+      }
+      return null;
+    };
+
+    // 3. 解析菜单树 TreeId
+    const appMenuResp = await apiFetch(`/site/app/${encodeURIComponent(appCode)}/menu`, "GET");
+    const unauth1 = checkUnauthorized(appMenuResp);
+    if (unauth1) return unauth1;
+
+    const appMenuNodes = flattenMenuNodes(extractArray(appMenuResp.data));
+    let treeId = appMenuNodes.map(getNodeTreeId).find(Boolean) || "";
+
+    if (!treeId) {
+      const [appsResp, treesResp] = await Promise.all([
+        apiFetch("/site/apps", "GET"),
+        apiFetch(
+          buildTzParamsUrl(
+            "/menu/TZMenuTree/TZMenuTree/searchList",
+            { "Type-operator": "01", "Type-value": "application" },
+            "Id,Name,Type"
+          ),
+          "GET"
+        ),
+      ]);
+      const unauth2 = checkUnauthorized(appsResp) || checkUnauthorized(treesResp);
+      if (unauth2) return unauth2;
+
+      const apps = extractArray(appsResp.data);
+      const targetApp = apps.find(
+        (a: any) =>
+          String(a?.code || "").toLowerCase() === appCode.toLowerCase() ||
+          String(a?.name || "").toLowerCase() === appCode.toLowerCase()
+      );
+      const appName = String(targetApp?.name || "").trim();
+      const trees = extractArray(treesResp.data);
+      const matchedTree =
+        (appName && trees.find((t: any) => String(t?.Name || "").trim() === appName)) ||
+        (appName && trees.find((t: any) => String(t?.Name || "").includes(appName))) ||
+        trees.find((t: any) => String(t?.Name || "").toLowerCase().includes(appCode.toLowerCase())) ||
+        (trees.length === 1 ? trees[0] : undefined);
+      if (matchedTree) {
+        treeId = String(matchedTree.Id ?? matchedTree.id ?? "").trim();
+      }
+    }
+
+    if (!treeId) {
+      throw new Error(`未能确定应用「${appCode}」对应的菜单树 TreeId，请检查该应用是否已绑定应用菜单树。`);
+    }
+
+    // 4. 查询菜单树全部节点
+    const nodesResp = await apiFetch(
+      buildTzParamsUrl(
+        `/menu/TZMenuTree/TZMenuTree/${encodeURIComponent(treeId)}/TZMenuNode/menuNodesTree`,
+        {},
+        "Id,TreeId,ParentId,Type,Name,Title,Path,PagesId"
+      ),
+      "GET"
+    );
+    const unauth3 = checkUnauthorized(nodesResp);
+    if (unauth3) return unauth3;
+
+    const allTreeNodes = flattenMenuNodes(extractArray(nodesResp.data));
+    const mergedNodes = allTreeNodes.length > 0 ? allTreeNodes : appMenuNodes;
+
+    // 按 id 去重并构建父子索引
+    const nodeById = new Map<string, RawMenuNode>();
+    const childrenByParent = new Map<string, RawMenuNode[]>();
+    for (const n of mergedNodes) {
+      const id = getNodeId(n);
+      if (!id || nodeById.has(id)) continue;
+      nodeById.set(id, n);
+      const pid = getNodeParentId(n);
+      const list = childrenByParent.get(pid) || [];
+      list.push(n);
+      childrenByParent.set(pid, list);
+    }
+
+    // 5. 定位待删除的目标节点
+    let directMatches: RawMenuNode[] = [];
+    if (menuId) {
+      const hit = nodeById.get(menuId);
+      if (hit) directMatches = [hit];
+    } else if (pageId) {
+      directMatches = Array.from(nodeById.values()).filter(
+        (n) => isItemNode(n) && getNodePagesId(n) === pageId
+      );
+    } else if (title) {
+      let allowedParentIds: Set<string> | null = null;
+      if (parentMenu) {
+        allowedParentIds = new Set(
+          Array.from(nodeById.values())
+            .filter((n) => isCatalogNode(n) && getNodeTitle(n).toLowerCase() === parentMenu.toLowerCase())
+            .map(getNodeId)
+        );
+      }
+      directMatches = Array.from(nodeById.values()).filter((n) => {
+        if (getNodeTitle(n).toLowerCase() !== title.toLowerCase()) return false;
+        if (allowedParentIds && !allowedParentIds.has(getNodeParentId(n))) return false;
+        return true;
+      });
+    }
+
+    if (directMatches.length === 0) {
+      const desc = menuId
+        ? `menuId=${menuId}`
+        : pageId
+          ? `pageId=${pageId}`
+          : parentMenu
+            ? `「${parentMenu} -> ${title}」`
+            : `「${title}」`;
+      return {
+        success: false,
+        status: "not_found",
+        appCode,
+        treeId,
+        targetId: appTab.id,
+        targetUrl: appState.url || appTab.url,
+        message: `在应用「${appCode}」的菜单树中未找到匹配的菜单节点（${desc}）。`,
+      };
+    }
+
+    // 后序遍历收集所有待删节点（子先父后，避免删父目录时后端因存在子节点报错）
+    const orderedNodes: RawMenuNode[] = [];
+    const visited = new Set<string>();
+    let hasDescendants = false;
+    const collectPostOrder = (node: RawMenuNode, isRootMatch: boolean) => {
+      const id = getNodeId(node);
+      if (!id || visited.has(id)) return;
+      visited.add(id);
+      const kids = childrenByParent.get(id) || [];
+      if (kids.length > 0) {
+        hasDescendants = true;
+        for (const kid of kids) {
+          collectPostOrder(kid, false);
+        }
+      }
+      orderedNodes.push(node);
+      void isRootMatch;
+    };
+    for (const m of directMatches) {
+      collectPostOrder(m, true);
+    }
+
+    const targets = orderedNodes.map(toDeleteTarget);
+
+    if (hasDescendants && !recursive) {
+      const summary = targets.map((t) => `${t.title}(${t.type}, id=${t.id})`).join("、");
+      return {
+        success: false,
+        status: "has_children",
+        appCode,
+        treeId,
+        targets,
+        targetId: appTab.id,
+        targetUrl: appState.url || appTab.url,
+        message: `目标目录包含子菜单，默认拒绝级联删除。涉及节点：${summary}。若确认要连同子菜单一起删除，请传入 recursive: true（需先获用户明确确认）。`,
+      };
+    }
+
+    // 6. 二次确认门禁：默认仅返回待删清单，不执行删除
+    if (!confirmed) {
+      const summary = targets
+        .map((t) => `「${t.title}」(${t.type === "catalog" ? "目录" : "菜单项"}, id=${t.id}${t.pageId ? `, pageId=${t.pageId}` : ""})`)
+        .join("、");
+      return {
+        success: false,
+        status: "confirmation_required",
+        appCode,
+        treeId,
+        targets,
+        targetId: appTab.id,
+        targetUrl: appState.url || appTab.url,
+        message: `⚠️ 删除菜单操作不可逆。即将在应用「${appCode}」中永久删除以下 ${targets.length} 个菜单节点：${summary}。请先向用户展示上述待删除菜单并等待用户明确确认后，再携带 confirm: true 重新调用 delete_menu。`,
+      };
+    }
+
+    // 7. 自底向上逐个删除菜单节点
+    for (const t of targets) {
+      const delResp = await apiFetch(
+        `/menu/TZMenuTree/TZMenuTree/${encodeURIComponent(treeId)}/TZMenuNode/deleteObj/${encodeURIComponent(t.id)}`,
+        "POST",
+        {}
+      );
+      const unauthDel = checkUnauthorized(delResp);
+      if (unauthDel) return unauthDel;
+      if (!delResp.ok) {
+        throw new Error(
+          `删除菜单节点「${t.title}」(id=${t.id}) 失败 (HTTP ${delResp.status}): ${JSON.stringify(delResp.data).slice(0, 300)}`
+        );
+      }
+    }
+
+    // 8. 刷新菜单缓存并按需重载应用标签页
+    await apiFetch(`/infra/menu/refresh/${encodeURIComponent(treeId)}`, "GET").catch(() => null);
+    if (shouldReload) {
+      await pageBridge.reload(false).catch(() => {});
+      await new Promise((r) => setTimeout(r, 1000));
+    }
+
+    const deletedSummary = targets.map((t) => `「${t.title}」(${t.id})`).join("、");
+    return {
+      success: true,
+      status: "deleted",
+      appCode,
+      treeId,
+      targets,
+      deletedCount: targets.length,
+      targetId: appTab.id,
+      targetUrl: appState.url || appTab.url,
+      reloaded: shouldReload,
+      message: `已从应用「${appCode}」永久删除 ${targets.length} 个菜单节点：${deletedSummary}，并已刷新菜单缓存${shouldReload ? "与页面" : ""}。`,
+    };
+  } finally {
+    try {
+      pageBridge.connection.close();
+    } catch {
+      // ignore
+    }
+  }
+}

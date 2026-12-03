@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import {
   mountMenu,
+  deleteMenu,
   pickCandidateAppTab,
   generateShortMessageCode,
   generateMenuPath,
@@ -353,5 +354,85 @@ describe("menu-actions (mount_menu)", () => {
     expect(res.success).toBe(false);
     expect(res.status).toBe("need_login");
     expect(res.targetId).toBe("login-1");
+  });
+
+  it("deleteMenu requires confirmation before deleting and blocks non-empty catalog unless recursive=true", async () => {
+    const deleteCalls: string[] = [];
+    const mockBridge = createMockAppBridge({
+      appState: {
+        url: "https://sitsprint18.tranzvision.com.cn/app/demoapp/dashboard?ac=demoapp",
+        isLoginPage: false,
+        appCode: "demoapp",
+        authToken: "eyJaaa.eyJbbb.ccc",
+      },
+      onFetch: async ({ url, method }) => {
+        if (url.includes("/site/app/demoapp/menu")) {
+          return { ok: true, status: 200, data: [{ id: "dir-1", treeId: "tree-1", title: "测试目录", type: "CATALOG" }] };
+        }
+        if (url.includes("/menuNodesTree")) {
+          return {
+            ok: true,
+            status: 200,
+            data: {
+              root: [
+                {
+                  Id: "dir-1",
+                  TreeId: "tree-1",
+                  ParentId: "0",
+                  Type: "0",
+                  Title: "测试目录",
+                  children: [
+                    {
+                      Id: "item-1",
+                      TreeId: "tree-1",
+                      ParentId: "dir-1",
+                      Type: "1",
+                      Title: "临时菜单",
+                      PagesId: "0-000tmp001",
+                      Path: "/tmp-page",
+                    },
+                  ],
+                },
+              ],
+            },
+          };
+        }
+        if (method === "POST" && url.includes("/deleteObj/")) {
+          deleteCalls.push(url);
+          return { ok: true, status: 200, data: { code: "0" } };
+        }
+        return { ok: true, status: 200, data: { code: "0" } };
+      },
+    });
+
+    const deps = {
+      listTabs: async () => [
+        { id: "app-1", url: "https://sitsprint18.tranzvision.com.cn/app/demoapp/dashboard?ac=demoapp", isPreview: false },
+      ],
+      connectTab: async () => mockBridge,
+    };
+
+    // 1. 删除非空目录默认拦截
+    const blocked = await deleteMenu({ title: "测试目录", reload: false }, deps);
+    expect(blocked.success).toBe(false);
+    expect(blocked.status).toBe("has_children");
+    expect(deleteCalls).toHaveLength(0);
+
+    // 2. 不传 confirm 仅预览待删清单，不调用 deleteObj
+    const preview = await deleteMenu({ title: "测试目录", recursive: true, reload: false }, deps);
+    expect(preview.success).toBe(false);
+    expect(preview.status).toBe("confirmation_required");
+    expect(preview.targets?.map((t) => t.id)).toEqual(["item-1", "dir-1"]);
+    expect(deleteCalls).toHaveLength(0);
+
+    // 3. confirm=true 时按子先父后顺序执行删除并刷新缓存
+    const deleted = await deleteMenu({ title: "测试目录", recursive: true, confirm: true, reload: false }, deps);
+    expect(deleted.success).toBe(true);
+    expect(deleted.status).toBe("deleted");
+    expect(deleted.deletedCount).toBe(2);
+    expect(deleteCalls).toEqual([
+      "/admin/api/menu/TZMenuTree/TZMenuTree/tree-1/TZMenuNode/deleteObj/item-1",
+      "/admin/api/menu/TZMenuTree/TZMenuTree/tree-1/TZMenuNode/deleteObj/dir-1",
+    ]);
   });
 });

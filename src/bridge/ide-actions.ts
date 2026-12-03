@@ -1266,3 +1266,214 @@ export async function openExistingPage(
 
   throw new Error(`双击打开页面「${targetName}」后，15 秒内画布未完成加载，请检查 IDE 页面是否弹出锁定提示或网络异常。`);
 }
+
+export interface DeletePageOptions extends OpenBlankCanvasOptions {
+  /** 要删除的页面名称 */
+  name: string;
+  /** 适用设备类型，默认 "default" */
+  device?: string;
+  /** 是否已获用户明确确认；默认 false（仅预览待删目标并返回 confirmation_required，不执行删除） */
+  confirm?: boolean;
+}
+
+export type DeletePageStatus = "confirmation_required" | "deleted" | "not_found";
+
+export interface DeletePageResult {
+  success: boolean;
+  status: DeletePageStatus;
+  name: string;
+  device: string;
+  pageId?: string;
+  lockOwner?: string;
+  autoLocked?: boolean;
+  message: string;
+}
+
+/**
+ * 在 Oasis IDE 中删除指定页面（官方接口：DELETE /pages/page/{name}/{device}）。
+ * 默认 confirm=false 仅查询并返回待删除页面信息，需用户明确确认后再传 confirm=true 执行真实删除。
+ * 若服务端提示页面未锁定（非他人锁定），自动锁定后重试删除。
+ */
+export async function deletePage(
+  pageBridge: PageBridge,
+  options: DeletePageOptions
+): Promise<DeletePageResult> {
+  const targetName = (options.name || "").trim();
+  const device = (options.device || "default").trim() || "default";
+  const confirmed = options.confirm === true;
+
+  if (!targetName) {
+    throw new Error("delete_page 必须提供要删除的页面名称 name。");
+  }
+
+  await ensureIdeReady(pageBridge, options);
+
+  const rawResult = await pageBridge.evaluate<{
+    ok: boolean;
+    status?: DeletePageStatus;
+    pageId?: string;
+    lockOwner?: string;
+    autoLocked?: boolean;
+    error?: string;
+  }>(`(async () => {
+    const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+    const getBridge = async (waitMs = 2500) => {
+      const deadline = Date.now() + waitMs;
+      while (Date.now() < deadline) {
+        const cur = window.__OASIS_UI_EDITOR_BRIDGE__;
+        if (cur && typeof cur.request === "function") {
+          try {
+            const av = cur.getAvailability?.();
+            if (!av || av.ok !== false) return cur;
+          } catch {}
+        }
+        await sleep(50);
+      }
+      return window.__OASIS_UI_EDITOR_BRIDGE__;
+    };
+
+    const b0 = await getBridge(1500);
+    if (!b0 || typeof b0.request !== "function") {
+      return {
+        ok: false,
+        error: "当前 IDE 画布 Bridge 尚未就绪（可能停留在欢迎页）。请先调用 open_blank_canvas 或 open_page 进入画布后再调用 delete_page。",
+      };
+    }
+
+    const genRid = () =>
+      typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+        ? crypto.randomUUID()
+        : String(Date.now()) + "-" + Math.random().toString(36).slice(2, 8);
+
+    const name = ${JSON.stringify(targetName)};
+    const dev = ${JSON.stringify(device)};
+    const doConfirm = ${JSON.stringify(confirmed)};
+
+    // 1. 查询页面是否存在及其元数据
+    const getResp = await (await getBridge()).request({
+      url: "/pages/page?name=" + encodeURIComponent(name) + "&device=" + encodeURIComponent(dev) + "&rid=" + encodeURIComponent(genRid()),
+      method: "GET",
+    }).catch((e) => ({ ok: false, message: String(e) }));
+
+    const pageData = getResp?.data;
+    const hasPage = Boolean(
+      getResp &&
+      getResp.ok !== false &&
+      pageData &&
+      (pageData.id || pageData.data || pageData.name === name)
+    );
+
+    if (!hasPage) {
+      return {
+        ok: false,
+        status: "not_found",
+      };
+    }
+
+    let parsedInner = null;
+    try {
+      parsedInner = typeof pageData.data === "string" ? JSON.parse(pageData.data) : pageData.data;
+    } catch {}
+    const pageId = String(pageData.id || "").trim() || undefined;
+    const lockOwner = String(
+      parsedInner?.lockOwnerFullName || parsedInner?.lockOwner || ""
+    ).trim() || undefined;
+
+    if (!doConfirm) {
+      return {
+        ok: false,
+        status: "confirmation_required",
+        pageId,
+        lockOwner,
+      };
+    }
+
+    // 2. 执行删除（遇到未锁定错误时自动锁定并重试，他人锁定则直接报错）
+    const sendDelete = async () => {
+      const b = await getBridge();
+      return await b.request({
+        url: "/pages/page/" + encodeURIComponent(name) + "/" + encodeURIComponent(dev) + "?rid=" + encodeURIComponent(genRid()),
+        method: "DELETE",
+      });
+    };
+
+    let delResp = await sendDelete().catch((e) => ({ ok: false, message: String(e) }));
+    let autoLocked = false;
+
+    if (!delResp || delResp.ok === false) {
+      const errMsg = String(delResp?.message || delResp?.data?.message || delResp?.error || "");
+      const isLockedByOthers = /他人|其他用户|other user|locked by/i.test(errMsg);
+      const isUnlockedErr = !isLockedByOthers && /未锁定|请先锁定|not locked|lock/i.test(errMsg);
+      if (isUnlockedErr) {
+        const bLock = await getBridge();
+        const lockResp = await bLock.request({
+          url: "/pages/page/" + encodeURIComponent(name) + "/" + encodeURIComponent(dev) + "/lock?rid=" + encodeURIComponent(genRid()),
+          method: "PUT",
+        }).catch(() => null);
+        if (lockResp && lockResp.ok !== false) {
+          autoLocked = true;
+          delResp = await sendDelete().catch((e) => ({ ok: false, message: String(e) }));
+        }
+      }
+    }
+
+    if (!delResp || delResp.ok === false) {
+      const errMsg = String(delResp?.message || delResp?.data?.message || delResp?.error || "删除页面接口返回失败");
+      return {
+        ok: false,
+        pageId,
+        lockOwner,
+        error: errMsg,
+      };
+    }
+
+    return {
+      ok: true,
+      status: "deleted",
+      pageId,
+      lockOwner,
+      autoLocked,
+    };
+  })()`);
+
+  if (rawResult.status === "not_found") {
+    return {
+      success: false,
+      status: "not_found",
+      name: targetName,
+      device,
+      message: `未找到页面「${targetName}」（device=${device}），可能已被删除或名称不匹配。`,
+    };
+  }
+
+  if (rawResult.status === "confirmation_required") {
+    const metaParts = [
+      `device=${device}`,
+      ...(rawResult.pageId ? [`id=${rawResult.pageId}`] : []),
+      ...(rawResult.lockOwner ? [`锁定人=${rawResult.lockOwner}`] : []),
+    ];
+    return {
+      success: false,
+      status: "confirmation_required",
+      name: targetName,
+      device,
+      ...(rawResult.pageId ? { pageId: rawResult.pageId } : {}),
+      ...(rawResult.lockOwner ? { lockOwner: rawResult.lockOwner } : {}),
+      message: `⚠️ 删除页面操作不可逆。即将永久删除页面「${targetName}」（${metaParts.join("，")}）。请先向用户展示上述信息并等待用户明确确认后，再携带 confirm: true 重新调用 delete_page。`,
+    };
+  }
+
+  if (!rawResult.ok) {
+    throw new Error(`删除页面「${targetName}」失败: ${rawResult.error || "未知错误"}`);
+  }
+
+  return {
+    success: true,
+    status: "deleted",
+    name: targetName,
+    device,
+    ...(rawResult.pageId ? { pageId: rawResult.pageId } : {}),
+    ...(rawResult.autoLocked ? { autoLocked: true } : {}),
+    message: `已永久删除页面「${targetName}」（device=${device}${rawResult.pageId ? `，id=${rawResult.pageId}` : ""}）${rawResult.autoLocked ? "（已自动锁定后删除）" : ""}。`,
+  };
+}

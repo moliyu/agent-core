@@ -152,7 +152,8 @@ dist/
 5. **按需保存与预览验收（\`oasis.config.json\` -> \`preview.auto\`，默认 \`false\`）**：
    - **当 \`preview.auto !== true\`（默认 \`false\`）时**：**只操作 IDE 画布**，不要主动调用 \`save_page\`、挂载菜单或切应用验收；仅当用户在当次指令中明确要求“保存”时调 \`save_page\`，明确要求“预览”“挂菜单”“验收”时才按 \`.agents/skills/preview/SKILL.md\` 依次调用 \`save_page\` → \`mount_menu\` → \`inspect_page\` / \`interact_page\` + \`inspect_network\` 验收；
    - **当 \`preview.auto === true\` 时**：局部修改 / 分步搭建中间步骤仍只改 IDE 画布，仅在端到端交付整页或明确要求时自动保存并验收。
-6. **工作区配置按需更新**：用户明确要求切换环境或修改默认配置时可直接改 \`oasis.config.json\`（即时生效，无需重启 MCP）。
+6. **破坏性删除需用户确认（\`delete_page\` / \`delete_menu\`）**：清理测试页面或应用菜单时，必须先不传 \`confirm\`（默认 \`false\`）预览待删目标，将具体页面名称或菜单列表展示给用户并等待用户明确确认后，才允许携带 \`confirm: true\` 执行真实删除。
+7. **工作区配置按需更新**：用户明确要求切换环境或修改默认配置时可直接改 \`oasis.config.json\`（即时生效，无需重启 MCP）。
 `;
 
   const agentsMdPath = path.join(targetDir, "AGENTS.md");

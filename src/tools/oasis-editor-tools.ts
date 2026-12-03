@@ -4,8 +4,8 @@ import { z } from "zod";
 import { OasisEditorBridge } from "../bridge/oasis-editor-bridge.js";
 import { PageBridge } from "../bridge/page-bridge.js";
 import { WorkspaceContext } from "../workspace/context.js";
-import { openBlankCanvas, openExistingPage, ensureIdeReady, savePage } from "../bridge/ide-actions.js";
-import { mountMenu } from "../bridge/menu-actions.js";
+import { openBlankCanvas, openExistingPage, ensureIdeReady, savePage, deletePage } from "../bridge/ide-actions.js";
+import { mountMenu, deleteMenu } from "../bridge/menu-actions.js";
 import {
   compileDeclarativeTree,
   DeclarativeTreeNode,
@@ -22,6 +22,8 @@ import { OasisAgentCore, isNonEditorTarget } from "../index.js";
 export interface ToolExecutionContext {
   workspace: WorkspaceContext;
   pageBridge?: PageBridge;
+  /** 可选：按需获取当前已连接的实时 IDE Bridge（用于静态知识库未收录新版本组件时动态兜底查询） */
+  getLiveEditor?: () => Promise<OasisEditorBridge | null>;
 }
 
 export interface AgentToolDefinition {
@@ -613,11 +615,57 @@ export const getUiComponentsTool: AgentToolDefinition = {
   },
 };
 
+function formatLiveComponentMetadata(comp: Record<string, any>): string {
+  const typeName = String(comp.type || comp.displayName || "UnknownComponent");
+  const isCanvas = Boolean(comp.isCanvas);
+  const lines: string[] = [
+    `// [Live IDE Metadata] ${typeName} (isCanvas: ${isCanvas}${comp.packageDirName ? `, pkg: ${comp.packageDirName}` : ""})`,
+    `interface ${typeName}Props {`,
+  ];
+
+  const seenProps = new Set<string>();
+  const groups = Array.isArray(comp.propertyConfigs) ? comp.propertyConfigs : [];
+  for (const group of groups) {
+    const items = Array.isArray(group?.items) ? group.items : [];
+    for (const item of items) {
+      const propName = typeof item?.name === "string" ? item.name.trim() : "";
+      if (!propName || seenProps.has(propName)) continue;
+      seenProps.add(propName);
+
+      let tsType = String(item.valueType || "unknown");
+      const selectOpts = item?.inputDetails?.select?.options;
+      if (Array.isArray(selectOpts) && selectOpts.length > 0) {
+        const unionParts = selectOpts
+          .map((o: any) => (o && o.value !== undefined ? JSON.stringify(o.value) : null))
+          .filter(Boolean);
+        if (unionParts.length > 0) {
+          tsType = unionParts.join(" | ");
+        }
+      }
+
+      const comments: string[] = [];
+      if (item.defaultValue !== undefined && item.defaultValue !== "") {
+        const defStr = JSON.stringify(item.defaultValue);
+        if (defStr && defStr.length <= 60) {
+          comments.push(`default: ${defStr}`);
+        }
+      }
+      if (item.inputType && item.inputType !== "Input" && item.inputType !== "Select") {
+        comments.push(`inputType: ${item.inputType}`);
+      }
+      const commentSuffix = comments.length > 0 ? ` // ${comments.join(", ")}` : "";
+      lines.push(`  ${propName}?: ${tsType};${commentSuffix}`);
+    }
+  }
+  lines.push("}");
+  return lines.join("\n");
+}
+
 export const getComponentDefTool: AgentToolDefinition = {
   name: "get_component_def",
   requiresEditor: false,
   description:
-    "从内置知识库一次批量查询多个组件的完整 TypeScript 契约（默认 compact 模式：去除冗余注释但 100% 保留全部属性名与枚举联合类型，1 轮查完无需二次请求）。也支持 query 关键词检索可用组件名。",
+    "一次批量查询多个组件的完整 TypeScript 契约（默认 compact 模式：去除冗余注释但 100% 保留全部属性名与枚举联合类型，1 轮查完无需二次请求）。优先查内置知识库；若静态知识库未收录（如新版本 IDE 新增的组件），自动回退查询当前已连接 IDE 的实时 getComponentMetadata。也支持 query 关键词检索可用组件名。",
   parameters: z.object({
     componentTypes: z
       .array(z.string())
@@ -637,7 +685,7 @@ export const getComponentDefTool: AgentToolDefinition = {
       .default("compact")
       .describe("compact（默认）：完整属性与枚举，去冗长注释；full：含全部预设示例与长注释"),
   }),
-  execute: async (_editor, args, context) => {
+  execute: async (editor, args, context) => {
     const wsDir = context?.workspace?.getComponentsDir();
 
     if (args.query && !args.componentType && (!args.componentTypes || args.componentTypes.length === 0)) {
@@ -667,29 +715,89 @@ export const getComponentDefTool: AgentToolDefinition = {
 
     const detail = args.detail || "compact";
 
+    let liveEditorResolved = false;
+    let cachedLiveEditor: OasisEditorBridge | null = editor ?? null;
+    const resolveLiveEditor = async (): Promise<OasisEditorBridge | null> => {
+      if (cachedLiveEditor) return cachedLiveEditor;
+      if (liveEditorResolved) return null;
+      liveEditorResolved = true;
+      if (typeof context?.getLiveEditor === "function") {
+        try {
+          cachedLiveEditor = await context.getLiveEditor();
+        } catch {
+          cachedLiveEditor = null;
+        }
+      }
+      return cachedLiveEditor;
+    };
+
+    const fetchLiveContract = async (name: string): Promise<string | null> => {
+      const liveEd = await resolveLiveEditor();
+      if (!liveEd || typeof liveEd.getComponentMetadata !== "function") return null;
+      try {
+        const meta = await liveEd.getComponentMetadata(name);
+        const list = Array.isArray(meta?.components)
+          ? meta.components
+          : Array.isArray(meta)
+            ? (meta as any[])
+            : [];
+        const matched =
+          list.find(
+            (c: any) =>
+              String(c?.type || c?.displayName || "").toLowerCase() === name.toLowerCase()
+          ) || list[0];
+        if (!matched) return null;
+        return formatLiveComponentMetadata(matched);
+      } catch {
+        return null;
+      }
+    };
+
     if (requested.length === 1 && args.componentType && !args.componentTypes) {
       const single = getComponentContract(requested[0], {
         detail,
         fallbackWorkspaceDir: wsDir,
       });
-      if (!single.found) {
-        throw new Error(single.error || `未找到组件 [${requested[0]}]`);
+      if (single.found && single.code) {
+        return {
+          componentType: single.componentType,
+          detail: single.detail,
+          source: "built-in",
+          code: single.code,
+        };
       }
-      return {
-        componentType: single.componentType,
-        detail: single.detail,
-        code: single.code,
-      };
+      const liveCode = await fetchLiveContract(requested[0]);
+      if (liveCode) {
+        return {
+          componentType: requested[0],
+          detail: "live-metadata",
+          source: "live-ide",
+          code: liveCode,
+        };
+      }
+      throw new Error(
+        single.error ||
+          `静态知识库未收录组件 [${requested[0]}]，且当前未获取到该组件的实时 IDE 元数据（可能是新版本环境新增组件，请先进入 IDE 画布后重试）。`
+      );
     }
 
     const definitions: Record<string, string> = {};
+    const liveFallbackComponents: string[] = [];
     const missing: string[] = [];
     for (const name of requested) {
       const res = getComponentContract(name, { detail, fallbackWorkspaceDir: wsDir });
       if (res.found && res.code) {
         definitions[name] = res.code;
       } else {
-        missing.push(res.error || name);
+        const liveCode = await fetchLiveContract(name);
+        if (liveCode) {
+          definitions[name] = liveCode;
+          liveFallbackComponents.push(name);
+        } else {
+          missing.push(
+            `${name}（静态知识库未收录，且未获取到实时 IDE 元数据；不代表该组件不存在，请确认已进入 IDE 画布）`
+          );
+        }
       }
     }
 
@@ -697,6 +805,7 @@ export const getComponentDefTool: AgentToolDefinition = {
       detail,
       count: Object.keys(definitions).length,
       definitions,
+      ...(liveFallbackComponents.length > 0 ? { liveFallbackComponents } : {}),
       ...(missing.length > 0 ? { missing } : {}),
     };
   },
@@ -1948,6 +2057,95 @@ export const mountMenuTool: AgentToolDefinition = {
   },
 };
 
+export const deleteMenuTool: AgentToolDefinition = {
+  name: "delete_menu",
+  description:
+    "删除真实业务应用中的菜单节点并刷新菜单缓存（破坏性操作，不可撤回）。⚠️ 强制两步用户确认：首次调用不要传 confirm（或 confirm=false），工具只查询待删除菜单清单并返回 status='confirmation_required'；必须向用户展示待删菜单并等待用户明确回复确认后，再携带 confirm: true 执行真实删除。严禁未经用户确认直接传 confirm: true。",
+  requiresEditor: false,
+  parameters: z.object({
+    menuId: z.string().optional().describe("可选：精确指定待删除菜单节点的 Id"),
+    pageId: z.string().optional().describe("可选：按绑定的页面 PagesId 匹配待删除菜单项"),
+    title: z
+      .string()
+      .optional()
+      .describe("可选：按菜单显示名称精确匹配（可搭配 parentMenu 限定父目录，避免误删同名菜单）"),
+    parentMenu: z
+      .string()
+      .optional()
+      .describe("可选：搭配 title 使用，限定父目录名称"),
+    recursive: z
+      .boolean()
+      .optional()
+      .default(false)
+      .describe("删除目录节点时是否级联删除下属子菜单（默认 false，遇到非空目录将拦截并列出子菜单）"),
+    confirm: z
+      .boolean()
+      .optional()
+      .default(false)
+      .describe("是否已获用户明确确认；默认 false 仅预览待删除菜单不执行删除，必须在向用户展示目标并获用户明确确认后才传 true"),
+    appCode: z
+      .string()
+      .optional()
+      .describe("可选：目标业务应用 code；不传时自动从已打开的 App 标签页读取"),
+    targetId: z.string().optional().describe("可选：指定业务应用标签页 targetId"),
+    urlMatch: z.string().optional().describe("可选：按 URL 或标题关键字匹配业务应用标签页"),
+    reload: z
+      .boolean()
+      .optional()
+      .default(true)
+      .describe("删除并刷新菜单缓存后是否重载应用标签页（默认 true）"),
+  }),
+  execute: async (_editor, args, context) => {
+    const workspace = context?.workspace ?? WorkspaceContext.findAndLoad();
+    return await deleteMenu({
+      menuId: args.menuId,
+      pageId: args.pageId,
+      title: args.title,
+      parentMenu: args.parentMenu,
+      recursive: args.recursive,
+      confirm: args.confirm,
+      appCode: args.appCode,
+      targetId: args.targetId,
+      urlMatch: args.urlMatch,
+      reload: args.reload,
+      port: workspace.config.port ?? 9222,
+      previewUrl: workspace.config.preview.url,
+      defaultApp: workspace.config.preview.defaultApp,
+      editorUrl: workspace.config.editor.url,
+    });
+  },
+};
+
+export const deletePageTool: AgentToolDefinition = {
+  name: "delete_page",
+  description:
+    "在 Oasis IDE 中永久删除指定页面（官方 DELETE /pages/page/{name}/{device}，破坏性操作，不可撤回）。⚠️ 强制两步用户确认：首次调用不要传 confirm（或 confirm=false），工具只查询页面是否存在及元数据并返回 status='confirmation_required'；必须向用户展示待删页面信息并等待用户明确回复确认后，再携带 confirm: true 执行真实删除。严禁未经用户确认直接传 confirm: true。",
+  parameters: z.object({
+    name: z.string().min(1).describe("要删除的页面名称"),
+    device: z.string().optional().default("default").describe("适用设备，默认 'default'"),
+    confirm: z
+      .boolean()
+      .optional()
+      .default(false)
+      .describe("是否已获用户明确确认；默认 false 仅预览待删页面不执行删除，必须在向用户展示目标并获用户明确确认后才传 true"),
+    editorUrl: z
+      .string()
+      .optional()
+      .describe("可选：目标 Oasis IDE 地址；传入时优先匹配或打开该环境标签页"),
+  }),
+  execute: async (editor, args, context) => {
+    const workspace = context?.workspace;
+    return await deletePage(editor.pageBridge, {
+      name: args.name,
+      device: args.device,
+      confirm: args.confirm,
+      editorUrl: args.editorUrl || workspace?.config.editor.url,
+      editorUsername: workspace?.config.editor.username,
+      editorPassword: workspace?.config.editor.password,
+    });
+  },
+};
+
 export const openPageTool: AgentToolDefinition = {
   name: "open_page",
   description:
@@ -2240,6 +2438,8 @@ export const allOasisTools: AgentToolDefinition[] = [
   batchEditUiTreeTool,
   savePageTool,
   mountMenuTool,
+  deleteMenuTool,
+  deletePageTool,
   openPageTool,
   inspectBeTool,
   getUiComponentsTool,

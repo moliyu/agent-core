@@ -3,6 +3,7 @@ import {
   ensureIdeReady,
   openExistingPage,
   savePage,
+  deletePage,
   parseMetadataVersionMismatch,
 } from "../src/bridge/ide-actions.js";
 import { PageBridge } from "../src/bridge/page-bridge.js";
@@ -536,5 +537,91 @@ describe("ensureIdeReady", () => {
     expect(res.nodeCount).toBe(12);
     expect(res.locked).toBe(true);
     expect(lockCalled).toBe(true);
+  });
+
+  it("deletePage returns confirmation_required when confirm is not true and does not call DELETE", async () => {
+    const reqCalls: Array<{ url: string; method: string }> = [];
+    const win: any = {
+      __OASIS_UI_EDITOR_BRIDGE__: {
+        getAvailability: () => ({ ok: true, data: { available: true } }),
+        request: async ({ url, method }: any) => {
+          reqCalls.push({ url, method });
+          if (method === "GET" && url.startsWith("/pages/page?")) {
+            return {
+              ok: true,
+              data: {
+                id: "0-000tmp001",
+                name: "临时测试页",
+                device: "default",
+                data: JSON.stringify({ lockOwnerFullName: "张三" }),
+              },
+            };
+          }
+          return { ok: true };
+        },
+      },
+    };
+    const bridge = createMockPageBridge({
+      onEvaluate: async (expr: string) => {
+        if (expr.includes("bridgeReady")) {
+          return { href: "https://betecjide.tranzvision.com.cn/", bridgeReady: true };
+        }
+        const fn = new Function("window", `return (${expr});`);
+        return await fn(win);
+      },
+    });
+
+    const preview = await deletePage(bridge, { name: "临时测试页" });
+    expect(preview.success).toBe(false);
+    expect(preview.status).toBe("confirmation_required");
+    expect(preview.pageId).toBe("0-000tmp001");
+    expect(preview.lockOwner).toBe("张三");
+    expect(preview.message).toContain("confirm: true");
+    expect(reqCalls.some((c) => c.method === "DELETE")).toBe(false);
+  });
+
+  it("deletePage deletes when confirm=true and auto-locks on unlocked page error", async () => {
+    const reqCalls: Array<{ url: string; method: string }> = [];
+    let deleteCount = 0;
+    const win: any = {
+      __OASIS_UI_EDITOR_BRIDGE__: {
+        getAvailability: () => ({ ok: true, data: { available: true } }),
+        request: async ({ url, method }: any) => {
+          reqCalls.push({ url, method });
+          if (method === "GET" && url.startsWith("/pages/page?")) {
+            return {
+              ok: true,
+              data: { id: "0-000tmp002", name: "临时测试页2", device: "default", data: {} },
+            };
+          }
+          if (method === "DELETE") {
+            deleteCount += 1;
+            if (deleteCount === 1) {
+              return { ok: false, message: "页面未锁定，请先锁定后再删除" };
+            }
+            return { ok: true };
+          }
+          if (method === "PUT" && url.includes("/lock?")) {
+            return { ok: true };
+          }
+          return { ok: true };
+        },
+      },
+    };
+    const bridge = createMockPageBridge({
+      onEvaluate: async (expr: string) => {
+        if (expr.includes("bridgeReady")) {
+          return { href: "https://betecjide.tranzvision.com.cn/", bridgeReady: true };
+        }
+        const fn = new Function("window", `return (${expr});`);
+        return await fn(win);
+      },
+    });
+
+    const res = await deletePage(bridge, { name: "临时测试页2", confirm: true });
+    expect(res.success).toBe(true);
+    expect(res.status).toBe("deleted");
+    expect(res.autoLocked).toBe(true);
+    expect(reqCalls.map((c) => c.method)).toEqual(["GET", "DELETE", "PUT", "DELETE"]);
   });
 });

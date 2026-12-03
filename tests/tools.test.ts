@@ -401,4 +401,58 @@ describe("oasis-editor-tools tests", () => {
     expect(res.fieldCount).toBe(2);
     expect(res.transformOptions).toEqual([{ code: "M", label: "男" }]);
   });
+
+  it("should fall back to live IDE getComponentMetadata in get_component_def for newer components not in static catalog", async () => {
+    const getDef = allOasisTools.find((t) => t.name === "get_component_def")!;
+    const mockLiveEditor = {
+      getComponentMetadata: vi.fn(async (name: string) => ({
+        components: [
+          {
+            type: name,
+            displayName: name,
+            isCanvas: false,
+            packageDirName: "ui-components-common",
+            propertyConfigs: [
+              {
+                items: [
+                  { name: "bmName", valueType: "string", defaultValue: "", inputType: "BM" },
+                  {
+                    name: "selectionMode",
+                    valueType: "string",
+                    defaultValue: "single",
+                    inputType: "Select",
+                    inputDetails: {
+                      select: {
+                        options: [
+                          { label: "single", value: "single" },
+                          { label: "multiple", value: "multiple" },
+                        ],
+                      },
+                    },
+                  },
+                ],
+              },
+            ],
+          },
+        ],
+      })),
+    } as any;
+
+    const res = await getDef.execute(
+      null as any,
+      getDef.parameters.parse({ componentTypes: ["Button", "UnitPicker"] }),
+      {
+        workspace: { getComponentsDir: () => "/nonexistent" } as any,
+        getLiveEditor: async () => mockLiveEditor,
+      }
+    );
+
+    expect(res.count).toBe(2);
+    expect(res.definitions.Button).toBeTruthy();
+    expect(res.definitions.UnitPicker).toContain("[Live IDE Metadata] UnitPicker");
+    expect(res.definitions.UnitPicker).toContain('selectionMode?: "single" | "multiple"');
+    expect(res.liveFallbackComponents).toEqual(["UnitPicker"]);
+    expect(mockLiveEditor.getComponentMetadata).toHaveBeenCalledTimes(1);
+    expect(mockLiveEditor.getComponentMetadata).toHaveBeenCalledWith("UnitPicker");
+  });
 });
