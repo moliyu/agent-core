@@ -90,9 +90,9 @@ export function runInit(options: InitOptions = {}): { targetDir: string } {
   // 1. 生成 oasis.config.json
   const configPath = path.join(targetDir, "oasis.config.json");
   if (!fs.existsSync(configPath)) {
-    const configData = {
+    const configData: Record<string, unknown> = {
       port: options.port ?? DEFAULT_CONFIG.port,
-      urlMatch: options.urlMatch ?? DEFAULT_CONFIG.urlMatch,
+      ...(options.urlMatch ? { urlMatch: options.urlMatch } : {}),
       editor: {
         url: options.editorUrl ?? DEFAULT_CONFIG.editor.url,
         username: options.editorUsername ?? DEFAULT_CONFIG.editor.username,
@@ -138,9 +138,9 @@ dist/
 
 ## 高效编排工作流（自动执行，无需用户在提示词中写技术细节）
 1. **一步进画布（严禁在终端手动启停 Chrome）**：
-   - 新建空白页直接调 \`open_blank_canvas\`，打开历史页直接调 \`open_page({ name })\`（均自动复用/拉起调试 Chrome 并直接返回初始画布 \`outline\`，无需先调 \`launch_browser\` 或 \`inspect_ui_tree\`；详见 \`.agents/skills/start/SKILL.md\` 与 \`oasis-blank-canvas/SKILL.md\`）；
-2. **一次查数据 + 一次批量查组件**：
-   - 涉及业务实体（BE）前先调 \`inspect_be\` 查业务模型（\`bmName\`）、实体字段与码表枚举；**绑定 BE 的页面必须在 \`apply_ui_tree\` 中同步传入 \`rootProps: { bmName }\`**，否则表格无法加载数据；
+   - 新建空白页直接调 \`open_blank_canvas\`，打开历史页直接调 \`open_page({ name })\`（用户若指定了环境地址，直接传 \`editorUrl\` 参数即可切环境，无需改 \`urlMatch\`；均自动复用/拉起调试 Chrome 并直接返回初始画布 \`outline\`，无需先调 \`launch_browser\` 或 \`inspect_ui_tree\`；详见 \`.agents/skills/start/SKILL.md\`）；
+2. **官方分层查数据 + 一次批量查组件**：
+   - 涉及业务实体（BE）前先按官方分层调 \`inspect_be\`：\`inspect_be({ keyword })\` 查业务模型 \`bmName\` → \`inspect_be({ bmName })\` 查该 BM 下全部主/子实体（BE）→ \`inspect_be({ bmName, beName })\` 查字段、数据集与码表；**绑定 BE 的页面必须在 \`apply_ui_tree\` 中同步传入 \`rootProps: { bmName }\`**，否则表格无法加载数据；
    - 需要查组件属性与枚举时，调一次 \`get_component_def({ componentTypes: ["GridPlus", "Dialog", "Form", ...] })\` 批量拿全紧凑完整契约（1 轮查完，无需二次请求）；
 3. **声明式整树落地（优先 \`apply_ui_tree\`）**：
    - 搭建页面/弹窗/多页签子树时，优先用 \`apply_ui_tree\` 一次提交嵌套结构（支持 \`children\` 与 \`Tab\`/\`Collapse\`/\`Dialog\`/\`Drawer\` 的 \`slots\`），MCP 自动做本地校验、确定性属性补齐与浏览器内单次批执行，并直接返回最新 \`outline\` 与 \`appliedFixes\`；
@@ -149,12 +149,9 @@ dist/
    - **把 \`Container\` 当普通 \`div\` 使用**：保持 \`display: "block"\`、\`flexRatio: 0\`，**所有布局、Flex/Grid、间距、对齐、宽高统一写在标准 CSS \`style.*\` 中**（不要使用 \`flexDirection\`/\`flexAlignItems\`/\`flexJustifyContent\` 与 \`alignItems: "stretch"\`，避免拉伸按钮或弹窗触发器）；
    - 配置 \`Dialog\` / \`Drawer\` 时：页面中的触发入口使用独立的业务 \`Button\`（或 \`GridPlus\` 操作按钮）调用 \`context[alias].onOpenDialog()\` / \`onShowDrawer()\`，\`Dialog\` / \`Drawer\` 自身保持 \`showButton: true\` + \`visible: false\`（设计态可点自带按钮编辑，运行态自动隐藏）；直接通过 \`apply_ui_tree\` 往内部插子组件即可，不要手动点业务按钮验证；
    - 垂直 \`Form\` 的 \`labelWidth: "auto"\`、\`null\` 清洗、\`GridPlus\` 操作按钮必填默认值已由 MCP 自动兜底；
-5. **按需保存与预览验收（\`oasis.config.json\` -> \`preview.auto\`）**：
-   - **当 \`preview.auto !== false\`（默认 \`true\`）时按用户意图分级**：
-     1. 局部修改 / 分步搭建中间步骤：**只改 IDE 画布**，不自动保存、不切应用验收；
-     2. 明确要求“保存一下”：**仅调用 \`save_page\`**；
-     3. 明确要求“预览”“挂菜单”“保存并验收”或端到端交付整页：按 \`.agents/skills/preview/SKILL.md\` 依次调用 \`save_page\` → \`mount_menu\` → \`inspect_page\` / \`interact_page\` + \`inspect_network\` 验收；
-   - **当 \`preview.auto === false\` 时**：严格只在 IDE 中操作画布。
+5. **按需保存与预览验收（\`oasis.config.json\` -> \`preview.auto\`，默认 \`false\`）**：
+   - **当 \`preview.auto !== true\`（默认 \`false\`）时**：**只操作 IDE 画布**，不要主动调用 \`save_page\`、挂载菜单或切应用验收；仅当用户在当次指令中明确要求“保存”时调 \`save_page\`，明确要求“预览”“挂菜单”“验收”时才按 \`.agents/skills/preview/SKILL.md\` 依次调用 \`save_page\` → \`mount_menu\` → \`inspect_page\` / \`interact_page\` + \`inspect_network\` 验收；
+   - **当 \`preview.auto === true\` 时**：局部修改 / 分步搭建中间步骤仍只改 IDE 画布，仅在端到端交付整页或明确要求时自动保存并验收。
 6. **工作区配置按需更新**：用户明确要求切换环境或修改默认配置时可直接改 \`oasis.config.json\`（即时生效，无需重启 MCP）。
 `;
 

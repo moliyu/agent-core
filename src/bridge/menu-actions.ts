@@ -321,7 +321,7 @@ function maybeRememberPreviewUrl(
       return undefined;
     }
     parsed.preview = {
-      auto: true,
+      auto: false,
       ...(parsed.preview || {}),
       url: candidateUrl,
     };

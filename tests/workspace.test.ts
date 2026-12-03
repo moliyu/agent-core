@@ -19,7 +19,7 @@ describe("Workspace & CLI Init", () => {
   });
 
   it("should initialize a complete oasis workspace structure", () => {
-    const res = runInit({ targetDir: tmpDir, port: 9333, urlMatch: "custom-match" });
+    const res = runInit({ targetDir: tmpDir, port: 9333 });
     expect(res.targetDir).toBe(tmpDir);
 
     expect(fs.existsSync(path.join(tmpDir, "oasis.config.json"))).toBe(true);
@@ -46,14 +46,14 @@ describe("Workspace & CLI Init", () => {
 
     const config = JSON.parse(fs.readFileSync(path.join(tmpDir, "oasis.config.json"), "utf-8"));
     expect(config.port).toBe(9333);
-    expect(config.urlMatch).toBe("custom-match");
+    expect(config.urlMatch).toBeUndefined();
     expect(config.editor).toEqual({
       url: "",
       username: "",
       password: "",
     });
     expect(config.preview).toEqual({
-      auto: true,
+      auto: false,
       url: "",
       defaultApp: "",
       adminUrl: "",
@@ -64,7 +64,7 @@ describe("Workspace & CLI Init", () => {
     expect(ws.isInitialized()).toBe(true);
     expect(ws.config.port).toBe(9333);
     expect(ws.config.editor.url).toBe("");
-    expect(ws.config.preview.auto).toBe(true);
+    expect(ws.config.preview.auto).toBe(false);
     expect(ws.config.preview.url).toBe("");
     expect(ws.getComponentsDir()).toBe(path.join(tmpDir, "components"));
     expect(ws.getUserDataDir()).toBe(path.join(os.homedir(), ".oasis-agent-profile"));
@@ -118,7 +118,7 @@ describe("Workspace & CLI Init", () => {
 
     const customConfig = JSON.parse(fs.readFileSync(configPath, "utf-8"));
     customConfig.editor.url = "https://custom-ide.example.com/";
-    customConfig.preview.auto = false;
+    customConfig.preview.auto = true;
     fs.writeFileSync(configPath, JSON.stringify(customConfig, null, 2), "utf-8");
     fs.writeFileSync(agentsPath, "# stale agents", "utf-8");
     fs.writeFileSync(previewSkillPath, "# stale skill", "utf-8");
@@ -129,7 +129,7 @@ describe("Workspace & CLI Init", () => {
 
     const updatedConfig = JSON.parse(fs.readFileSync(configPath, "utf-8"));
     expect(updatedConfig.editor.url).toBe("https://custom-ide.example.com/");
-    expect(updatedConfig.preview.auto).toBe(false);
+    expect(updatedConfig.preview.auto).toBe(true);
     expect(fs.readFileSync(agentsPath, "utf-8")).toContain("mount_menu");
     expect(fs.readFileSync(previewSkillPath, "utf-8")).toContain("mount_menu");
     expect(fs.readFileSync(traeRulePath, "utf-8")).toContain("alwaysApply: true");

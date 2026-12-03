@@ -14,7 +14,7 @@ export interface OasisEditorConfig {
 }
 
 export interface OasisPreviewConfig {
-  /** 是否允许按需自动保存并在真实应用/预览页验收，默认 true（局部微调仅改画布，完整交付或明确要求时再保存/验收）；设为 false 时严格仅操作 IDE 画布 */
+  /** 是否在完成整页搭建后自动保存并在真实应用/预览页验收，默认 false（仅操作 IDE 画布，除非用户当次明确要求保存或预览）；设为 true 时允许在端到端交付整页后自动保存并验收 */
   auto?: boolean;
   /** 默认预览应用或预览页 URL（可选，如 'https://.../app/demoapp/dashboard?ac=demoapp'） */
   url?: string;
@@ -57,7 +57,7 @@ export const DEFAULT_CONFIG: ResolvedOasisWorkspaceConfig = {
     password: "",
   },
   preview: {
-    auto: true,
+    auto: false,
     url: "",
     defaultApp: "",
     adminUrl: "",

@@ -205,16 +205,30 @@ export class OasisEditorBridge {
   }> {
     const payload = JSON.stringify(input);
     const script = `(async () => {
-      const b = window.${OASIS_UI_EDITOR_BRIDGE_KEY};
-      if (!b || !b.getAvailability || !b.getAvailability().ok) {
+      const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+      const getBridge = async (waitMs = 2500) => {
+        const deadline = Date.now() + waitMs;
+        while (Date.now() < deadline) {
+          const cur = window.${OASIS_UI_EDITOR_BRIDGE_KEY};
+          if (cur && typeof cur.getAvailability === "function") {
+            try {
+              const av = cur.getAvailability();
+              if (av && av.ok) return cur;
+            } catch {}
+          }
+          await sleep(50);
+        }
+        return window.${OASIS_UI_EDITOR_BRIDGE_KEY};
+      };
+
+      const initialBridge = await getBridge(1500);
+      if (!initialBridge || !initialBridge.getAvailability || !initialBridge.getAvailability().ok) {
         return { ok: false, error: "Oasis Bridge 尚未就绪" };
       }
       const input = ${payload};
       const idMap = {};
       let createdCount = 0;
       let executedOps = 0;
-
-      const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
       const extractLabelText = (item) => {
         if (!item || typeof item !== "object") return "";
@@ -256,21 +270,22 @@ export class OasisEditorBridge {
           return { slotNodeId: direct, switched: false };
         }
         await sleep(80);
-        const refreshed = await b.getNode(parentNodeId);
+        const refreshed = await (await getBridge()).getNode(parentNodeId);
         const linked = refreshed?.data?.linkedNodes || {};
         const afterRefresh = pickLinkedNodeId(linked, slotKey, indexKey);
         if (afterRefresh) {
           return { slotNodeId: afterRefresh, switched: false };
         }
         // 懒挂载槽位（如 Tab / Collapse 非首屏页签）：自动点击页签头唤醒
-        if (labelText && typeof b.clickNodeElementByText === "function") {
-          let clicked = await b.clickNodeElementByText({
+        const bClick = await getBridge();
+        if (labelText && typeof bClick?.clickNodeElementByText === "function") {
+          let clicked = await bClick.clickNodeElementByText({
             nodeId: parentNodeId,
             text: labelText,
             match: "exact",
           });
           if (!clicked || clicked.ok === false) {
-            clicked = await b.clickNodeElementByText({
+            clicked = await (await getBridge()).clickNodeElementByText({
               nodeId: parentNodeId,
               text: labelText,
               match: "contains",
@@ -279,7 +294,7 @@ export class OasisEditorBridge {
           if (clicked && clicked.ok !== false) {
             for (let i = 0; i < 12; i++) {
               await sleep(80);
-              const after = await b.getNode(parentNodeId);
+              const after = await (await getBridge()).getNode(parentNodeId);
               const afterLinked = after?.data?.linkedNodes || {};
               const hit = pickLinkedNodeId(afterLinked, slotKey, indexKey);
               if (hit) {
@@ -308,7 +323,7 @@ export class OasisEditorBridge {
 
         const wasHiddenBtn = node.props?.showButton === false;
         if (wasHiddenBtn) {
-          await b.setNodeProps(nodeId, { showButton: true });
+          await (await getBridge()).setNodeProps(nodeId, { showButton: true });
           executedOps++;
           await sleep(250);
         }
@@ -323,9 +338,10 @@ export class OasisEditorBridge {
         candidateTexts.push("Open", "打开");
 
         let clicked = false;
-        if (typeof b.clickNodeElementByText === "function") {
+        const bOpen = await getBridge();
+        if (typeof bOpen?.clickNodeElementByText === "function") {
           for (const txt of candidateTexts) {
-            const c = await b.clickNodeElementByText({ nodeId, text: txt, match: "exact" });
+            const c = await (await getBridge()).clickNodeElementByText({ nodeId, text: txt, match: "exact" });
             if (c && c.ok !== false) {
               clicked = true;
               break;
@@ -333,7 +349,7 @@ export class OasisEditorBridge {
           }
           if (!clicked) {
             for (const txt of candidateTexts) {
-              const c = await b.clickNodeElementByText({ nodeId, text: txt, match: "contains" });
+              const c = await (await getBridge()).clickNodeElementByText({ nodeId, text: txt, match: "contains" });
               if (c && c.ok !== false) {
                 clicked = true;
                 break;
@@ -372,7 +388,7 @@ export class OasisEditorBridge {
           }
         }
         if (state.restoreShowButtonFalse) {
-          await b.setNodeProps(nodeId, { showButton: false });
+          await (await getBridge()).setNodeProps(nodeId, { showButton: false });
           executedOps++;
         }
       };
@@ -386,7 +402,7 @@ export class OasisEditorBridge {
         if (typeof insertIndex === "number") {
           addPayload.index = insertIndex;
         }
-        const res = await b.addComponent(addPayload);
+        const res = await (await getBridge()).addComponent(addPayload);
         if (!res || res.ok === false || !res.data?.nodeId) {
           throw new Error(
             \`插入组件 [\${node.type}] 到父节点 [\${parentId}] 失败: \${res?.message || "未知错误"}\`
@@ -419,15 +435,16 @@ export class OasisEditorBridge {
               for (const child of slotChildren) {
                 await insertNode(child, resolved.slotNodeId, undefined);
               }
-              const cur = await b.getNode(createdId);
+              const cur = await (await getBridge()).getNode(createdId);
               if (cur?.data?.linkedNodes) latestLinked = cur.data.linkedNodes;
             }
             // 若切换过 Tab 页签，切回默认激活页签
             if (switchedTab && node.type === "Tab" && node.props?.defaultTabActiveKey) {
               const { labelText: defLabel } = findSlotMeta(node, node.props.defaultTabActiveKey);
-              if (defLabel && typeof b.clickNodeElementByText === "function") {
+              const bDef = await getBridge();
+              if (defLabel && typeof bDef?.clickNodeElementByText === "function") {
                 try {
-                  await b.clickNodeElementByText({
+                  await bDef.clickNodeElementByText({
                     nodeId: createdId,
                     text: defLabel,
                     match: "exact",
@@ -445,7 +462,7 @@ export class OasisEditorBridge {
 
       try {
         if (input.rootProps && Object.keys(input.rootProps).length > 0) {
-          const rootRes = await b.setNodeProps("ROOT", input.rootProps);
+          const rootRes = await (await getBridge()).setNodeProps("ROOT", input.rootProps);
           if (!rootRes || rootRes.ok === false) {
             throw new Error(\`更新 ROOT 属性失败: \${rootRes?.message || "未知错误"}\`);
           }
@@ -453,7 +470,7 @@ export class OasisEditorBridge {
         }
 
         if (input.replaceChildren) {
-          const parentInfo = await b.getNode(input.parentId);
+          const parentInfo = await (await getBridge()).getNode(input.parentId);
           if (!parentInfo || parentInfo.ok === false) {
             throw new Error(\`目标父节点 [\${input.parentId}] 不存在\`);
           }
@@ -461,7 +478,7 @@ export class OasisEditorBridge {
             ? [...parentInfo.data.childIds]
             : [];
           for (const cid of existingChildren) {
-            const delRes = await b.deleteNode(cid);
+            const delRes = await (await getBridge()).deleteNode(cid);
             if (!delRes || delRes.ok === false) {
               throw new Error(\`清理旧子节点 [\${cid}] 失败: \${delRes?.message || "未知错误"}\`);
             }
@@ -474,7 +491,7 @@ export class OasisEditorBridge {
           await insertNode(input.nodes[i], input.parentId, idx);
         }
 
-        const snap = await b.getSnapshot();
+        const snap = await (await getBridge()).getSnapshot();
         return {
           ok: true,
           createdCount,
@@ -484,10 +501,12 @@ export class OasisEditorBridge {
         };
       } catch (err) {
         let rolledBackSteps = 0;
-        if (executedOps > 0 && typeof b.undo === "function") {
+        if (executedOps > 0) {
           for (let i = 0; i < executedOps; i++) {
             try {
-              const u = await b.undo();
+              const bUndo = await getBridge();
+              if (!bUndo || typeof bUndo.undo !== "function") break;
+              const u = await bUndo.undo();
               if (u && u.ok !== false) rolledBackSteps++;
             } catch {
               break;

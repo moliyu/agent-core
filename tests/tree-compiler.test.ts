@@ -396,4 +396,87 @@ describe("apply_ui_tree & Slim batch_edit_ui_tree", () => {
     expect(badDialogSubmit.ok).toBe(false);
     expect(badDialogSubmit.errors.some((e) => e.includes("formAlias"))).toBe(true);
   });
+
+  it("handles Bridge instance replacement on every addComponent/setNodeProps (betecjide v1.7.0 behavior)", async () => {
+    const win: any = {};
+    let generation = 0;
+    let seq = 0;
+    const added: string[] = [];
+
+    const mountFreshBridge = () => {
+      const myGen = ++generation;
+      const isCurrent = () => myGen === generation;
+      win.__OASIS_UI_EDITOR_BRIDGE__ = {
+        getAvailability: () =>
+          isCurrent()
+            ? { ok: true, data: { available: true } }
+            : { ok: false, code: "NOT_READY", message: "UI editor bridge is not active" },
+        setNodeProps: async (_nodeId: string, _patch: any) => {
+          if (!isCurrent()) return { ok: false, code: "NOT_READY" };
+          mountFreshBridge();
+          return { ok: true };
+        },
+        addComponent: async ({ componentType }: any) => {
+          if (!isCurrent()) return { ok: false, code: "NOT_READY", message: "UI editor bridge is not active" };
+          const id = `${componentType}_${++seq}`;
+          added.push(id);
+          mountFreshBridge();
+          return { ok: true, data: { nodeId: id, node: { linkedNodes: {} } } };
+        },
+        getSnapshot: async () =>
+          isCurrent()
+            ? { ok: true, data: { serializedNodes: {}, selectedNodeId: "Text_2" } }
+            : { ok: false, code: "NOT_READY" },
+        undo: async () => ({ ok: true }),
+      };
+    };
+    mountFreshBridge();
+
+    const mockPageBridge = {
+      evaluate: async (script: string) => {
+        const fn = new Function("window", "document", `return (${script});`);
+        return await fn(win, { querySelectorAll: () => [] });
+      },
+    } as any;
+
+    const editor = new OasisEditorBridge(mockPageBridge);
+    const res = await editor.applyDeclarativeTree({
+      parentId: "ROOT",
+      rootProps: { bmName: "OJourneyDefinitionModel" },
+      nodes: [
+        {
+          type: "Container",
+          props: { display: "block", flexRatio: 0 },
+          children: [{ type: "Text", props: { text: "客户旅程" } }],
+        },
+      ],
+    });
+
+    expect(res.createdCount).toBe(2);
+    expect(added).toEqual(["Container_1", "Text_2"]);
+    expect(generation).toBeGreaterThan(3);
+  });
+
+  it("apply_ui_tree merges live IDE listComponents so environment-specific components like FlexContainer are allowed", async () => {
+    const mockEditor = {
+      listComponents: vi.fn().mockResolvedValue({
+        components: [{ name: "FlexContainer" }, { name: "Text" }],
+      }),
+      applyDeclarativeTree: vi.fn().mockResolvedValue({
+        createdCount: 1,
+        idMap: {},
+        serializedNodes: {
+          ROOT: { type: { resolvedName: "PageRoot" }, nodes: ["fc_1"], props: {} },
+          fc_1: { type: { resolvedName: "FlexContainer" }, nodes: [], props: {} },
+        },
+      }),
+    } as any;
+
+    const out = await applyUiTreeTool.execute(mockEditor, {
+      parentId: "ROOT",
+      nodes: [{ type: "FlexContainer", props: {} }],
+    });
+    expect(out.success).toBe(true);
+    expect(mockEditor.applyDeclarativeTree).toHaveBeenCalledTimes(1);
+  });
 });

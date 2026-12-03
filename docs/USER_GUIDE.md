@@ -57,14 +57,13 @@ npx -y @moliyu/agent-core@latest setup
 ```json
 {
   "port": 9222,
-  "urlMatch": "oasis",
   "editor": {
     "url": "",
     "username": "",
     "password": ""
   },
   "preview": {
-    "auto": true,
+    "auto": false,
     "url": "",
     "defaultApp": "",
     "adminUrl": ""
@@ -77,10 +76,9 @@ npx -y @moliyu/agent-core@latest setup
 | 配置项 | 说明 |
 | :--- | :--- |
 | `port` | 调试 Chrome 的远程调试端口，默认 `9222` |
-| `urlMatch` | 识别 Oasis IDE 标签页的 URL/标题关键字，默认 `"oasis"`；若私有部署域名不含常见关键字，可改为实际域名片段 |
-| `editor.url` | Oasis IDE 地址；填写后 AI 启动浏览器会自动打开该地址 |
+| `editor.url` | Oasis IDE 地址；填写后 AI 启动浏览器会自动打开并按该域名匹配标签页（也可在对话中直接给地址临时切换环境） |
 | `editor.username` / `editor.password` | IDE 登录账号密码（可选）；填写后自动登录，留空则在浏览器中手动登录 |
-| `preview.auto` | 是否允许按需保存与预览验收，默认 `true`（局部微调仅改画布，说“保存”仅保存，说“预览/验收”或端到端新建交付时才保存并验收）；设为 `false` 时严格只操作 IDE 画布 |
+| `preview.auto` | 是否在整页搭建完成后自动保存并切到真实应用验收，默认 `false`（仅操作 IDE 画布，只有你明确说“保存”或“预览/验收”时才执行）；设为 `true` 时允许端到端交付整页后自动保存并验收 |
 | `preview.url` | 默认预览应用地址（如 `https://xxx/app/demoapp/dashboard?ac=demoapp`），留空则运行时动态识别 |
 | `preview.defaultApp` | 默认挂载菜单的应用名称或 `appCode`（可选） |
 | `preview.adminUrl` | 管理后台地址（可选，一般无需填写，运行时自动发现） |
@@ -117,8 +115,8 @@ npx -y @moliyu/agent-core@latest setup
    - 确认 AI 客户端是在执行过 `agent-core init` 的目录中启动的；如未初始化，先在该目录运行 `agent-core init`（无需重启 MCP，初始化后可直接继续）。
 2. **遇到登录页、验证码或二次验证**
    - AI 会自动暂停并提示你处理，直接在弹出的调试 Chrome 窗口中完成登录，然后回到对话回复 **`已登录`** 即可继续。
-3. **不想让 AI 主动保存或挂菜单预览**
-   - 默认（`preview.auto: true`）下，日常局部修改本身就只改画布，不会每步强制保存和验收；如希望彻底禁止 AI 主动保存/预览（除非当次明确要求），可将 `oasis.config.json` 中的 `preview.auto` 改为 `false`。
+3. **希望 AI 搭完一整页后自动保存并挂菜单验收**
+   - 默认（`preview.auto: false`）下，AI 只操作 IDE 画布，不会主动保存或切应用验收（仅当你明确说“保存”或“预览/验收”时才执行）；如希望端到端新建整页后自动保存并验收，可将 `oasis.config.json` 中的 `preview.auto` 改为 `true`。
 4. **Windows / macOS 找不到 Chrome 路径**
    - 如果 Chrome 安装在非默认位置，可配置环境变量 `CHROME_PATH` 指向 Chrome 可执行文件路径。
 5. **升级 `@moliyu/agent-core` 后如何同步工作区规范与 Skills**

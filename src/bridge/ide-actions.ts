@@ -83,9 +83,9 @@ export async function ensureIdeReady(
     navigated = true;
   }
 
-  // 2. 等待 SPA 初始挂载完成（出现登录框、IDE 菜单或画布 Bridge，最多 10 秒）
+  // 2. 等待 SPA 初始挂载完成（出现登录框、IDE 菜单或画布 Bridge，最多 30 秒以兼容慢加载 Next.js 环境）
   const waitSpinStart = Date.now();
-  while (Date.now() - waitSpinStart < 10000) {
+  while (Date.now() - waitSpinStart < 30000) {
     const settled = await pageBridge
       .evaluate<boolean>(`(() => {
         const isVisible = (el) => {

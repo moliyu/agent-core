@@ -459,6 +459,7 @@ export const applyUiTreeTool: AgentToolDefinition = {
   }),
   execute: async (editor, args) => {
     let existingRootBmName = "";
+    let knownComponents: Set<string> | undefined;
     try {
       if (typeof editor.getNode === "function") {
         const rootNode = await editor.getNode("ROOT");
@@ -470,7 +471,33 @@ export const applyUiTreeTool: AgentToolDefinition = {
       // ignore mock or offline root probe error
     }
 
+    try {
+      if (typeof editor.listComponents === "function") {
+        const liveRaw = await editor.listComponents();
+        const liveList = Array.isArray((liveRaw as any)?.components)
+          ? (liveRaw as any).components
+          : Array.isArray(liveRaw)
+            ? liveRaw
+            : [];
+        if (liveList.length > 0) {
+          knownComponents = new Set<string>(listBuiltInComponents());
+          for (const c of liveList) {
+            const name =
+              typeof c === "string"
+                ? c
+                : c?.name || c?.type || c?.resolvedName || c?.componentType;
+            if (typeof name === "string" && name.trim()) {
+              knownComponents.add(name.trim());
+            }
+          }
+        }
+      }
+    } catch {
+      // fallback to built-in component catalog
+    }
+
     const compiled = compileDeclarativeTree(args.nodes as DeclarativeTreeNode[], {
+      knownComponents,
       existingRootBmName,
       rootProps: args.rootProps,
     });
@@ -700,11 +727,16 @@ export const clickUiElementTool: AgentToolDefinition = {
 export const openBlankCanvasTool: AgentToolDefinition = {
   name: "open_blank_canvas",
   description:
-    "在当前 Oasis IDE 页面中自动完成【工程 -> 开始工作 -> (若有弹窗确认则自动接受) -> 新建空白页面】的完整流程，初始化全新空白画布并激活底层通信 Bridge。当刚打开 IDE、处于非画布页面、Bridge 未就绪或需要开启全新页面时调用此工具。",
-  parameters: z.object({}),
-  execute: async (editor, _args, context) => {
+    "在 Oasis IDE 页面中自动完成【工程 -> 开始工作 -> (若有弹窗确认则自动接受) -> 新建空白页面】的完整流程，初始化全新空白画布并激活底层通信 Bridge。支持直接传入 editorUrl 切换/打开指定环境 IDE（无需修改 oasis.config.json 或 urlMatch）。",
+  parameters: z.object({
+    editorUrl: z
+      .string()
+      .optional()
+      .describe("可选：目标 Oasis IDE 地址（如 'https://betecjide.tranzvision.com.cn/'）；传入时优先匹配或打开该环境标签页，覆盖默认配置"),
+  }),
+  execute: async (editor, args, context) => {
     const res = await openBlankCanvas(editor.pageBridge, {
-      editorUrl: context?.workspace?.config?.editor?.url,
+      editorUrl: args?.editorUrl || context?.workspace?.config?.editor?.url,
       editorUsername: context?.workspace?.config?.editor?.username,
       editorPassword: context?.workspace?.config?.editor?.password,
     });
@@ -1919,7 +1951,7 @@ export const mountMenuTool: AgentToolDefinition = {
 export const openPageTool: AgentToolDefinition = {
   name: "open_page",
   description:
-    "在 Oasis IDE 中按页面名称打开已有页面进入画布编辑态（自动展开页面列表、过滤并双击打开，并在打开后自动尝试锁定页面避免保存报未锁定错误）。当用户要求修改某个已存在的历史页面时直接调用。",
+    "在 Oasis IDE 中按页面名称打开已有页面进入画布编辑态（自动展开页面列表、过滤并双击打开，并在打开后自动尝试锁定页面避免保存报未锁定错误）。支持直接传入 editorUrl 切换目标环境 IDE。",
   parameters: z.object({
     name: z.string().min(1).describe("要打开的已有页面名称（如 '测试人员管理'）"),
     device: z.string().optional().default("default").describe("适用设备，默认 'default'"),
@@ -1928,6 +1960,10 @@ export const openPageTool: AgentToolDefinition = {
       .optional()
       .default(true)
       .describe("打开后是否自动调用锁定接口，默认 true"),
+    editorUrl: z
+      .string()
+      .optional()
+      .describe("可选：目标 Oasis IDE 地址；传入时优先匹配或打开该环境标签页"),
   }),
   execute: async (editor, args, context) => {
     const workspace = context?.workspace;
@@ -1935,7 +1971,7 @@ export const openPageTool: AgentToolDefinition = {
       name: args.name,
       device: args.device,
       autoLock: args.autoLock,
-      editorUrl: workspace?.config.editor.url,
+      editorUrl: args.editorUrl || workspace?.config.editor.url,
       editorUsername: workspace?.config.editor.username,
       editorPassword: workspace?.config.editor.password,
     });
@@ -1945,20 +1981,20 @@ export const openPageTool: AgentToolDefinition = {
 export const inspectBeTool: AgentToolDefinition = {
   name: "inspect_be",
   description:
-    "轻量只读查询 Oasis 业务实体（BE）元数据，省去手写 evaluate_browser 查接口或翻 IDE 源码：1) 传 beName 返回该实体全部字段名、显示名、数据类型、字段性质与关联/码表信息（可选 includeSampleRow 查看一条真实样本）；2) 不传 beName 则搜索可用业务实体列表；3) 传 transformCode 查询对应码表/枚举选项列表。",
+    "轻量只读查询 Oasis 业务模型（BM）与业务实体（BE）元数据（严格复用 IDE 官方分层接口）：1) 仅传 keyword（或不传参数）搜索业务模型 BM 列表；2) 传 bmName（不传 beName）调用 /business-entities/summary 精确列出该 BM 下全部主/子业务实体（BE）及父子 link 关系；3) 传 beName 返回字段定义、可用数据集 datasets、过滤器 filters 与推荐 bmName（可选 includeSampleRow 查看样本）；4) 传 transformCode 查询码表枚举。",
   parameters: z.object({
-    beName: z
-      .string()
-      .optional()
-      .describe("可选：业务实体名称（如 'TZTestPerson'）；传入时返回该实体的完整字段定义及匹配的业务模型 bmName 候选"),
     bmName: z
       .string()
       .optional()
-      .describe("可选：业务模型名称（如 'TZTestPerson'）；配合 includeSampleRow 查真实样本数据时使用"),
+      .describe("可选：业务模型名称（如 'OJourneyDefinitionModel' 或 'TZTestPerson'）；单传时返回该 BM 下全部主/子业务实体（BE）"),
+    beName: z
+      .string()
+      .optional()
+      .describe("可选：业务实体名称（如 'OJourneyDefinition'）；传入时返回该实体的完整字段定义、数据集与过滤器"),
     keyword: z
       .string()
       .optional()
-      .describe("可选：不传 beName 时按中英文关键字同时筛选业务模型 (BM) 与业务实体 (BE) 列表"),
+      .describe("可选：不传 bmName/beName 时按中英文关键字筛选业务模型（BM）列表"),
     transformCode: z
       .string()
       .optional()
@@ -1987,14 +2023,33 @@ export const inspectBeTool: AgentToolDefinition = {
     const includeSampleRow = Boolean(args.includeSampleRow);
 
     return await pageBridge.evaluate<Record<string, unknown>>(`(async () => {
-      const b = window.__OASIS_UI_EDITOR_BRIDGE__;
-      if (!b || typeof b.request !== "function") {
-        throw new Error("当前 IDE 画布 Bridge 未就绪，无法查询 BE 元数据");
-      }
+      const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+      const getBridge = async (waitMs = 2500) => {
+        const deadline = Date.now() + waitMs;
+        while (Date.now() < deadline) {
+          const cur = window.__OASIS_UI_EDITOR_BRIDGE__;
+          if (cur && typeof cur.request === "function") {
+            try {
+              const av = typeof cur.getAvailability === "function" ? cur.getAvailability() : { ok: true };
+              if (av && av.ok) return cur;
+            } catch {}
+          }
+          await sleep(50);
+        }
+        return window.__OASIS_UI_EDITOR_BRIDGE__;
+      };
+
+      const bridgeRequest = async (req) => {
+        const b = await getBridge();
+        if (!b || typeof b.request !== "function") {
+          throw new Error("当前 IDE 画布 Bridge 未就绪，请先调用 open_blank_canvas 或 open_page 进入画布后再查询 BM/BE 元数据");
+        }
+        return await b.request(req);
+      };
 
       const fetchAllBms = async () => {
         try {
-          const resp = await b.request({
+          const resp = await bridgeRequest({
             url: "/com/TZMessageCollection/TZMessageCollection/promptSearch/BmConfiguration?tzParams=" +
               encodeURIComponent(JSON.stringify({ sort: {}, condition: {}, resultCount: false })),
             method: "GET",
@@ -2018,7 +2073,7 @@ export const inspectBeTool: AgentToolDefinition = {
 
       if (${JSON.stringify(transformCode)}) {
         const tc = ${JSON.stringify(transformCode)};
-        const tr = await b.request({
+        const tr = await bridgeRequest({
           url: "/system/TZTransform/transform/" + encodeURIComponent(tc) + "/ZHS",
           method: "GET",
         });
@@ -2026,30 +2081,78 @@ export const inspectBeTool: AgentToolDefinition = {
         out.transformOptions = tr?.data ?? tr;
       }
 
+      // 模式 1：传入 bmName 且未传 beName -> 走官方 /business-entities/summary 精确列出该 BM 下全部主/子实体
+      if (${JSON.stringify(bmNameArg)} && !${JSON.stringify(beName)}) {
+        const bm = ${JSON.stringify(bmNameArg)};
+        const resp = await bridgeRequest({
+          url: "/business-entities/summary?businessModule=" + encodeURIComponent(bm),
+          method: "GET",
+        });
+        const rawEntities = Array.isArray(resp?.data)
+          ? resp.data
+          : Array.isArray(resp?.data?.data)
+            ? resp.data.data
+            : [];
+        out.bmName = bm;
+        out.entityCount = rawEntities.length;
+        out.entities = rawEntities.map((e) => ({
+          id: e.id ?? e.Id ?? undefined,
+          name: e.name || e.Name || "",
+          displayName: e.displayName || e.DisplayName || "",
+          link: e.link ?? null,
+        }));
+        out.nextStepHint = "已获取业务模型 " + bm + " 下的全部业务实体（link 为 null 表示主实体，含 '/' 表示子实体路径）。下一步可调 inspect_be({ bmName: '" + bm + "', beName: '<实体名>' }) 查看字段与数据集，搭页面时请在 apply_ui_tree 传入 rootProps: { bmName: '" + bm + "' }。";
+        return out;
+      }
+
+      // 模式 2：传入 beName -> 查字段 + 数据集 + 过滤器 + 推荐 bmName
       if (${JSON.stringify(beName)}) {
         const bn = ${JSON.stringify(beName)};
-        const [fResp, allBms] = await Promise.all([
-          b.request({
-            url: "/business-entities/field?businessName=" + encodeURIComponent(bn),
-            method: "GET",
-          }),
-          fetchAllBms(),
-        ]);
-        const rawFields = Array.isArray(fResp?.data) ? fResp.data : Array.isArray(fResp?.data?.data) ? fResp.data.data : [];
-        const bnLower = bn.toLowerCase();
-        const exactBm = allBms.filter((m) => m.name.toLowerCase() === bnLower);
-        const partialBm = allBms.filter(
-          (m) =>
-            m.name.toLowerCase() !== bnLower &&
-            (m.name.toLowerCase().includes(bnLower) || bnLower.includes(m.name.toLowerCase()))
-        );
-        const suggestedBmNames = [...exactBm, ...partialBm].slice(0, 8).map((m) => m.name);
+        const fResp = await bridgeRequest({
+          url: "/business-entities/field?businessName=" + encodeURIComponent(bn),
+          method: "GET",
+        });
+        const rawFields = Array.isArray(fResp?.data)
+          ? fResp.data
+          : Array.isArray(fResp?.data?.data)
+            ? fResp.data.data
+            : [];
+
+        const dsResp = await bridgeRequest({
+          url: "/com/TZMessageCollection/TZMessageCollection/promptSearch/DatasetConfiguration?tzParams=" +
+            encodeURIComponent(JSON.stringify({ sort: {}, condition: { "BeName-operator": "01", "BeName-value": bn }, resultCount: false })),
+          method: "GET",
+        }).catch(() => null);
+        const rawDatasets = Array.isArray(dsResp?.data?.root) ? dsResp.data.root : [];
+
+        const filterResp = await bridgeRequest({
+          url: "/com/TZMessageCollection/TZMessageCollection/promptSearch/FilterConfiguration?tzParams=" +
+            encodeURIComponent(JSON.stringify({ sort: {}, condition: { "BeName-operator": "01", "BeName-value": bn }, resultCount: false })),
+          method: "GET",
+        }).catch(() => null);
+        const rawFilters = Array.isArray(filterResp?.data?.root) ? filterResp.data.root : [];
+
+        let suggestedBmNames = [];
+        if (${JSON.stringify(bmNameArg)}) {
+          suggestedBmNames = [${JSON.stringify(bmNameArg)}];
+        } else {
+          const allBms = await fetchAllBms();
+          const bnLower = bn.toLowerCase();
+          const exactBm = allBms.filter((m) => m.name.toLowerCase() === bnLower);
+          const partialBm = allBms.filter(
+            (m) =>
+              m.name.toLowerCase() !== bnLower &&
+              (m.name.toLowerCase().includes(bnLower) || bnLower.includes(m.name.toLowerCase()))
+          );
+          suggestedBmNames = [...exactBm, ...partialBm].slice(0, 8).map((m) => m.name);
+        }
 
         out.beName = bn;
+        if (${JSON.stringify(bmNameArg)}) out.bmName = ${JSON.stringify(bmNameArg)};
         out.suggestedBmNames = suggestedBmNames;
         out.bmHint = suggestedBmNames.length > 0
           ? "使用该 BE 时必须在 ROOT (PageRoot) 上配置 bmName（推荐: " + suggestedBmNames[0] + "），可通过 apply_ui_tree 的 rootProps: { bmName } 一次设置。"
-          : "未找到同名 BM，请先调用 inspect_be({ keyword }) 从 businessModels 确认对应 bmName 并配到 ROOT.bmName，否则表格无法加载数据。";
+          : "未找到同名 BM，请先调用 inspect_be({ keyword }) 从 businessModels 确认对应 bmName，再调 inspect_be({ bmName }) 核对归属并配到 ROOT.bmName。";
         out.fieldCount = rawFields.length;
         out.fields = rawFields.map((f) => ({
           name: f.name,
@@ -2062,6 +2165,20 @@ export const inspectBeTool: AgentToolDefinition = {
           transformCode: f.transformCode || f.transform || undefined,
           required: f.required ?? undefined,
         }));
+        if (rawDatasets.length > 0) {
+          out.datasets = rawDatasets.map((d) => ({
+            id: d.Id || d.id || "",
+            name: d.Name || d.name || "",
+            displayName: d.DisplayName || d.displayName || "",
+          }));
+        }
+        if (rawFilters.length > 0) {
+          out.filters = rawFilters.map((fl) => ({
+            id: fl.Id || fl.id || "",
+            name: fl.Name || fl.name || "",
+            displayName: fl.DisplayName || fl.displayName || "",
+          }));
+        }
 
         if (${JSON.stringify(includeSampleRow)} && rawFields.length > 0) {
           const effectiveBm = ${JSON.stringify(bmNameArg)} || suggestedBmNames[0] || bn;
@@ -2078,7 +2195,7 @@ export const inspectBeTool: AgentToolDefinition = {
               filterName: "",
             }),
           });
-          const sResp = await b.request({
+          const sResp = await bridgeRequest({
             url: "/com/" + encodeURIComponent(effectiveBm) + "/" + encodeURIComponent(bn) + "/searchList?" + q.toString(),
             method: "GET",
           }).catch(() => null);
@@ -2092,53 +2209,22 @@ export const inspectBeTool: AgentToolDefinition = {
         return out;
       }
 
+      // 模式 3：不传 bmName/beName -> 按中英文关键字筛选全部业务模型（BM）列表
       if (!${JSON.stringify(transformCode)}) {
         const kw = ${JSON.stringify(keyword)};
         const kwLower = kw.toLowerCase();
-        const q = new URLSearchParams({
-          tzParams: JSON.stringify({
-            resultFld: "Name,Module,Table,Comments",
-            sort: {},
-            condition: {},
-            dataset: "",
-            page: 1,
-            limit: 300,
-            resultCount: true,
-            filterName: "",
-          }),
-        });
-        const [listResp, allBms] = await Promise.all([
-          b.request({
-            url: "/com/TZMetaBE/TZMetaBE/searchList?" + q.toString(),
-            method: "GET",
-          }),
-          fetchAllBms(),
-        ]);
-        const rawBeRows = Array.isArray(listResp?.data?.root) ? listResp.data.root : [];
-        const allBes = rawBeRows.map((r) => ({
-          name: r.Name || r.name || "",
-          module: r.Module || r.module || "",
-          table: r.Table || r.table || "",
-          comments: r.Comments || r.comments || "",
-        })).filter((x) => x.name);
-
-        const matchKw = (x) => {
+        const allBms = await fetchAllBms();
+        const filteredBms = allBms.filter((x) => {
           if (!kwLower) return true;
           return (
             x.name.toLowerCase().includes(kwLower) ||
             (x.comments || "").toLowerCase().includes(kwLower) ||
-            (x.module || "").toLowerCase().includes(kwLower) ||
-            (x.table || "").toLowerCase().includes(kwLower)
+            (x.module || "").toLowerCase().includes(kwLower)
           );
-        };
-
-        const filteredBms = allBms.filter(matchKw);
-        const filteredBes = allBes.filter(matchKw);
+        });
         out.totalBusinessModels = filteredBms.length;
         out.businessModels = filteredBms.slice(0, ${JSON.stringify(limit)});
-        out.total = filteredBes.length;
-        out.entities = filteredBes.slice(0, ${JSON.stringify(limit)});
-        out.bmHint = "页面绑定 BE 时，请选用同时存在于 businessModels（作为 ROOT.bmName）和 entities（作为 beName）的实体组合，或通过 inspect_be({ beName, includeSampleRow: true }) 验证可查出真实数据。";
+        out.bmHint = "请先从 businessModels 选定业务模型 bmName（对应 ROOT.bmName），再调用 inspect_be({ bmName }) 获取该模型下全部主/子业务实体（BE）。";
       }
 
       return out;
