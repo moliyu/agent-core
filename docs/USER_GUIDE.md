@@ -12,68 +12,41 @@
 
 ---
 
-## 二、快速开始（3 步上手）
+## 二、快速开始（1 条命令上手，免全局安装）
 
-### 第 1 步：安装
-
-推荐全局安装（日常使用最快）：
+只需一条命令即可完成**托管运行时安装 + 工作区初始化 + 客户端 MCP 勾选写入 + 环境预检**：
 
 ```bash
-npm install -g @moliyu/agent-core
+npx -y @moliyu/agent-core@latest setup
 ```
 
-> 如不想全局安装，也可以跳过本步，在后续命令和 MCP 配置中使用 `npx` 方式运行。
+交互向导会引导你完成：
+1. 自动将最新版安装到本机私有目录 `~/.oasis-agent-core/`（无需 `npm install -g`，后续秒开且支持后台静默自动更新）；
+2. 选择或自动创建 Oasis 工作区目录，并可选填写 IDE 地址（直接回车跳过也可，首次进入 IDE 后会自动记住）；
+3. 自动探测本机已安装的 **Trae / Trae CN / Codex / Cursor / Claude Code / Windsurf / Pi**，用键盘 **`↑/↓` + `空格` 勾选、回车确认** 即可自动写入 `oasis-editor` MCP 配置（保留原配置中的其他 MCP）；
+4. 重启已勾选的 AI 客户端，打开该工作区目录，直接发自然语言指令即可开始搭页面。
 
-### 第 2 步：初始化工作区
+> **升级与体检**：
+> - **自动更新**：通过 `setup` 接入后，MCP 启动时会秒开本地版本，并在后台每 12 小时静默检查更新；发现新版会在后台下载，下次重启客户端自动生效并自动刷新工作区规则（保留 `oasis.config.json`），同时在首次工具返回时给出 1 行温和提醒（设置环境变量 `OASIS_AUTO_UPDATE=false` 可关闭自动下载，改为仅提示）。
+> - **立即手动升级**：`npx -y @moliyu/agent-core@latest upgrade`
+> - **环境一键体检**：`npx -y @moliyu/agent-core@latest doctor`
 
-新建一个空目录并初始化工作区（**请勿在无关项目根目录执行**）：
+<details>
+<summary>手动/全局安装方式（可选）</summary>
 
-```bash
-mkdir oasis-workspace && cd oasis-workspace
-agent-core init
-```
+1. 全局安装：`npm install -g @moliyu/agent-core`
+2. 在空目录初始化：`mkdir oasis-workspace && cd oasis-workspace && agent-core init`
+3. 刷新老工作区模板：`agent-core update`（自动保留 `oasis.config.json`）
+4. 手动配置 MCP（以 Codex 为例）：`codex mcp add oasis-editor -- agent-core mcp`
 
-> 未全局安装时可使用：
-> ```bash
-> npx -y -p @moliyu/agent-core agent-core init
-> ```
+</details>
 
-初始化完成后，目录中会自动生成：
+初始化完成后，工作区目录中会自动生成：
 - `oasis.config.json`：工作区配置文件
 - `AGENTS.md`：给 AI 的通用操作规范
 - `components/`：内置 129 个 Oasis 组件规范与排版指南
 - `.agents/skills/`：内置启动（`start`）、新建空白画布（`oasis-blank-canvas`）、保存与预览验收（`preview`）技能
-- `.trae/rules/oasis.md` 与 `.trae/skills/`：Trae IDE 原生自动加载的项目规则与技能（老工作区运行 `agent-core update` 即可自动补齐）
-
-### 第 3 步：在 AI 客户端接入 `oasis-editor` MCP
-
-按你使用的客户端任选一种配置即可：
-
-- **Codex**
-  ```bash
-  codex mcp add oasis-editor -- agent-core mcp
-  ```
-- **Claude Code**
-  ```bash
-  claude mcp add oasis-editor -- agent-core mcp
-  ```
-- **Cursor / Windsurf / Trae / Claude Desktop / Pi**（在对应 MCP 配置中添加）
-  ```json
-  {
-    "mcpServers": {
-      "oasis-editor": {
-        "command": "agent-core",
-        "args": ["mcp"]
-      }
-    }
-  }
-  ```
-
-> 未全局安装时，将上述 `command` / `args` 替换为：
-> ```json
-> "command": "npx",
-> "args": ["-y", "-p", "@moliyu/agent-core", "agent-core", "mcp"]
-> ```
+- `.trae/rules/oasis.md` 与 `.trae/skills/`：Trae IDE 原生自动加载的项目规则与技能
 
 ---
 

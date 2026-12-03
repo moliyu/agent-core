@@ -1,4 +1,11 @@
-import { runInit, runUpdate } from "./init.js";
+import { runInit, runUpdate, syncWorkspaceTemplatesIfNeeded } from "./init.js";
+import { runSetup } from "./setup.js";
+import { runDoctor } from "./doctor.js";
+import { SupportedClientId, ALL_CLIENT_META } from "./client-config.js";
+import {
+  getCurrentPackageVersion,
+  installOrUpgradeManagedRuntime,
+} from "../runtime/managed-runtime.js";
 import { ChromeLauncher } from "../cdp/chrome-launcher.js";
 import { WorkspaceContext } from "../workspace/context.js";
 import { startMcpServer } from "../mcp/server.js";
@@ -15,6 +22,75 @@ export async function runCli(argv: string[]): Promise<void> {
   const portVal = getArgValue("--port=");
   const port = portVal ? parseInt(portVal, 10) : undefined;
   const urlMatch = getArgValue("--url=");
+  const registry = getArgValue("--registry=");
+
+  if (command === "setup") {
+    const targetDir = getArgValue("--dir=");
+    const editorUrl = getArgValue("--editor-url=");
+    const yes = argv.includes("--yes") || argv.includes("-y");
+    const clientsRaw = getArgValue("--clients=");
+    const validIds = new Set(ALL_CLIENT_META.map((c) => c.id));
+    const clients = clientsRaw
+      ? (clientsRaw
+          .split(",")
+          .map((s) => s.trim().toLowerCase())
+          .filter((s): s is SupportedClientId => validIds.has(s as SupportedClientId)))
+      : undefined;
+
+    await runSetup({
+      targetDir,
+      editorUrl,
+      port,
+      urlMatch,
+      yes,
+      clients,
+      registry,
+    });
+    return;
+  }
+
+  if (command === "upgrade") {
+    try {
+      const targetVersion = getArgValue("--version=");
+      console.log(`[agent-core] 正在检查并升级托管运行时 (~/.oasis-agent-core/)...`);
+      const res = await installOrUpgradeManagedRuntime({
+        targetVersion,
+        registry,
+      });
+      if (res.changed) {
+        console.log(
+          `[agent-core] ✅ 托管运行时已升级: v${res.previousVersion || "none"} -> v${res.version}`
+        );
+      } else {
+        console.log(`[agent-core] ✅ 托管运行时已是最新版本: v${res.version}`);
+      }
+
+      const workspace = WorkspaceContext.findAndLoad();
+      if (workspace.isInitialized()) {
+        const synced = syncWorkspaceTemplatesIfNeeded(workspace.rootDir, res.version);
+        if (synced.synced) {
+          console.log(
+            `[agent-core] ✅ 已同步当前工作区规范与 Skills 至 v${synced.toVersion}（保留 oasis.config.json）`
+          );
+        }
+      }
+      console.log(`[agent-core] 请重启 AI 客户端以加载最新 MCP 进程。`);
+    } catch (err: any) {
+      console.error(`[agent-core] 升级失败: ${err?.message || err}`);
+      process.exit(1);
+    }
+    return;
+  }
+
+  if (command === "doctor") {
+    await runDoctor({ port, registry });
+    return;
+  }
+
+  if (command === "--version" || command === "-v" || command === "version") {
+    console.log(getCurrentPackageVersion());
+    return;
+  }
 
   if (command === "init") {
     const extraArg = argv[3] && !argv[3].startsWith("--") ? argv[3] : undefined;
@@ -82,14 +158,22 @@ Oasis Agent Core - Universal UI Editor Bridge & MCP Server
   agent-core <command> [options]
 
 常用命令:
+  setup             一键交互式配置向导（免全局安装：装托管运行时 + 初始化工作区 + 勾选写入客户端 MCP）
+  upgrade           立即将本机托管运行时升级到最新版本，并同步当前工作区模板
+  doctor            一键体检（Node、托管运行时版本、Chrome/9222、工作区与客户端 MCP 状态）
   init              在当前工作目录初始化工作区（生成 oasis.config.json, tsconfig.json 与组件规范目录）
-  update            刷新当前工作区的内置规范与 Skills（AGENTS.md/.agents/skills/components），保留 oasis.config.json
+  update            刷新当前工作区的内置规范与 Skills（AGENTS.md/.agents/skills/.trae/components），保留 oasis.config.json
   launch-chrome     拉起独立免弹窗调试 Chrome (指定用户 Profile，免除频繁登录)
   mcp               以当前工作区为上下文，启动标准 MCP (Model Context Protocol) 服务
 
 通用选项:
-  --port=<number>   指定 Chrome 调试端口 (默认: 9222)
-  --url=<string>    指定匹配的目标 Tab URL 关键字 (默认: "oasis")
+  --port=<number>       指定 Chrome 调试端口 (默认: 9222)
+  --url=<string>        指定匹配的目标 Tab URL 关键字 (默认: "oasis")
+  --dir=<path>          (setup) 指定目标工作区目录
+  --editor-url=<url>    (setup) 指定 Oasis IDE 地址
+  --clients=<list>      (setup) 非交互指定客户端，逗号分隔 (trae,trae-cn,codex,cursor,claude-code,windsurf,pi)
+  --yes, -y             (setup) 非交互一键完成
+  --registry=<url>      自定义 npm 镜像源地址
 `);
     return;
   }

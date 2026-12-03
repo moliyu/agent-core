@@ -16,6 +16,13 @@ import { allOasisTools } from "../tools/oasis-editor-tools.js";
 import { allGitHubTools } from "../tools/github-issue-tools.js";
 import { WorkspaceContext } from "../workspace/context.js";
 import { ChromeLauncher } from "../cdp/chrome-launcher.js";
+import { syncWorkspaceTemplatesIfNeeded } from "../cli/init.js";
+import {
+  getCurrentPackageVersion,
+  readManagedRuntimeState,
+  scheduleBackgroundAutoUpdate,
+  writeManagedRuntimeState,
+} from "../runtime/managed-runtime.js";
 
 export interface McpServerOptions {
   port?: number;
@@ -33,9 +40,68 @@ const MCP_SERVER_INSTRUCTIONS = [
 ].join("\n");
 
 export async function startMcpServer(options: McpServerOptions = {}): Promise<void> {
+  const serverVersion = getCurrentPackageVersion();
   let workspace = WorkspaceContext.findAndLoad();
+  const pendingSessionNotices: string[] = [];
+
   if (!workspace.isInitialized()) {
     console.error(`[oasis-agent-core] ${workspace.getUninitializedErrorMessage()}`);
+  } else {
+    // 若当前运行版本高于工作区已同步的模板版本，自动静默刷新规范与 Skills（绝对保留 oasis.config.json）
+    try {
+      const syncRes = syncWorkspaceTemplatesIfNeeded(workspace.rootDir, serverVersion);
+      if (syncRes.synced) {
+        const msg = `ℹ️ oasis-editor 已自动升级到 v${syncRes.toVersion}，并同步了最新工作区规则与 Skills（已保留 oasis.config.json）。`;
+        console.error(`[oasis-agent-core] ${msg}`);
+        pendingSessionNotices.push(msg);
+      }
+    } catch {
+      // ignore template sync failure
+    }
+  }
+
+  // 消费上次后台更新留下的生效提醒（若与模板同步提醒未重复）
+  try {
+    const runtimeState = readManagedRuntimeState();
+    if (runtimeState?.pendingNoticeToVersion === serverVersion) {
+      if (pendingSessionNotices.length === 0) {
+        pendingSessionNotices.push(
+          `ℹ️ oasis-editor 已自动升级到 v${serverVersion}。`
+        );
+      }
+      const { pendingNoticeFromVersion: _f, pendingNoticeToVersion: _t, ...rest } = runtimeState;
+      writeManagedRuntimeState(rest);
+    }
+  } catch {
+    // ignore state read/write failure
+  }
+
+  // 后台异步检查并静默更新托管运行时（非阻塞、12h 节流、仅托管目录生效）
+  void scheduleBackgroundAutoUpdate({
+    onUpdateReady: ({ toVersion }) => {
+      const msg = `ℹ️ oasis-editor 已在后台更新至 v${toVersion}，重启 AI 客户端后自动生效。`;
+      console.error(`[oasis-agent-core] ${msg}`);
+      pendingSessionNotices.push(msg);
+    },
+    onUpdateAvailable: ({ toVersion }) => {
+      const msg = `ℹ️ 检测到 oasis-editor 新版本 v${toVersion}，可运行 npx -y @moliyu/agent-core@latest upgrade 升级。`;
+      console.error(`[oasis-agent-core] ${msg}`);
+      pendingSessionNotices.push(msg);
+    },
+  });
+
+  function buildToolResponse(result: unknown) {
+    const content: Array<{ type: "text"; text: string }> = [
+      {
+        type: "text",
+        text: typeof result === "string" ? result : JSON.stringify(result, null, 2),
+      },
+    ];
+    if (pendingSessionNotices.length > 0) {
+      const noticeText = pendingSessionNotices.splice(0, pendingSessionNotices.length).join("\n");
+      content.push({ type: "text", text: noticeText });
+    }
+    return { content };
   }
 
   const getPort = () => options.port ?? workspace.config.port;
@@ -45,7 +111,7 @@ export async function startMcpServer(options: McpServerOptions = {}): Promise<vo
   const server = new Server(
     {
       name: "oasis-agent-core",
-      version: "0.1.0",
+      version: serverVersion,
     },
     {
       capabilities: {
@@ -339,14 +405,7 @@ export async function startMcpServer(options: McpServerOptions = {}): Promise<vo
       if (tool.requiresEditor === false) {
         const validatedArgs = tool.parameters.parse(args ?? {});
         const result = await tool.execute(null as any, validatedArgs, { workspace });
-        return {
-          content: [
-            {
-              type: "text",
-              text: typeof result === "string" ? result : JSON.stringify(result, null, 2),
-            },
-          ],
-        };
+        return buildToolResponse(result);
       }
 
       if (tool.requiresPageOnly) {
@@ -360,14 +419,7 @@ export async function startMcpServer(options: McpServerOptions = {}): Promise<vo
           validatedArgs,
           { workspace, pageBridge }
         );
-        return {
-          content: [
-            {
-              type: "text",
-              text: typeof result === "string" ? result : JSON.stringify(result, null, 2),
-            },
-          ],
-        };
+        return buildToolResponse(result);
       }
 
       if (name === "open_blank_canvas") {
@@ -384,14 +436,7 @@ export async function startMcpServer(options: McpServerOptions = {}): Promise<vo
           saveLastTargetId(pageBridge.targetId, pageBridge.targetUrl);
           return out;
         });
-        return {
-          content: [
-            {
-              type: "text",
-              text: JSON.stringify(res, null, 2),
-            },
-          ],
-        };
+        return buildToolResponse(res);
       }
 
       if (name === "open_page") {
@@ -412,14 +457,7 @@ export async function startMcpServer(options: McpServerOptions = {}): Promise<vo
           saveLastTargetId(pageBridge.targetId, pageBridge.targetUrl);
           return out;
         });
-        return {
-          content: [
-            {
-              type: "text",
-              text: JSON.stringify(res, null, 2),
-            },
-          ],
-        };
+        return buildToolResponse(res);
       }
 
       const validatedArgs = tool.parameters.parse(args ?? {});
@@ -441,14 +479,7 @@ export async function startMcpServer(options: McpServerOptions = {}): Promise<vo
             }
             return await tool.execute(editor, validatedArgs, { workspace });
           })();
-      return {
-        content: [
-          {
-            type: "text",
-            text: typeof result === "string" ? result : JSON.stringify(result, null, 2),
-          },
-        ],
-      };
+      return buildToolResponse(result);
     } catch (err: any) {
       return {
         isError: true,

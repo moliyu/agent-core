@@ -2,6 +2,9 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { DEFAULT_CONFIG } from "../workspace/context.js";
+import { compareSemver, getCurrentPackageVersion } from "../runtime/managed-runtime.js";
+
+export const TEMPLATE_VERSION_FILE = ".oasis-template-version";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -16,6 +19,43 @@ export interface InitOptions {
   silent?: boolean;
   /** 仅刷新内置规范资产（components/、presets/、AGENTS.md、.agents/skills/），绝不覆盖 oasis.config.json */
   overwriteAssets?: boolean;
+}
+
+export function readWorkspaceTemplateVersion(targetDir?: string): string | null {
+  const root = path.resolve(targetDir || process.cwd());
+  const versionPath = path.join(root, TEMPLATE_VERSION_FILE);
+  try {
+    if (!fs.existsSync(versionPath)) return null;
+    const raw = fs.readFileSync(versionPath, "utf-8").trim();
+    return raw || null;
+  } catch {
+    return null;
+  }
+}
+
+export function syncWorkspaceTemplatesIfNeeded(
+  targetDir?: string,
+  currentVersion = getCurrentPackageVersion()
+): { synced: boolean; fromVersion?: string; toVersion: string } {
+  const root = path.resolve(targetDir || process.cwd());
+  const configPath = path.join(root, "oasis.config.json");
+  if (!fs.existsSync(configPath)) {
+    return { synced: false, toVersion: currentVersion };
+  }
+  const recorded = readWorkspaceTemplateVersion(root);
+  if (recorded && compareSemver(currentVersion, recorded) <= 0) {
+    return { synced: false, fromVersion: recorded, toVersion: currentVersion };
+  }
+  runInit({
+    targetDir: root,
+    silent: true,
+    overwriteAssets: true,
+  });
+  return {
+    synced: true,
+    fromVersion: recorded || undefined,
+    toVersion: currentVersion,
+  };
 }
 
 export function runUpdate(options: { targetDir?: string; silent?: boolean } = {}): { targetDir: string } {
@@ -295,6 +335,14 @@ ${agentsMdContent.replaceAll(".agents/skills/", ".trae/skills/")}`;
       copyDirRecursive(templateSkillsDir, targetSkillsDir);
       log(`[agent-core] ${overwriteAssets ? "更新" : "注入"}工作区专属 Skills: ${targetSkillsDir}`);
     }
+  }
+
+  // 8. 记录当前已同步的内置模板版本，供 MCP 启动时自动检测并静默刷新
+  const currentVersion = getCurrentPackageVersion();
+  try {
+    fs.writeFileSync(path.join(targetDir, TEMPLATE_VERSION_FILE), `${currentVersion}\n`, "utf-8");
+  } catch {
+    // ignore version stamp write error
   }
 
   if (overwriteAssets) {
