@@ -440,7 +440,7 @@ describe("oasis-editor-tools tests", () => {
 
     const res = await getDef.execute(
       null as any,
-      getDef.parameters.parse({ componentTypes: ["Button", "UnitPicker"] }),
+      getDef.parameters.parse({ componentTypes: ["Button", "FutureCustomWidget"] }),
       {
         workspace: { getComponentsDir: () => "/nonexistent" } as any,
         getLiveEditor: async () => mockLiveEditor,
@@ -449,10 +449,10 @@ describe("oasis-editor-tools tests", () => {
 
     expect(res.count).toBe(2);
     expect(res.definitions.Button).toBeTruthy();
-    expect(res.definitions.UnitPicker).toContain("[Live IDE Metadata] UnitPicker");
-    expect(res.definitions.UnitPicker).toContain('selectionMode?: "single" | "multiple"');
-    expect(res.liveFallbackComponents).toEqual(["UnitPicker"]);
+    expect(res.definitions.FutureCustomWidget).toContain("[Live IDE Metadata] FutureCustomWidget");
+    expect(res.definitions.FutureCustomWidget).toContain('selectionMode?: "single" | "multiple"');
+    expect(res.liveFallbackComponents).toEqual(["FutureCustomWidget"]);
     expect(mockLiveEditor.getComponentMetadata).toHaveBeenCalledTimes(1);
-    expect(mockLiveEditor.getComponentMetadata).toHaveBeenCalledWith("UnitPicker");
+    expect(mockLiveEditor.getComponentMetadata).toHaveBeenCalledWith("FutureCustomWidget");
   });
 });

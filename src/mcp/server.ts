@@ -544,7 +544,6 @@ export async function startMcpServer(options: McpServerOptions = {}): Promise<vo
           typeof validatedArgs.editorUrl === "string" ? validatedArgs.editorUrl.trim() : undefined;
         const res = await enqueueEditorMutation(async () => {
           const pageBridge = await getOrInitPageBridge(undefined, overrideEditorUrl);
-          await pageBridge.activate();
           const out = await openBlankCanvas(pageBridge, {
             editorUrl: overrideEditorUrl || workspace.config.editor.url,
             editorUsername: workspace.config.editor.username,
@@ -591,7 +590,6 @@ export async function startMcpServer(options: McpServerOptions = {}): Promise<vo
           typeof validatedArgs.editorUrl === "string" ? validatedArgs.editorUrl.trim() : undefined;
         const res = await enqueueEditorMutation(async () => {
           const pageBridge = await getOrInitPageBridge(undefined, overrideEditorUrl);
-          await pageBridge.activate();
           const out = await openExistingPage(pageBridge, {
             name: validatedArgs.name,
             device: validatedArgs.device,
@@ -621,20 +619,13 @@ export async function startMcpServer(options: McpServerOptions = {}): Promise<vo
         name === "edit_ui_tree" ||
         name === "batch_edit_ui_tree" ||
         name === "save_page";
-      const shouldActivateCanvas = isMutationTool || name === "click_ui_element";
       const result = isMutationTool
         ? await enqueueEditorMutation(async () => {
             const editor = await getOrInitEditor();
-            if (shouldActivateCanvas) {
-              await editor.pageBridge.activate();
-            }
             return await tool.execute(editor, validatedArgs, { workspace });
           })
         : await (async () => {
             const editor = await getOrInitEditor();
-            if (shouldActivateCanvas) {
-              await editor.pageBridge.activate();
-            }
             return await tool.execute(editor, validatedArgs, { workspace });
           })();
       return buildToolResponse(result);

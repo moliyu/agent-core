@@ -34,6 +34,8 @@ export interface AutoCompleteProps {
   defaultValue?: ExpressionValue<string>;
   placeholder?: MessageValue;
   allowClear?: ExpressionValue<boolean>;
+  /** 输入仅用于搜索，选中候选项后才提交该值，默认: false */
+  selectionOnly?: ExpressionValue<boolean>;
   showDefaultOptions?: ExpressionValue<boolean>;
   useCustomOptionTemplate?: ExpressionValue<boolean>;
   searchTriggerMode?: ExpressionValue<"onInput" | "onEnter">;

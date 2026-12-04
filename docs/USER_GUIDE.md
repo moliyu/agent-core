@@ -44,7 +44,7 @@ npx -y @moliyu/agent-core@latest setup
 初始化完成后，工作区目录中会自动生成：
 - `oasis.config.json`：工作区配置文件
 - `AGENTS.md`：给 AI 的通用操作规范
-- `components/`：内置 129 个 Oasis 组件规范与排版指南
+- `components/`：内置 138 个 Oasis 组件规范与排版指南
 - `.agents/skills/`：内置启动（`start`）、新建空白画布（`oasis-blank-canvas`）、保存与预览验收（`preview`）技能
 - `.trae/rules/oasis.md` 与 `.trae/skills/`：Trae IDE 原生自动加载的项目规则与技能
 

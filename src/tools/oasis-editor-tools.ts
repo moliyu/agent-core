@@ -1276,10 +1276,6 @@ export const launchBrowserTool: AgentToolDefinition = {
         tabs = await listTabs();
       } else if (status.alreadyRunning && matchingTab?.id) {
         reusedTabId = matchingTab.id;
-        // 复用已有标签页时将其切到前台激活
-        await fetch(`http://127.0.0.1:${port}/json/activate/${matchingTab.id}`, {
-          signal: AbortSignal.timeout(2000),
-        }).catch(() => null);
       }
 
       // 仅针对 IDE 目标页面执行自动导航与自动登录检查

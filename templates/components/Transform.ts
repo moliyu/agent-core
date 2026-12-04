@@ -43,6 +43,8 @@ export interface TransformProps {
   maxCount?: ExpressionValue<number>;
   /** 是否允许清空，默认: true */
   allowClear?: ExpressionValue<boolean>;
+  /** 限定可选的候选项 value 白名单（为空时展示转换码下全部选项） */
+  availableOptions?: ExpressionValue<string[]>;
   /** 需要禁用的候选项 value 列表 */
   disableOptions?: ExpressionValue<string[]>;
   /** 变更回调: `(value, option, options) => void` */

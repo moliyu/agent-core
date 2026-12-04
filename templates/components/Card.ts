@@ -21,8 +21,14 @@ export interface CardProps {
   alias?: ExpressionValue<string>;
   /** 是否显示标题区域，默认: true */
   displayTitle?: ExpressionValue<boolean>;
+  /** 是否显示头部底部分割线（displayTitle 为 true 时生效），默认: false */
+  displayHeaderDivider?: ExpressionValue<boolean>;
   /** 是否显示底部区域，默认: true */
   displayFooter?: ExpressionValue<boolean>;
+  /** 是否显示底部顶部分割线（displayFooter 为 true 时生效），默认: false */
+  displayFooterDivider?: ExpressionValue<boolean>;
+  /** 头部/底部分割线是否撑满卡片宽度，默认: true */
+  dividerFullWidth?: ExpressionValue<boolean>;
   /** 鼠标移过时是否可浮起，默认: false */
   hoverable?: ExpressionValue<boolean>;
   /** 是否支持折叠展开，默认: false */

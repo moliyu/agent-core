@@ -377,7 +377,7 @@ export interface GridPlusFormDialogProperty {
  *    - `isFinishGuide` 必须为 `true`（否则 IDE 中只渲染向导占位）；
  *    - 运行时必须有确定的 `metaData.beName`（为空时只渲染 `<Placeholder content="表格" />`）。
  * 2. **Page Context 能力**：
- *    - 非空 `alias` 会发布 `context[alias]`，包含 `data`、`summary`、`datasetId`、`dataset`、`sort`、`filterType`、`searchParams`、`chooseData`、`selectData`、`page`、`parentId`；
+ *    - 非空 `alias` 会发布 `context[alias]`，包含 `viewMode`（当前展示模式 `"table" | "card"`）、`data`、`summary`、`datasetId`、`dataset`、`sort`、`filterType`、`searchParams`、`chooseData`、`selectData`、`page`、`parentId`；
  *    - 可调用方法：`refreshGrid()`、`setQueryParams(...)`、`setGridSort(...)`、`setPageNo(...)`、`setPageLimit(...)`、`switchDatasets(...)`、`getChooseGridData()`、`setChooseGridData(...)`、`jumpToDetail(...)` 等。
  * 3. **事件格式区分（高频易错）**：
  *    - 列点击 `columns[].events` 和行内编辑 `inlineEditing.events` 是**数组**：`[{ trigger, code }]`；
@@ -421,6 +421,8 @@ export interface GridPlusProps {
     buttons?: GridPlusRowOperationButton[];
     fix?: ExpressionValue<"left" | "right" | "none">;
     width?: ExpressionValue<string>;
+    /** 是否显示整个行操作列，默认: true（支持变量/表达式/函数绑定） */
+    show?: ExpressionValue<boolean> | JSFunction;
   };
   /** 汇总行配置 */
   summary?: GridPlusSummary;

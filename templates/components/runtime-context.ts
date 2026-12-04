@@ -135,6 +135,8 @@ export interface SubFormContext {
 /** `GridPlus` / `Grid` 上下文 (`context[alias]`) */
 export interface GridPlusContext {
   rowKey: string;
+  /** 当前表格展示模式（`"table"` 或 `"card"`） */
+  viewMode?: "table" | "card";
   data: Array<Record<string, unknown>>;
   isLoading: boolean;
   setIsLoading: (loading: boolean) => void;

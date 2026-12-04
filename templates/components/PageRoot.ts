@@ -31,4 +31,14 @@ export interface PageRootProps {
   recordId?: ExpressionValue<string>;
   /** 变更日志数据集 */
   dataset?: ExpressionValue<string>;
+  /** 是否启用页面级异步任务列表抽屉入口，默认: false */
+  enableAsyncTaskList?: boolean;
+  /** 异步任务来源业务实体名（需先配置 bmName） */
+  asyncTaskSourceBeName?: string;
+  /** 异步任务关联的记录 ID（支持静态字符串或 JSExpression） */
+  asyncTaskRecordId?: ExpressionValue<string>;
+  /** 是否启用页面级异步任务进度提示条，默认: false */
+  enableAsyncTaskProgress?: boolean;
+  /** 异步任务 ID（支持静态字符串或 JSExpression） */
+  asyncTaskId?: ExpressionValue<string>;
 }

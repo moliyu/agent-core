@@ -8,6 +8,12 @@ import type { EventItem, ExpressionValue, StyleProps } from "./types.js";
  */
 export interface BusinessRendererProps {
   viewMode?: ExpressionValue<"edit" | "preview" | "readOnly">;
+  /** 是否显示整表阅读预览入口（不校验、不保存当前答案），默认: false */
+  readingPreviewEnabled?: ExpressionValue<boolean>;
+  /** 阅读预览页签与滚动区域顶部的吸顶距离（px），默认: 0 */
+  readingPreviewStickyTop?: ExpressionValue<number>;
+  /** 阅读预览返回栏与滚动区域底部的吸底距离（px），默认: 0 */
+  readingPreviewStickyBottom?: ExpressionValue<number>;
   defaultCanvasJson?: unknown;
   contextValues?: unknown;
   paginationStepMode?: ExpressionValue<boolean>;
