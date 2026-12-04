@@ -333,28 +333,42 @@ export function normalizeComponentProps(
 function checkJsSyntaxInProps(
   value: unknown,
   pathPrefix: string,
-  errors: string[]
+  errors: string[],
+  warnings: string[]
 ): void {
   if (!value || typeof value !== "object") return;
 
   if (Array.isArray(value)) {
-    value.forEach((item, idx) => checkJsSyntaxInProps(item, `${pathPrefix}[${idx}]`, errors));
+    value.forEach((item, idx) => checkJsSyntaxInProps(item, `${pathPrefix}[${idx}]`, errors, warnings));
     return;
   }
 
   const obj = value as Record<string, unknown>;
+  const exprType = obj._type ?? obj.type;
 
-  if (obj.type === "JSExpression" && typeof obj.value === "string" && obj.value.trim()) {
+  if (exprType === "JSExpression" && typeof obj.value === "string" && obj.value.trim()) {
+    const code = obj.value.trim();
     try {
+      // Oasis JSExpression 的 value 是函数体（需含 return），兼容纯表达式写法
       // eslint-disable-next-line no-new-func
-      new Function(`return (${obj.value});`);
-    } catch (err: any) {
-      errors.push(`${pathPrefix} (JSExpression) 语法错误: ${err?.message || err}`);
+      new Function(code);
+    } catch {
+      try {
+        // eslint-disable-next-line no-new-func
+        new Function(`return (${code});`);
+      } catch (err: any) {
+        errors.push(`${pathPrefix} (JSExpression) 语法错误: ${err?.message || err}`);
+      }
+    }
+    if (/\bgetFormFields(?:\?\.)?\s*\(/.test(code)) {
+      warnings.push(
+        `${pathPrefix} (JSExpression) 调用了 getFormFields()，运行态可能无法触发响应式更新；表单字段联动建议改读 context.form?.data（或 context[formAlias]?.data）`
+      );
     }
     return;
   }
 
-  if (obj.type === "JSFunction" && typeof obj.value === "string" && obj.value.trim()) {
+  if (exprType === "JSFunction" && typeof obj.value === "string" && obj.value.trim()) {
     try {
       // eslint-disable-next-line no-new-func
       new Function(`return (${obj.value});`);
@@ -382,7 +396,7 @@ function checkJsSyntaxInProps(
       });
       continue;
     }
-    checkJsSyntaxInProps(v, `${pathPrefix}.${k}`, errors);
+    checkJsSyntaxInProps(v, `${pathPrefix}.${k}`, errors, warnings);
   }
 }
 
@@ -507,7 +521,7 @@ export function compileDeclarativeTree(
     }
 
     // 8. JS 表达式/事件语法校验
-    checkJsSyntaxInProps(normalizedProps, `${label}.props`, errors);
+    checkJsSyntaxInProps(normalizedProps, `${label}.props`, errors, warnings);
 
     // 8.5 跨节点硬约束收集与校验
     if (node.type === "GridPlus") {

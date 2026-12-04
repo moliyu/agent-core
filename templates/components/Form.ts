@@ -64,7 +64,8 @@ export type FormEventItem = EventItem<
  * @usageGuidelines
  * 1. **Page Context 与子树 Context**：
  *    - 子树内所有后代（`FormItemContainer`、`Container`、字段控件）均可通过 `context.form` 访问当前表单实例（即使 `alias` 为空）；
- *    - 配置非空 `alias` 后，页面其他节点可通过 `context[alias]` 访问表单数据与方法（如 `setFormFields`、`getFormFields`、`validateForm`、`submitForm`、`resetForm`、`toGet` 等）；
+ *    - 配置非空 `alias` 后，页面其他节点可通过 `context[alias]` 访问表单数据与方法（如 `data`、`setFormFields`、`getFormFields`、`validateForm`、`submitForm`、`resetForm`、`toGet` 等）；
+ *    - **响应式联动 vs 事件回调读值**：在 `JSExpression`（如 `disabled`、`placeholder`、`text`、`visible`、`confirmDisabled`）中做表单字段联动时，**必须读取 `context.form?.data`（或 `context[alias]?.data`）** 以触发响应式更新；`getFormFields()` 仅用于事件回调（`onChange` / `onClick` / `onConfirm`）中读取最新值。
  *    - 若 `Form` 处于 `IteratorContainer` 循环中，`alias` 应使用 `JSExpression` 为每个实例生成唯一 key。
  * 2. **BE 绑定 vs 未绑定原型表单**：
  *    - **BE 绑定表单**：仅在 BM/BE 已明确确认时配置 `beName`、`parentBeName`、`BEResultFields`、业务 `rules`，并保持页面根 BM 对齐；

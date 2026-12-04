@@ -479,4 +479,54 @@ describe("apply_ui_tree & Slim batch_edit_ui_tree", () => {
     expect(out.success).toBe(true);
     expect(mockEditor.applyDeclarativeTree).toHaveBeenCalledTimes(1);
   });
+
+  it("warns when _type JSExpression calls getFormFields() and validates function-body syntax", () => {
+    const withGetFormFields = compileDeclarativeTree([
+      {
+        type: "PopoverInput",
+        props: {
+          fieldName: "code",
+          displayName: "编码",
+          disabled: {
+            _type: "JSExpression",
+            value: "const data = context.form?.getFormFields?.() || {};\nreturn !data.programId;",
+            defaultValue: true,
+          },
+        },
+      },
+    ]);
+    expect(withGetFormFields.ok).toBe(true);
+    expect(withGetFormFields.warnings.some((w) => w.includes("getFormFields") && w.includes("context.form?.data"))).toBe(true);
+
+    const withReactiveData = compileDeclarativeTree([
+      {
+        type: "PopoverInput",
+        props: {
+          fieldName: "code",
+          displayName: "编码",
+          disabled: {
+            _type: "JSExpression",
+            value: "const data = context.form?.data || {};\nreturn !data.programId;",
+            defaultValue: true,
+          },
+        },
+      },
+    ]);
+    expect(withReactiveData.ok).toBe(true);
+    expect(withReactiveData.warnings).toEqual([]);
+
+    const badSyntax = compileDeclarativeTree([
+      {
+        type: "Text",
+        props: {
+          text: {
+            _type: "JSExpression",
+            value: "return (;",
+          },
+        },
+      },
+    ]);
+    expect(badSyntax.ok).toBe(false);
+    expect(badSyntax.errors.some((e) => e.includes("JSExpression") && e.includes("语法错误"))).toBe(true);
+  });
 });

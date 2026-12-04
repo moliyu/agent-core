@@ -258,7 +258,7 @@ export function generateQuickRefMarkdown(): string {
                     "style": { "display": "grid", "gridTemplateColumns": "repeat(2, minmax(0, 1fr))", "columnGap": "16px", "rowGap": "12px", "width": "100%" }
                   },
                   "children": [
-                    { "type": "Input", "props": { "label": "姓名", "fieldName": "Name", "required": true } }
+                    { "type": "Input", "props": { "displayName": "姓名", "fieldName": "Name", "required": true } }
                   ]
                 }
               ]
@@ -287,10 +287,10 @@ export function generateQuickRefMarkdown(): string {
 | **Dialog** | 模态弹窗 | \`alias\`, \`headTitle\`, \`width\`, \`showButton\`, \`visible\` | 用独立业务 \`Button\`（或表格按钮）调 \`context[alias].onOpenDialog()\` 唤起；\`Dialog\` 自身保持 \`showButton: true, visible: false\`（设计态可点自带按钮编辑，运行态隐藏）；支持 \`slots: { headTitle, footerContent }\` |
 | **Drawer** | 侧滑抽屉 | \`alias\`, \`title\`, \`width\`, \`showButton\`, \`visible\` | 用独立业务 \`Button\`（或表格按钮）调 \`context[alias].onShowDrawer()\` 唤起；\`Drawer\` 自身保持 \`showButton: true, visible: false\`；支持 \`slots: { DrawerExtra, DrawerFooter }\` |
 | **Form** | 表单容器 | \`alias\`, \`beName\`, \`layout\`, \`columns\`, \`rules\` | \`layout: "vertical"\` 时 MCP 自动补 \`labelWidth: "auto"\`；多列带间距推荐下挂 Grid \`Container\` |
-| **Input** | 单行文本 | \`label\`, \`fieldName\`, \`placeholder\`, \`required\` | 表单控件 |
-| **InputNumber** | 数字输入 | \`label\`, \`fieldName\`, \`min\`, \`max\`, \`precision\` | 表单控件 |
-| **Select** | 下拉选择 | \`label\`, \`fieldName\`, \`options\`, \`beName\` | 支持码表枚举 |
-| **DatetimePicker** | 日期/时间 | \`label\`, \`fieldName\`, \`picker\`, \`format\` | 表单控件 |
+| **Input** | 单行文本 | \`displayName\`, \`fieldName\`, \`placeholder\`, \`required\` | 表单控件 |
+| **InputNumber** | 数字输入 | \`displayName\`, \`fieldName\`, \`min\`, \`max\`, \`precision\` | 表单控件 |
+| **Select** | 下拉选择 | \`displayName\`, \`fieldName\`, \`options\`, \`beName\` | 支持码表枚举 |
+| **DatetimePicker** | 日期/时间 | \`displayName\`, \`fieldName\`, \`picker\`, \`format\` | 表单控件 |
 | **Tab** | 标签页 | \`alias\`, \`tabItem\`, \`defaultTabActiveKey\`, \`tabType\` | 通过 \`slots: { [key]: [...] }\` 填充各页签 |
 | **Collapse** | 折叠面板 | \`alias\`, \`collapseItem\`, \`defaultActiveKey\` | 通过 \`slots: { [key]: [...] }\` 填充各面板 |
 | **ServiceData** | 数据服务 | \`alias\`, \`beName\`, \`params\` | 保持可见并包裹数据消费组件 |
@@ -304,6 +304,13 @@ export function generateQuickRefMarkdown(): string {
 - \`Container\` 传了固定 \`width\`/\`height\` 时自动补 \`widthType\`/\`heightType: "fixed"\`；
 - \`GridPlus\` 自动补齐 \`isFinishGuide: true\`、按钮必填默认字段、缺省列 \`type: "Varchar"\`，并将 \`format: "tag"\` 转为 \`cellRender: "tag", format: "none"\`；
 - \`FormItemContainer\` 自动剥离不支持的 \`gap\`/\`style\`。
+
+---
+
+## 五、脚本与联动极简速查
+- **动态属性（\`JSExpression\`）**：\`{ "_type": "JSExpression", "value": "return ...;", "defaultValue": ... }\`，\`value\` 是 JS 函数体，**必须使用 \`return\` 返回值**。
+- **表单字段联动**：在 \`JSExpression\`（如 \`disabled\` / \`placeholder\` / \`text\` / \`visible\` / \`confirmDisabled\`）中**必须读取响应式 \`context.form?.data\`（或 \`context[formAlias]?.data\`）**，不要调用 \`getFormFields()\`（运行态可能不触发重算）。
+- **交互事件（\`events\`）**：\`[{ "trigger": "onChange" | "onClick" | "onConfirm", "code": "..." }]\`，事件入参统一在 \`params[0]\`、\`params[1]\` 中；事件回调里读写表单值用 \`context.form.getFormFields()\` / \`context.form.setFormFields({ ... })\`（或 \`context[formAlias].*\`）。
 
 ---
 

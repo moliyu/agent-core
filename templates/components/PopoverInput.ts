@@ -18,7 +18,7 @@ export type PopoverInputPlacement =
  * 适合需要点击输入框弹出自定义表单/选择器/组合录入区，并在确认后回写字段值的场景（源码: `components/popover-input/index.tsx`）。
  *
  * @usageGuidelines
- * - **画布容器（`isCanvas: true`）**：可直接往 `children` 放入弹层内容，或放到其自动生成的 `PopoverContainer` 槽位容器中；
+ * - **画布容器（`isCanvas: true`）**：**优先直接往 `children` 放入弹层内容**（尤其是位于初始关闭的 `Dialog`/`Drawer` 内时，默认 `PopoverContainer` 槽位尚未挂载，直接挂 `children` 最稳）；
  * - **设计态展开**：`designOpen` 默认 `true`（仅 IDE 设计态生效），方便直接在画布中编辑弹层内部组件；
  * - **确认与关闭**：点击弹层底部确认按钮触发 `onConfirm`，`params[0]` 为 `{ value, close }`，返回 `false` 可阻止弹框自动关闭；
  * - **Page Context 能力**：配置 `alias` 后会发布 `context[alias]`，暴露 `onOpenPopover()` 与 `onHidePopover()` 方法。

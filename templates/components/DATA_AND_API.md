@@ -123,4 +123,6 @@
 2. 由 `ServiceData` 或按钮事件调用 `request(...)` 获取详情数据后，调用：
    - **Form 内部事件/子脚本**：`context.form.setFormFields(detailObj)`
    - **Form 外部脚本**：`context[formAlias].setFormFields(detailObj)`
-3. 读取表单当前值同理使用 `context.form.getFormFields()` 或 `context[formAlias].getFormFields()`。
+3. 读取表单当前值：
+   - **事件回调中**（`onChange` / `onClick` / `onConfirm`）：使用 `context.form.getFormFields()` 或 `context[formAlias].getFormFields()`；
+   - **`JSExpression` 属性联动中**（`disabled` / `placeholder` / `text` / `visible` / `confirmDisabled`）：**读取响应式 `context.form?.data`（或 `context[formAlias]?.data`）**，避免在 `JSExpression` 中调用 `getFormFields()` 导致运行态不触发重算。
