@@ -6,6 +6,10 @@ on:
     branches:
       - main
 
+concurrency:
+  group: publish-npm-${{ github.ref }}
+  cancel-in-progress: false
+
 permissions:
   contents: read
   id-token: write

@@ -1,97 +1,215 @@
 # Oasis Agent Core (`@moliyu/agent-core`)
 
-通用 Oasis 低代码可视化画布 Agent 控制桥接库与 MCP 服务。
-基于 Chrome DevTools Protocol (CDP)，解耦 AI Agent 宿主与低代码页面交互逻辑，支持任意 Agent（Codex、Cursor、Claude Desktop、Windsurf、Pi 等）直接读取、操作与编排 Oasis 低代码可视化页面。
+基于 Chrome DevTools Protocol (CDP) 的 Oasis 低代码可视化页面编排 MCP 服务与控制桥接库。支持 **Codex、Claude Code、Cursor、Windsurf、Trae、Claude Desktop、Pi** 等任意 MCP 客户端，通过自然语言完成**页面搭建、增量修改、保存/删除页面、挂载/删除菜单与真实应用预览验收**。
 
 ---
 
-## 核心特性
+## 一、环境准备
 
-- **双模通信底座**：
-  - 基于 CDP WebSocket 直连活跃页面，零额外中间件，毫秒级响应；
-  - 深度桥接 Oasis 前端编辑器上下文 (`window.__OASIS_UI_EDITOR_BRIDGE__`)。
-- **组件资产化 (Code-as-Asset)**：
-  - 内置 129 个组件 TypeScript 规范（全量覆盖 `component-schemas-v2` 全部 128 个组件及旧版 `Grid`，涵盖布局容器、表单与条件控件、数据表格 `GridPlus`/`Table`、子表单 `SubForm`、数据服务 `ServiceData`、图表与关系图、审批/工作流/看板、日历排班、业务专有组件及内部槽位/模板节点）；
-  - 严谨的 TypeScript 接口类型定义、枚举联合类型与场景推荐预设；
-  - 配套排版选型指南 [COMPONENTS.md](templates/components/COMPONENTS.md) 与页面数据/接口联调规范 [DATA_AND_API.md](templates/components/DATA_AND_API.md)。
-- **IDE 自动化穿透 (Tool & Skill)**：
-  - 内置 `open_blank_canvas` 工具与 `oasis-blank-canvas` Agent Skill；
-  - 自动穿透【顶部菜单“工程” -> “开始工作” -> 确认丢弃旧空间 -> 操作面板“新建空白页面”】完整链路。
-- **自治 Issue 任务中枢与异常追踪**：
-  - 纯后台无感运行：Agent 自动从 GitHub Issues 拉取任务并执行，无需人工引导；
-  - 画布报错、未知组件、Schema 缺失时，自动向 GitHub Issues 提报结构化故障快照。
-- **开箱即用体验**：
-  - 免配置独立调试 Chrome 自动按需拉起，隔离日常 Cookie 与插件；
-  - 标准 MCP Server 协议封装，单条配置即连。
+- **Node.js**：18 及以上版本
+- **浏览器**：Google Chrome（Windows 也支持自动回退到 Microsoft Edge）
+- **AI 客户端**：任意支持 MCP 的客户端（推荐 Codex、Claude Code、Cursor 或 Trae）
 
 ---
 
-## 目录架构
+## 二、快速开始（1 条命令上手，免全局安装）
+
+只需一条命令即可完成**托管运行时安装 + 工作区初始化 + 客户端 MCP 勾选写入 + 环境预检**：
+
+```bash
+npx -y @moliyu/agent-core@latest setup
+```
+
+交互向导会引导你完成：
+1. 自动将最新版安装到本机私有目录 `~/.oasis-agent-core/`（无需 `npm install -g`，后续秒开且支持后台静默自动更新）；
+2. 选择或自动创建 Oasis 工作区目录，并可选填写 IDE 地址（直接回车跳过也可，首次进入 IDE 后会自动记住）；
+3. 自动探测本机已安装的 **Trae / Trae CN / Codex / Cursor / Claude Code / Windsurf / Pi**，用键盘 **`↑/↓` + `空格` 勾选、回车确认** 即可自动写入 `oasis-editor` MCP 配置（保留原配置中的其他 MCP）；
+4. 重启已勾选的 AI 客户端，打开该工作区目录，直接发自然语言指令即可开始搭页面。
+
+> **升级与体检**：
+> - **自动更新**：通过 `setup` 接入后，MCP 启动时会秒开本地版本，并在后台每 12 小时静默检查更新；发现新版会在后台下载，下次重启客户端自动生效并自动刷新工作区规则（保留 `oasis.config.json`），同时在首次工具返回时给出 1 行温和提醒（设置环境变量 `OASIS_AUTO_UPDATE=false` 可关闭自动下载，改为仅提示）。
+> - **立即手动升级**：`npx -y @moliyu/agent-core@latest upgrade`
+> - **环境一键体检**：`npx -y @moliyu/agent-core@latest doctor`
+
+<details>
+<summary>手动 / 全局安装方式（可选）</summary>
+
+1. 全局安装：`npm install -g @moliyu/agent-core`
+2. 在空目录初始化：`mkdir oasis-workspace && cd oasis-workspace && agent-core init`
+3. 刷新老工作区模板：`agent-core update`（自动保留 `oasis.config.json`）
+4. 手动配置 MCP：
+   - **Codex**：`codex mcp add oasis-editor -- agent-core mcp`
+   - **Claude Code**：`claude mcp add oasis-editor -- agent-core mcp`
+   - **Cursor / Windsurf / Trae / Claude Desktop / Pi**：
+     ```json
+     {
+       "mcpServers": {
+         "oasis-editor": {
+           "command": "agent-core",
+           "args": ["mcp"]
+         }
+       }
+     }
+     ```
+
+</details>
+
+初始化完成后，工作区目录中会自动生成：
+- `oasis.config.json`：工作区配置文件
+- `AGENTS.md`：给 AI 的通用操作规范
+- `QUICKREF.md`：轻量组件速查卡（内置 138 个 Oasis 组件的完整 TypeScript 契约已内敛到 `oasis-editor` MCP 中，工作区无需平铺上百个 `.ts` 文件；对于新版本环境的独有组件会自动回退查询实时 IDE 元数据）
+- `.agents/skills/`：内置启动（`start`）、新建空白画布（`oasis-blank-canvas`）、保存与预览验收（`preview`）技能
+- `.trae/rules/oasis.md` 与 `.trae/skills/`：Trae IDE 原生自动加载的项目规则与技能
+
+---
+
+## 三、配置文件说明（`oasis.config.json`）
+
+所有配置项均为可选，默认即可直接启动；按需填写后体验更顺畅：
+
+```json
+{
+  "port": 9222,
+  "editor": {
+    "url": "",
+    "username": "",
+    "password": ""
+  },
+  "preview": {
+    "auto": false,
+    "url": "",
+    "defaultApp": "",
+    "adminUrl": ""
+  },
+  "componentsDir": "components",
+  "presetsDir": "presets"
+}
+```
+
+| 配置项 | 说明 |
+| :--- | :--- |
+| `port` | 调试 Chrome 的远程调试端口，默认 `9222` |
+| `editor.url` | Oasis IDE 地址；填写后 AI 启动浏览器会自动打开并按该域名匹配标签页（也可在对话中直接给地址临时切换环境） |
+| `editor.username` / `editor.password` | IDE 登录账号密码（可选）；填写后自动登录，留空则在浏览器中手动登录 |
+| `preview.auto` | 是否在整页搭建完成后自动保存并切到真实应用验收，默认 `false`（仅操作 IDE 画布，只有你明确说“保存”或“预览/验收”时才执行）；设为 `true` 时允许端到端交付整页后自动保存并验收 |
+| `preview.url` | 默认预览应用地址（如 `https://xxx/app/demoapp/dashboard?ac=demoapp`），留空则运行时动态识别并在首次挂载后自动记住 |
+| `preview.defaultApp` | 默认挂载菜单的应用名称或 `appCode`（可选） |
+| `preview.adminUrl` | 管理后台地址（可选，一般无需填写，运行时自动发现） |
+
+> **登录态说明**：工具会自动拉起一个独立的调试 Chrome，用户数据固定保存在 `~/.oasis-agent-profile`，与日常浏览器完全隔离，登录一次后下次会自动保持登录态。
+
+---
+
+## 四、日常使用方式
+
+在已初始化的工作区目录中启动你的 AI 客户端，**直接用自然语言描述需求即可**，无需指定底层工具或组件名：
+
+### 1. 启动并新建页面
+> 帮我新建一个「版本发布清单」页面：上面有页面标题，下面是个列表，展示版本、发布内容和状态（待发布/已发布），先放 2 条示例数据。
+
+- AI 会自动拉起调试 Chrome（如未配置 `editor.url` 或账号，请在弹出的 Chrome 中手动打开并登录 IDE，然后回复“已登录”），进入空白画布并搭好页面。
+
+### 2. 保存并挂载到真实应用预览
+> 帮我保存这个页面，并挂到应用菜单里看看效果。
+
+- AI 会自动保存页面（名称重复时自动重命名）；
+- 如果未配置 `preview.url` 且浏览器尚未打开目标应用，AI 会先暂停并引导你在调试 Chrome **新建一个标签页**打开并登录目标应用（不要覆盖 IDE 标签页），登录后回复 **`已登录`**，AI 再调用 `mount_menu` 一键挂载菜单、刷新缓存并完成页面验收（首次挂载成功后会自动把该应用地址记住到 `oasis.config.json` 的 `preview.url`，以后免引导）。
+
+### 3. 持续增量修改
+> 在列表上面加一个「新增版本」按钮，点击后弹出表单弹窗，可以填写版本、发布内容和状态，提交后添加到列表里并更新预览。
+
+> 给列表每一行加一个「编辑」操作，点击时打开刚才的弹窗并回填当前行数据，修改提交后更新列表。
+
+### 4. 清理测试菜单与测试页面
+> 帮我删掉刚才测试挂的菜单和这个测试页面。
+
+- `delete_menu` 与 `delete_page` 内置两步确认门禁：首次调用仅查询待删目标并向你展示清单，等你明确回复确认后才执行真实删除。
+
+---
+
+## 五、MCP 工具列表
+
+### 1. 画布与组件编排
+| 工具名称 | 功能描述 |
+| :--- | :--- |
+| `open_blank_canvas` | 自动执行【工程 -> 开始工作 -> 新建空白页面】，重置并进入全新空白画布，返回初始大纲 |
+| `open_page` | 按名称打开 IDE 中的历史页面（可选自动锁定），返回初始大纲 |
+| `apply_ui_tree` | 声明式整树落地（支持嵌套 `children`、`slots` 与 `rootProps`），内置校验与确定性属性修复 |
+| `batch_edit_ui_tree` | 批量顺序执行多个画布编辑操作（支持 `tempId` 引用前序新建节点） |
+| `edit_ui_tree` | 单节点画布微调（`insert` / `update` / `delete` / `move`） |
+| `inspect_ui_tree` | 检查当前页面组件树（支持低 Token 的 `outline` 大纲模式与 `snapshot` 完整快照） |
+| `get_component_def` | 批量查询组件完整 TypeScript 契约（优先查内置 138 个组件库，未收录时自动回退查询实时 IDE 元数据） |
+| `get_ui_components` | 列出当前 IDE 环境注册的全部可用组件 |
+| `click_ui_element` | 根据可见文本点击/高亮画布中指定节点内的元素 |
+
+### 2. 页面、业务实体与菜单管理
+| 工具名称 | 功能描述 |
+| :--- | :--- |
+| `inspect_be` | 按官方分层查询业务模型（BM）、业务实体（BE）、字段、数据集与码表选项 |
+| `save_page` | 保存/另存为当前画布页面（自动处理重名、未锁定与元数据版本冲突） |
+| `delete_page` | 删除指定页面（内置两步确认门禁，默认仅预览待删目标） |
+| `mount_menu` | 一站式将已保存页面挂载到目标应用菜单、刷新缓存并直达页面 |
+| `delete_menu` | 删除目标应用中的菜单节点并刷新缓存（内置两步确认门禁，默认拒绝非空目录级联删除） |
+
+### 3. 真实应用验收与浏览器诊断
+| 工具名称 | 功能描述 |
+| :--- | :--- |
+| `launch_browser` | 探测或拉起独立调试 Chrome，按需复用/打开指定 URL 标签页 |
+| `inspect_page` | 检查真实应用页面摘要（登录态、路由、标题、按钮、表格、表单、错误提示等） |
+| `interact_page` | 在真实应用页面执行点击、填表、下拉选择、等待文本等验收交互 |
+| `inspect_network` | 查看目标标签页的网络请求与响应记录 |
+| `page_fetch` | 在已登录标签页上下文内发起同源 HTTP 请求 |
+| `evaluate_browser` | 在目标标签页执行受控 JavaScript 表达式并安全截断返回 |
+
+---
+
+## 六、常用 CLI 命令与目录架构
+
+```bash
+npx -y @moliyu/agent-core@latest setup     # 一键交互式配置向导（推荐）
+npx -y @moliyu/agent-core@latest upgrade   # 立即升级托管运行时并同步当前工作区模板
+npx -y @moliyu/agent-core@latest doctor    # 环境与客户端 MCP 状态体检
+
+agent-core init                            # 在当前目录初始化工作区
+agent-core update                          # 刷新工作区规范与 Skills（保留 oasis.config.json）
+agent-core mcp                             # 启动标准 stdio MCP 服务
+agent-core launch-chrome                   # 独立拉起调试浏览器
+```
 
 ```text
 agent-core/
 ├── src/
 │   ├── cdp/         # Chrome 路径探测、进程拉起、WebSocket CDP 客户端
-│   ├── bridge/      # OasisEditorBridge 画布封装、网络监控与 IDE 宏动作 (openBlankCanvas)
-│   ├── tools/       # 面向 Agent 的 Zod 校验标准工具集定义
-│   ├── workspace/   # 工作区配置发现与加载 (oasis.config.json)
+│   ├── bridge/      # OasisEditorBridge、IDE 宏动作、菜单操作与网络监控
+│   ├── knowledge/   # 内置组件契约目录与树编译器 (tree-compiler)
+│   ├── tools/       # 面向 Agent 的 Zod 校验标准工具集
+│   ├── workspace/   # 工作区配置加载与管理 (oasis.config.json)
+│   ├── runtime/     # 托管运行时安装与后台自动更新
 │   ├── mcp/         # Model Context Protocol (MCP) Stdio 服务端
-│   └── cli/         # 脚手架 CLI 命令 (init, launch-chrome, mcp)
+│   └── cli/         # CLI 命令 (setup, upgrade, doctor, init, update, launch-chrome, mcp)
 ├── templates/
-│   ├── components/  # 内置 129 个组件规范资产、COMPONENTS.md、DATA_AND_API.md、RUNTIME_GLOBALS.md 与 RUNTIME_CONTEXT.md
-│   └── skills/      # 工程级专属 Agent Skills (.agents/skills/oasis-blank-canvas)
-└── tests/           # 单元测试与端到端集成测试集
+│   ├── components/  # 内置 138 个 Oasis 组件 TypeScript 契约与规范文档
+│   └── skills/      # 工作区专属 Agent Skills (start, oasis-blank-canvas, preview)
+└── tests/           # 单元测试与集成测试集
 ```
 
 ---
 
-## 常用命令
+## 七、常见问题（FAQ）
 
-```bash
-# 1. 在当前工作目录初始化 Oasis Agent 工程
-agent-core init
-
-# 2. 启动 MCP 服务 (供 AI 客户端通过 stdio 接入)
-agent-core mcp
-
-# 3. 独立拉起调试浏览器 (可选，mcp 会自动按需拉起)
-agent-core launch-chrome
-```
-
----
-
-## MCP 客户端配置
-
-在 **Cursor** (`~/.cursor/mcp.json`)、**Codex** 或 **Claude Desktop** 中配置：
-
-```json
-{
-  "mcpServers": {
-    "oasis-editor": {
-      "command": "agent-core",
-      "args": ["mcp"]
-    }
-  }
-}
-```
-
-### 提供的 MCP 工具列表
-
-#### 1. 画布与低代码 IDE 操作工具
-| 工具名称 | 功能描述 |
-| :--- | :--- |
-| `open_blank_canvas` | 自动在 IDE 中执行【工程 -> 开始工作 -> 新建空白页面】，重置并进入全新空白画布 |
-| `inspect_ui_tree` | 检查当前页面组件树（支持 `mode="outline"` 层级大纲与 `snapshot` 完整快照） |
-| `edit_ui_tree` | 操作画布组件树（支持 `insert` 插入节点、`update` 更新属性、`delete` 删除节点、`move` 移动） |
-| `get_ui_components` | 列出当前画布环境注册的全部可用组件列表 |
-| `get_component_def` | 获取指定组件的 TypeScript 属性定义与规范说明 |
-| `click_ui_element` | 根据可见文本点击/高亮指定节点内的 DOM 元素 |
-
-#### 2. 自治 GitHub Issues 任务与异常闭环工具
-| 工具名称 | 功能描述 |
-| :--- | :--- |
-| `github_list_issues` | 获取待办需求/任务 Issues 列表（支持 state/labels 过滤，零浏览器依赖） |
-| `github_get_issue` | 获取指定 Issue 标题、需求描述与评论记录 |
-| `github_create_issue` | 运行时发现未知组件、Bridge 故障或未受控行为时自动提报 Issue |
-| `github_comment_issue` | 在指定 Issue 下回填执行结果或验证进展 |
-| `github_close_issue` | 任务完成并校验通过后自动关闭 Issue |
+1. **提示工作区未初始化**
+   - 确认 AI 客户端是在执行过 `setup` 或 `agent-core init` 的目录中启动的；如未初始化，先在该目录运行 `agent-core init`（无需重启 MCP，初始化后可直接继续）。
+2. **遇到登录页、验证码或二次验证**
+   - AI 会自动暂停并提示你处理，直接在弹出的调试 Chrome 窗口中完成登录，然后回到对话回复 **`已登录`** 即可继续。
+3. **希望 AI 搭完一整页后自动保存并挂菜单验收**
+   - 默认（`preview.auto: false`）下，AI 只操作 IDE 画布，不会主动保存或切应用验收（仅当你明确说“保存”或“预览/验收”时才执行）；如希望端到端新建整页后自动保存并验收，可将 `oasis.config.json` 中的 `preview.auto` 改为 `true`。
+4. **Windows / macOS 找不到 Chrome 路径**
+   - 如果 Chrome 安装在非默认位置，可配置环境变量 `CHROME_PATH` 指向 Chrome 可执行文件路径。
+5. **升级 `@moliyu/agent-core` 后如何同步工作区规范与 Skills**
+   - 通过 `setup` 接入的用户会在新版本生效时自动同步；全局安装用户升级后可在工作区目录运行：
+     ```bash
+     agent-core update
+     ```
+   - 该命令会刷新 `AGENTS.md`、`QUICKREF.md`、`.agents/skills/` 与 `.trae/`，**完整保留你的 `oasis.config.json` 配置**。
+6. **Codex 执行时频繁弹出审批确认**
+   - 在受控环境下可使用 `codex --approve-for-me` 或 `codex --dangerously-bypass-approvals-and-sandbox` 启动。
