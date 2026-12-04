@@ -57,7 +57,7 @@ npx -y @moliyu/agent-core@latest setup
 初始化完成后，工作区目录中会自动生成：
 - `oasis.config.json`：工作区配置文件
 - `AGENTS.md`：给 AI 的通用操作规范
-- `QUICKREF.md`：轻量组件速查卡（内置 138 个 Oasis 组件的完整 TypeScript 契约已内敛到 `oasis-editor` MCP 中，工作区无需平铺上百个 `.ts` 文件；对于新版本环境的独有组件会自动回退查询实时 IDE 元数据）
+- `QUICKREF.md`：轻量组件速查卡（内置 139 个 Oasis 组件的完整 TypeScript 契约已内敛到 `oasis-editor` MCP 中，工作区无需平铺上百个 `.ts` 文件；对于新版本环境的独有组件会自动回退查询实时 IDE 元数据）
 - `.agents/skills/`：内置启动（`start`）、新建空白画布（`oasis-blank-canvas`）、保存与预览验收（`preview`）技能
 - `.trae/rules/oasis.md` 与 `.trae/skills/`：Trae IDE 原生自动加载的项目规则与技能
 
@@ -188,7 +188,7 @@ agent-core/
 │   ├── mcp/         # Model Context Protocol (MCP) Stdio 服务端
 │   └── cli/         # CLI 命令 (setup, upgrade, doctor, init, update, launch-chrome, mcp)
 ├── templates/
-│   ├── components/  # 内置 138 个 Oasis 组件 TypeScript 契约与规范文档
+│   ├── components/  # 内置 139 个 Oasis 组件 TypeScript 契约与规范文档
 │   └── skills/      # 工作区专属 Agent Skills (start, oasis-blank-canvas, preview)
 └── tests/           # 单元测试与集成测试集
 ```

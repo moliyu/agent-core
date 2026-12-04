@@ -210,6 +210,12 @@ export interface CollapseContext {
   collapse: () => void;
 }
 
+/** `PopoverInput` 上下文 (`context[alias]`) */
+export interface PopoverInputContext {
+  onOpenPopover: () => void;
+  onHidePopover: () => void;
+}
+
 /** `Step` / `StepPlus` 上下文 (`context[alias]`) */
 export interface StepContext {
   current?: number;

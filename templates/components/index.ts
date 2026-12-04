@@ -136,6 +136,7 @@ export * from "./EventPrediction.js";
 export * from "./ExcelExport.js";
 export * from "./ExcelImport.js";
 export * from "./FormItem.js";
+export * from "./PopoverInput.js";
 export * from "./UnitPicker.js";
 export * from "./WeChatLogin.js";
 export * from "./WeChatOauthPanel.js";
