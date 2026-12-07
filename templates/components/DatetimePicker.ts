@@ -35,6 +35,8 @@ export interface DatetimePickerProps {
   placeholder?: MessageValue<string>;
   /** 是否开启范围选择，默认: false */
   isRange?: ExpressionValue<boolean>;
+  /** 是否需要点击确定，默认: false（关闭后点选时间或失焦直接生效，不会因未点确定丢失选中值） */
+  needConfirm?: ExpressionValue<boolean>;
   /** 展示与持久化格式，默认: "YYYY-MM-DD HH:mm:ss" */
   format?: ExpressionValue<string>;
   /** 最小可选日期字符串 */
