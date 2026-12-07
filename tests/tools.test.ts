@@ -455,4 +455,59 @@ describe("oasis-editor-tools tests", () => {
     expect(mockLiveEditor.getComponentMetadata).toHaveBeenCalledTimes(1);
     expect(mockLiveEditor.getComponentMetadata).toHaveBeenCalledWith("FutureCustomWidget");
   });
+
+  it("inspect_be clamps large limit without throwing and supports offset pagination", async () => {
+    const inspectBe = allOasisTools.find((t) => t.name === "inspect_be")!;
+    const inspectNetwork = allOasisTools.find((t) => t.name === "inspect_network")!;
+    const inspectPage = allOasisTools.find((t) => t.name === "inspect_page")!;
+
+    // 不再因为 limit/maxItems > 100 触发 Zod 报错
+    expect(inspectBe.parameters.parse({ limit: 800 })).toMatchObject({ limit: 800, offset: 0 });
+    expect(inspectNetwork.parameters.parse({ limit: 300 })).toMatchObject({ limit: 300 });
+    expect(inspectPage.parameters.parse({ maxItems: 500 })).toMatchObject({ maxItems: 500 });
+
+    const allBms = Array.from({ length: 520 }, (_, i) => ({
+      Name: `BM_${String(i + 1).padStart(3, "0")}`,
+      Module: "MOD",
+      Comments: `模型 ${i + 1}`,
+    }));
+
+    const mockEditor = {
+      pageBridge: {
+        evaluate: async (script: string) => {
+          const fakeWindow = {
+            __OASIS_UI_EDITOR_BRIDGE__: {
+              getAvailability: () => ({ ok: true }),
+              request: async () => ({ ok: true, data: { root: allBms } }),
+            },
+          };
+          const fn = new Function("window", `return (${script});`);
+          return await fn(fakeWindow);
+        },
+      },
+    } as any;
+
+    const firstPage = await inspectBe.execute(
+      mockEditor,
+      inspectBe.parameters.parse({ limit: 800 })
+    );
+    expect(firstPage.totalBusinessModels).toBe(520);
+    expect(firstPage.returnedCount).toBe(500);
+    expect(firstPage.businessModels).toHaveLength(500);
+    expect(firstPage.truncated).toBe(true);
+    expect(firstPage.nextOffset).toBe(500);
+    expect(firstPage.bmHint).toContain("offset: 500");
+
+    const secondPage = await inspectBe.execute(
+      mockEditor,
+      inspectBe.parameters.parse({ limit: 100, offset: 500 })
+    );
+    expect(secondPage.totalBusinessModels).toBe(520);
+    expect(secondPage.offset).toBe(500);
+    expect(secondPage.returnedCount).toBe(20);
+    expect(secondPage.businessModels).toHaveLength(20);
+    expect(secondPage.businessModels[0].name).toBe("BM_501");
+    expect(secondPage.truncated).toBeUndefined();
+    expect(secondPage.nextOffset).toBeUndefined();
+  });
 });

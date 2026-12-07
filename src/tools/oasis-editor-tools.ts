@@ -880,10 +880,9 @@ export const inspectNetworkTool: AgentToolDefinition = {
       .number()
       .int()
       .min(1)
-      .max(100)
       .optional()
       .default(20)
-      .describe("仅在 action='list' 时生效，返回最新请求条数上限（默认 20，最大 100）"),
+      .describe("仅在 action='list' 时生效，返回最新请求条数上限（默认 20，超出 100 时自动按 100 截断）"),
     targetId: z
       .string()
       .optional()
@@ -1401,11 +1400,10 @@ export const inspectPageTool: AgentToolDefinition = {
     maxItems: z
       .number()
       .int()
-      .min(5)
-      .max(100)
+      .min(1)
       .optional()
       .default(40)
-      .describe("每类交互元素最多返回的条数，默认 40"),
+      .describe("每类交互元素最多返回的条数，默认 40（超出 200 时自动按 200 截断）"),
   }),
   execute: async (editor, args, context) => {
     const pageBridge = context?.pageBridge || editor?.pageBridge;
@@ -1414,7 +1412,7 @@ export const inspectPageTool: AgentToolDefinition = {
     }
 
     const filterStr = (args.textFilter || "").trim().toLowerCase();
-    const maxItems = args.maxItems ?? 40;
+    const maxItems = Math.min(Math.max(args.maxItems ?? 40, 1), 200);
 
     const snapshot = await pageBridge.evaluate<Record<string, unknown>>(
       `(() => {
@@ -2202,10 +2200,16 @@ export const inspectBeTool: AgentToolDefinition = {
       .number()
       .int()
       .min(1)
-      .max(100)
       .optional()
       .default(30)
-      .describe("搜索列表时最多返回条数，默认 30"),
+      .describe("搜索列表时最多返回条数，默认 30（超出 500 时自动按 500 截断）"),
+    offset: z
+      .number()
+      .int()
+      .min(0)
+      .optional()
+      .default(0)
+      .describe("搜索业务模型列表时的起始偏移量，默认 0（可配合 limit 翻页）"),
   }),
   execute: async (editor, args) => {
     const pageBridge = editor.pageBridge;
@@ -2213,7 +2217,8 @@ export const inspectBeTool: AgentToolDefinition = {
     const bmNameArg = (args.bmName || "").trim();
     const keyword = (args.keyword || "").trim();
     const transformCode = (args.transformCode || "").trim();
-    const limit = args.limit ?? 30;
+    const limit = Math.min(Math.max(args.limit ?? 30, 1), 500);
+    const offset = Math.max(args.offset ?? 0, 0);
     const includeSampleRow = Boolean(args.includeSampleRow);
 
     return await pageBridge.evaluate<Record<string, unknown>>(`(async () => {
@@ -2416,9 +2421,19 @@ export const inspectBeTool: AgentToolDefinition = {
             (x.module || "").toLowerCase().includes(kwLower)
           );
         });
+        const sliced = filteredBms.slice(${JSON.stringify(offset)}, ${JSON.stringify(offset + limit)});
+        const hasMore = ${JSON.stringify(offset)} + sliced.length < filteredBms.length;
         out.totalBusinessModels = filteredBms.length;
-        out.businessModels = filteredBms.slice(0, ${JSON.stringify(limit)});
-        out.bmHint = "请先从 businessModels 选定业务模型 bmName（对应 ROOT.bmName），再调用 inspect_be({ bmName }) 获取该模型下全部主/子业务实体（BE）。";
+        if (${JSON.stringify(offset)} > 0) out.offset = ${JSON.stringify(offset)};
+        out.returnedCount = sliced.length;
+        out.businessModels = sliced;
+        if (hasMore) {
+          out.truncated = true;
+          out.nextOffset = ${JSON.stringify(offset)} + sliced.length;
+        }
+        out.bmHint = hasMore
+          ? "当前返回第 " + (${JSON.stringify(offset)} + 1) + "-" + (${JSON.stringify(offset)} + sliced.length) + " 条（共 " + filteredBms.length + " 条），可传更精确的 keyword 缩小范围，或传 offset: " + (${JSON.stringify(offset)} + sliced.length) + " 继续翻页；选定业务模型 bmName（对应 ROOT.bmName）后，再调用 inspect_be({ bmName }) 获取该模型下全部主/子业务实体（BE）。"
+          : "请先从 businessModels 选定业务模型 bmName（对应 ROOT.bmName），再调用 inspect_be({ bmName }) 获取该模型下全部主/子业务实体（BE）。";
       }
 
       return out;
