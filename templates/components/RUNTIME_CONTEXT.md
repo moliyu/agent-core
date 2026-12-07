@@ -14,6 +14,7 @@
 | :--- | :--- | :--- | :--- |
 | **`context.updateContext`** | 更新上下文数据 | 函数 | `context.updateContext(draft => { draft.xxx = val; })`（Immer draft 回调） |
 | **`context.globalLoading`** | 页面的加载 | 对象 | `loading`、`startLoading()`、`endLoading()` |
+| **`context.asyncTask`** | 异步任务 | 对象 | `openTaskList({ sourceBeName?, recordId? })`（业务模块自动取 `PageRoot.bmName`）、`openTaskProgress(taskId)` |
 | **`context.meta`** | 元数据信息 | 对象 | `bmName`、`beName`、`parentBeName`、`dataset`（由 `PageRoot` 发布） |
 | **`context.l`** | 国际化 | 对象 | `l.get('集合码值.码值')` |
 | **`context.pageFullPath`** | 当前页面全路径 | 字符串 | 当前页面完整路径 |
@@ -56,6 +57,7 @@
 | **`Button`** | `loading`, `startLoading()`, `endLoading()`, `runWithLoading(async () => ...)` |
 | **`Dialog`** | `onOpenDialog({ after?: ({ context }) => ... })`, `onHideDialog({ after?: ({ context }) => ... })` |
 | **`Drawer`** | `onShowDrawer()`, `onHideDrawer()` |
+| **`PopoverInput`** | `onOpenPopover()`, `onHidePopover()` |
 | **`Prompt`** | `onOpenDialog()`, `onHideDialog()`, `setDisabledOptions([...ids])` |
 | **`ExportProgressDialog`** | `showExportProcessDialog(historyId, title?)` |
 | **`StateModel`** | `transitionState()`, `close()`, `refresh()` |
