@@ -10,7 +10,8 @@ import type { ExpressionValue } from "./types.js";
  * @usageGuidelines
  * - **不可插入/删除**：每个画布自带唯一的 `ROOT` 节点，只能通过 `edit_ui_tree(action: "update", nodeId: "ROOT", ...)` 修改其属性；
  * - **业务模块锚点**：页面中有 `GridPlus` 或 BE 绑定 `Form` 时，应先将 `ROOT.bmName` 对齐到对应的 BM；
- * - **作用域样式 `css`**：仅写页面内 CSS 规则文本（不支持 `JSExpression`），更新时注意保留已有规则。
+ * - **作用域样式 `css`**：仅写页面内 CSS 规则文本（不支持 `JSExpression`），更新时注意保留已有规则；
+ * - **异步任务入口**：不再通过 `PageRoot` 属性配置，改为在脚本中直接调用 `context.asyncTask.openTaskList({ sourceBeName?, recordId? })`（自动取 `ROOT.bmName`）或 `context.asyncTask.openTaskProgress(taskId)`。
  */
 export interface PageRootProps {
   /** 页面业务模块（BM）锚点，发布为 `context.meta.bmName` */
@@ -31,14 +32,4 @@ export interface PageRootProps {
   recordId?: ExpressionValue<string>;
   /** 变更日志数据集 */
   dataset?: ExpressionValue<string>;
-  /** 是否启用页面级异步任务列表抽屉入口，默认: false */
-  enableAsyncTaskList?: boolean;
-  /** 异步任务来源业务实体名（需先配置 bmName） */
-  asyncTaskSourceBeName?: string;
-  /** 异步任务关联的记录 ID（支持静态字符串或 JSExpression） */
-  asyncTaskRecordId?: ExpressionValue<string>;
-  /** 是否启用页面级异步任务进度提示条，默认: false */
-  enableAsyncTaskProgress?: boolean;
-  /** 异步任务 ID（支持静态字符串或 JSExpression） */
-  asyncTaskId?: ExpressionValue<string>;
 }

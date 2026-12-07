@@ -22,6 +22,14 @@ export interface OasisContextLocale {
   get: (codeKey: string) => string;
 }
 
+/** 页面异步任务控制器 (`context.asyncTask`) */
+export interface OasisAsyncTaskContext {
+  /** 打开异步任务列表抽屉；业务模块自动取自 `PageRoot.bmName`，可按来源业务实体和记录 ID 筛选 */
+  openTaskList: (filters?: { sourceBeName?: string | string[]; recordId?: string }) => void;
+  /** 查看单个异步任务进度；传入提交任务后返回的任务 ID */
+  openTaskProgress: (taskId: string) => void;
+}
+
 /** 页面元数据信息 (`context.meta`) */
 export interface OasisPageMeta {
   bmName?: string;
@@ -38,6 +46,8 @@ export interface OasisBasePageContext {
   pageFullPath: string;
   /** 页面全局加载状态控制 */
   globalLoading: OasisGlobalLoading;
+  /** 页面异步任务控制器（打开任务列表 / 查看单任务进度） */
+  asyncTask?: OasisAsyncTaskContext;
   /** 页面国际化读取 */
   l: OasisContextLocale;
   /** 页面元数据信息（由 PageRoot 发布） */
