@@ -208,12 +208,12 @@ describe("createPrompt & create_prompt tool", () => {
     expect(calls).toHaveLength(1);
   });
 
-  it("returns need_admin_tab when no admin/app tab is open and no URL is configured", async () => {
+  it("returns need_admin_tab when no usable tab is open and no URL is configured", async () => {
     const res = await createPrompt(
       { name: "NewPrompt", beName: "Order", labelField: "OrderName" },
       {
         listTabs: async () => [
-          { id: "tab-ide", title: "IDE", url: "https://sitsprint18ide.tranzvision.com.cn/ui-editor" },
+          { id: "tab-blank", title: "New Tab", url: "chrome://newtab/" },
         ],
       }
     );

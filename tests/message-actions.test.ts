@@ -5,6 +5,7 @@ import { allOasisTools } from "../src/tools/oasis-editor-tools.js";
 function createMockPageBridge(options: {
   url?: string;
   isLoginPage?: boolean;
+  apiBase?: string;
   onFetch: (req: { url: string; method?: string; body?: any }) => {
     ok: boolean;
     status: number;
@@ -17,6 +18,7 @@ function createMockPageBridge(options: {
     url: options.url || "https://sitsprint18.tranzvision.com.cn/admin/#/system-config/message",
     isLoginPage: Boolean(options.isLoginPage),
     authToken: "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJhZG1pbiJ9.sig",
+    apiBase: options.apiBase ?? "",
   }));
   return {
     connection: { close },
@@ -147,11 +149,44 @@ describe("ensureMessages & deleteMessages", () => {
     expect(calls.some((c) => /refresh|cache/i.test(c.url))).toBe(false);
   });
 
+  it("works directly via IDE tab using extracted apiBase without needing an admin tab", async () => {
+    const requestedUrls: string[] = [];
+    const mockBridge = createMockPageBridge({
+      url: "https://sitsprint18ide.tranzvision.com.cn/",
+      apiBase: "https://sitsprint18.tranzvision.com.cn/admin/api",
+      onFetch: ({ url }) => {
+        requestedUrls.push(url);
+        return {
+          ok: true,
+          status: 200,
+          data: { data: { TZTestPerson: { TestMessageCollection: "测试消息集合" } } },
+        };
+      },
+    });
+
+    const res = await ensureMessages(
+      { bmName: "TZTestPerson", editorUrl: "https://sitsprint18ide.tranzvision.com.cn/" },
+      {
+        listTabs: async () => [
+          { id: "tab-ide", title: "IDE", url: "https://sitsprint18ide.tranzvision.com.cn/" },
+        ],
+        connectTab: async () => mockBridge,
+      }
+    );
+
+    expect(res.success).toBe(true);
+    expect(res.targetId).toBe("tab-ide");
+    expect(res.collections?.TZTestPerson?.TestMessageCollection).toBe("测试消息集合");
+    expect(requestedUrls[0]).toBe(
+      "https://sitsprint18.tranzvision.com.cn/admin/api/system/TZMessageCollection/TZMessageCollection/getAllCollection"
+    );
+  });
+
   it("requires confirmation before deleting message codes and deletes all matched language rows on confirm=true", async () => {
-    const deletedUrls: string[] = [];
+    const deletedCalls: Array<{ url: string; body: any }> = [];
     const makeBridge = () =>
       createMockPageBridge({
-        onFetch: ({ url }) => {
+        onFetch: ({ url, body }) => {
           if (url.includes("/TZMessageCollection/searchList")) {
             return { ok: true, status: 200, data: { data: { root: [{ Id: "COL_1", CollectionCode: "Order" }] } } };
           }
@@ -170,8 +205,8 @@ describe("ensureMessages & deleteMessages", () => {
               },
             };
           }
-          if (url.includes("/deleteObj/")) {
-            deletedUrls.push(url);
+          if (url.includes("/deleteMessageInfo")) {
+            deletedCalls.push({ url, body });
             return { ok: true, status: 200, data: { code: "0" } };
           }
           return { ok: false, status: 404, data: {} };
@@ -186,7 +221,7 @@ describe("ensureMessages & deleteMessages", () => {
     expect(preview.success).toBe(false);
     expect(preview.status).toBe("confirmation_required");
     expect(preview.targets).toHaveLength(2);
-    expect(deletedUrls).toHaveLength(0);
+    expect(deletedCalls).toHaveLength(0);
 
     // Step 2: confirm=true 执行删除
     const confirmed = await deleteMessages(
@@ -197,16 +232,22 @@ describe("ensureMessages & deleteMessages", () => {
     expect(confirmed.status).toBe("deleted");
     expect(confirmed.deletedCount).toBe(2);
     expect(confirmed.deletedCollection).toBe(false);
-    expect(deletedUrls).toEqual([
-      "/admin/api/system/TZMessageCollection/TZMessageCollection/COL_1/TZMessageInfo/deleteObj/M_1",
-      "/admin/api/system/TZMessageCollection/TZMessageCollection/COL_1/TZMessageInfo/deleteObj/M_2",
+    expect(deletedCalls).toEqual([
+      {
+        url: "/admin/api/system/TZMessageCollection/TZMessageCollection/COL_1/TZMessageInfo/deleteMessageInfo",
+        body: { data: "M_1", dataset: "" },
+      },
+      {
+        url: "/admin/api/system/TZMessageCollection/TZMessageCollection/COL_1/TZMessageInfo/deleteMessageInfo",
+        body: { data: "M_2", dataset: "" },
+      },
     ]);
   });
 
   it("deletes child entries first then collection when deleteCollection=true and confirm=true", async () => {
-    const deletedUrls: string[] = [];
+    const deletedCalls: Array<{ url: string; body: any }> = [];
     const mockBridge = createMockPageBridge({
-      onFetch: ({ url }) => {
+      onFetch: ({ url, body }) => {
         if (url.includes("/TZMessageCollection/searchList")) {
           return { ok: true, status: 200, data: { data: { root: [{ Id: "COL_DEL", CollectionCode: "TempMsg" }] } } };
         }
@@ -223,8 +264,8 @@ describe("ensureMessages & deleteMessages", () => {
             },
           };
         }
-        if (url.includes("/deleteObj/")) {
-          deletedUrls.push(url);
+        if (url.includes("/deleteMessageInfo") || url.includes("/deleteMessageCollection")) {
+          deletedCalls.push({ url, body });
           return { ok: true, status: 200, data: { code: "0" } };
         }
         return { ok: false, status: 404, data: {} };
@@ -240,9 +281,15 @@ describe("ensureMessages & deleteMessages", () => {
     expect(res.status).toBe("deleted");
     expect(res.deletedCount).toBe(1);
     expect(res.deletedCollection).toBe(true);
-    expect(deletedUrls).toEqual([
-      "/admin/api/system/TZMessageCollection/TZMessageCollection/COL_DEL/TZMessageInfo/deleteObj/M_10",
-      "/admin/api/system/TZMessageCollection/TZMessageCollection/deleteObj/COL_DEL",
+    expect(deletedCalls).toEqual([
+      {
+        url: "/admin/api/system/TZMessageCollection/TZMessageCollection/COL_DEL/TZMessageInfo/deleteMessageInfo",
+        body: { data: "M_10", dataset: "" },
+      },
+      {
+        url: "/admin/api/system/TZMessageCollection/TZMessageCollection/deleteMessageCollection",
+        body: { data: "COL_DEL", dataset: "" },
+      },
     ]);
   });
 

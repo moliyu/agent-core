@@ -171,6 +171,7 @@ function buildTzParamsUrl(
 function isEditorTab(tab: BrowserTabSummary, editorUrl?: string): boolean {
   const url = (tab.url || "").toLowerCase();
   if (!url) return false;
+  if (url.includes("/preview")) return false;
   if (editorUrl) {
     try {
       const editorHost = new URL(editorUrl).host.toLowerCase();
@@ -180,6 +181,15 @@ function isEditorTab(tab: BrowserTabSummary, editorUrl?: string): boolean {
     }
   }
   return url.includes("ide.") || url.includes("ide-") || url.includes("/ui-editor");
+}
+
+function deriveAdminApiBase(url?: string): string {
+  if (!url || !/^https?:\/\//i.test(url.trim())) return "";
+  try {
+    return `${new URL(url.trim()).origin}/admin/api`;
+  } catch {
+    return "";
+  }
 }
 
 async function listPageTabs(port: number): Promise<BrowserTabSummary[]> {
@@ -216,27 +226,33 @@ function selectApiTab(
     if (matched) return matched;
   }
 
-  const nonBlankNonEditor = tabs.filter(
-    (t) =>
-      Boolean(t.url) &&
-      !isBlankTabUrl(t.url!) &&
-      /^https?:\/\//i.test(t.url!) &&
-      !isEditorTab(t, options.editorUrl)
+  const validTabs = tabs.filter(
+    (t) => Boolean(t.url) && !isBlankTabUrl(t.url!) && /^https?:\/\//i.test(t.url!)
   );
 
+  // 1. 优先复用当前环境已登录的 IDE 标签页（持有有效 Bearer Token 且服务端放行 CORS，无需额外打开管理端）
+  const editorTabs = validTabs.filter((t) => isEditorTab(t, options.editorUrl));
+  if (options.editorUrl) {
+    const matchedEditor = findMatchingBrowserTab(editorTabs, options.editorUrl);
+    if (matchedEditor) return matchedEditor;
+  }
+  if (editorTabs.length > 0) return editorTabs[0];
+
+  // 2. 兜底：管理端或业务应用标签页
+  const nonEditorTabs = validTabs.filter((t) => !isEditorTab(t, options.editorUrl));
   if (options.adminUrl) {
-    const matched = findMatchingBrowserTab(nonBlankNonEditor, options.adminUrl);
+    const matched = findMatchingBrowserTab(nonEditorTabs, options.adminUrl);
     if (matched) return matched;
   }
-  const hashTab = nonBlankNonEditor.find((t) => isHashRoutedAppUrl(t.url));
+  const hashTab = nonEditorTabs.find((t) => isHashRoutedAppUrl(t.url));
   if (hashTab) return hashTab;
 
   if (options.previewUrl) {
-    const matched = findMatchingBrowserTab(nonBlankNonEditor, options.previewUrl);
+    const matched = findMatchingBrowserTab(nonEditorTabs, options.previewUrl);
     if (matched) return matched;
   }
 
-  return nonBlankNonEditor[0];
+  return nonEditorTabs[0];
 }
 
 async function openAndConnectAdminTab(
@@ -314,6 +330,7 @@ async function openAndConnectAdminTab(
     url: string;
     isLoginPage: boolean;
     authToken: string;
+    apiBase?: string;
   }>(`(() => {
     const isVisible = (el) => {
       if (!el || !(el instanceof Element)) return false;
@@ -336,7 +353,7 @@ async function openAndConnectAdminTab(
       for (let i = 0; i < store.length; i++) {
         const k = store.key(i);
         if (!k) continue;
-        if (/token|auth|jwt/i.test(k)) preferredKeys.push(k);
+        if (/token|auth|jwt|user/i.test(k)) preferredKeys.push(k);
         else otherKeys.push(k);
       }
       for (const k of [...preferredKeys, ...otherKeys]) {
@@ -351,7 +368,19 @@ async function openAndConnectAdminTab(
     try {
       authToken = scanStorage(localStorage) || scanStorage(sessionStorage);
     } catch {}
-    return { url: location.href, isLoginPage, authToken };
+    let apiBase = "";
+    try {
+      const entries = performance.getEntriesByType("resource");
+      for (let i = entries.length - 1; i >= 0; i--) {
+        const u = entries[i]?.name || "";
+        const idx = u.indexOf("/admin/api/");
+        if (idx !== -1) {
+          apiBase = u.slice(0, idx + "/admin/api".length);
+          break;
+        }
+      }
+    } catch {}
+    return { url: location.href, isLoginPage, authToken, apiBase };
   })()`);
 
   if (pageState.isLoginPage) {
@@ -362,7 +391,24 @@ async function openAndConnectAdminTab(
       targetId: apiTab.id,
       targetUrl: pageState.url || apiTab.url,
       message:
-        "当前管理端/应用标签页处于登录页，请先在调试 Chrome 中完成登录，然后回复「已登录」再继续操作消息集合。",
+        "当前标签页处于登录页，请先在调试 Chrome 中完成登录，然后回复「已登录」再继续操作消息集合。",
+    };
+  }
+
+  const isEditor = isEditorTab(apiTab, options.editorUrl);
+  const resolvedApiBase = isEditor
+    ? pageState.apiBase || deriveAdminApiBase(options.adminUrl) || deriveAdminApiBase(options.previewUrl)
+    : "/admin/api";
+
+  if (isEditor && !resolvedApiBase) {
+    pageBridge.connection.close();
+    return {
+      ok: false,
+      status: "need_admin_tab",
+      targetId: apiTab.id,
+      targetUrl: pageState.url || apiTab.url,
+      message:
+        "已连接 IDE 标签页，但尚未检测到后端 /admin/api 基址（请先在 IDE 中打开任意页面，或打开已登录的管理端/业务应用标签页）。",
     };
   }
 
@@ -376,7 +422,10 @@ async function openAndConnectAdminTab(
     method: "GET" | "POST" = "GET",
     body?: unknown
   ): Promise<PageFetchResult> => {
-    const fullUrl = apiPath.startsWith("/admin/api") ? apiPath : `/admin/api${apiPath}`;
+    const normalizedPath = apiPath.startsWith("/admin/api")
+      ? apiPath.slice("/admin/api".length)
+      : apiPath;
+    const fullUrl = `${resolvedApiBase}${normalizedPath}`;
     return await pageBridge.fetch({
       url: fullUrl,
       method,
@@ -720,7 +769,7 @@ export async function ensureMessages(
       items: results,
       targetId: tab.id,
       targetUrl: pageState.url,
-      message: `消息集合「${collectionCode}」${createdCollection ? "已新建并" : ""}就绪：处理 ${results.length} 个词条（新增 ${createdEntries} 条语言记录），无需刷新缓存，可直接在组件属性中使用 propValue（{ _type: "MessageCollection", value: "${collectionCode}.<code >" }）。`,
+      message: `消息集合「${collectionCode}」${createdCollection ? "已新建并" : ""}就绪：处理 ${results.length} 个词条（新增 ${createdEntries} 条语言记录）。服务端已即时生效（无需调刷新缓存接口），可直接用 propValue 绑定组件属性；注意当前已打开的 IDE 画布有前端内存缓存，新增词条需刷新 IDE 页面后才会在画布渲染出新文案，绑定后核对节点 props 即可，不要在未刷新的画布 DOM 中死等或排查。`,
     };
   } finally {
     pageBridge.connection.close();
@@ -874,12 +923,12 @@ export async function deleteMessages(
       };
     }
 
-    // 执行真实删除：先删子词条
+    // 执行真实删除：先删子词条（官方接口：POST .../TZMessageInfo/deleteMessageInfo）
     for (const t of targets) {
       const delResp = await apiFetch(
-        `/system/TZMessageCollection/TZMessageCollection/${encodeURIComponent(collectionId)}/TZMessageInfo/deleteObj/${encodeURIComponent(t.id)}`,
+        `/system/TZMessageCollection/TZMessageCollection/${encodeURIComponent(collectionId)}/TZMessageInfo/deleteMessageInfo`,
         "POST",
-        {}
+        { data: t.id, dataset: "" }
       );
       if (isUnauthorizedResponse(delResp)) {
         return {
@@ -892,7 +941,8 @@ export async function deleteMessages(
           message: "当前会话登录态已过期（HTTP 401），请刷新并重新登录后再重试删除。",
         };
       }
-      if (!delResp.ok) {
+      const delCode = (delResp.data as any)?.code;
+      if (!delResp.ok || (delCode !== undefined && String(delCode) !== "0")) {
         throw new Error(
           `删除消息词条「${t.tagCode}」(${t.language}, id=${t.id}) 失败 (HTTP ${delResp.status}): ${JSON.stringify(delResp.data).slice(0, 300)}`
         );
@@ -902,9 +952,9 @@ export async function deleteMessages(
     let deletedCollection = false;
     if (deleteCollection) {
       const delColResp = await apiFetch(
-        `/system/TZMessageCollection/TZMessageCollection/deleteObj/${encodeURIComponent(collectionId)}`,
+        `/system/TZMessageCollection/TZMessageCollection/deleteMessageCollection`,
         "POST",
-        {}
+        { data: collectionId, dataset: "" }
       );
       if (isUnauthorizedResponse(delColResp)) {
         return {
@@ -917,7 +967,8 @@ export async function deleteMessages(
           message: "当前会话登录态已过期（HTTP 401），请刷新并重新登录后再重试删除。",
         };
       }
-      if (!delColResp.ok) {
+      const delColCode = (delColResp.data as any)?.code;
+      if (!delColResp.ok || (delColCode !== undefined && String(delColCode) !== "0")) {
         throw new Error(
           `删除消息集合「${collectionCode}」(id=${collectionId}) 失败 (HTTP ${delColResp.status}): ${JSON.stringify(delColResp.data).slice(0, 300)}`
         );

@@ -165,6 +165,7 @@ function buildTzParamsUrl(
 function isEditorTab(tab: BrowserTabSummary, editorUrl?: string): boolean {
   const url = (tab.url || "").toLowerCase();
   if (!url) return false;
+  if (url.includes("/preview")) return false;
   if (editorUrl) {
     try {
       const editorHost = new URL(editorUrl).host.toLowerCase();
@@ -174,6 +175,15 @@ function isEditorTab(tab: BrowserTabSummary, editorUrl?: string): boolean {
     }
   }
   return url.includes("ide.") || url.includes("ide-") || url.includes("/ui-editor");
+}
+
+function deriveAdminApiBase(url?: string): string {
+  if (!url || !/^https?:\/\//i.test(url.trim())) return "";
+  try {
+    return `${new URL(url.trim()).origin}/admin/api`;
+  } catch {
+    return "";
+  }
 }
 
 function inferControlType(meta: RawMetaField): string {
@@ -222,31 +232,33 @@ function selectApiTab(
     if (matched) return matched;
   }
 
-  const nonBlankNonEditor = tabs.filter(
-    (t) =>
-      Boolean(t.url) &&
-      !isBlankTabUrl(t.url!) &&
-      /^https?:\/\//i.test(t.url!) &&
-      !isEditorTab(t, options.editorUrl)
+  const validTabs = tabs.filter(
+    (t) => Boolean(t.url) && !isBlankTabUrl(t.url!) && /^https?:\/\//i.test(t.url!)
   );
 
-  // 1. 优先复用 adminUrl 匹配的标签页
+  // 1. 优先复用当前环境已登录的 IDE 标签页（持有有效 Bearer Token 且放行 CORS，无需额外打开管理端）
+  const editorTabs = validTabs.filter((t) => isEditorTab(t, options.editorUrl));
+  if (options.editorUrl) {
+    const matchedEditor = findMatchingBrowserTab(editorTabs, options.editorUrl);
+    if (matchedEditor) return matchedEditor;
+  }
+  if (editorTabs.length > 0) return editorTabs[0];
+
+  // 2. 兜底：管理端或业务应用标签页
+  const nonEditorTabs = validTabs.filter((t) => !isEditorTab(t, options.editorUrl));
   if (options.adminUrl) {
-    const matched = findMatchingBrowserTab(nonBlankNonEditor, options.adminUrl);
+    const matched = findMatchingBrowserTab(nonEditorTabs, options.adminUrl);
     if (matched) return matched;
   }
-  // 2. 其次复用已打开的管理端（带 #/ 的 Hash 路由页）
-  const hashTab = nonBlankNonEditor.find((t) => isHashRoutedAppUrl(t.url));
+  const hashTab = nonEditorTabs.find((t) => isHashRoutedAppUrl(t.url));
   if (hashTab) return hashTab;
 
-  // 3. 其次复用 previewUrl 匹配的 2.0 业务应用标签页（同域通常共享 /admin/api）
   if (options.previewUrl) {
-    const matched = findMatchingBrowserTab(nonBlankNonEditor, options.previewUrl);
+    const matched = findMatchingBrowserTab(nonEditorTabs, options.previewUrl);
     if (matched) return matched;
   }
 
-  // 4. 任意已打开的非 IDE HTTP(S) 标签页
-  return nonBlankNonEditor[0];
+  return nonEditorTabs[0];
 }
 
 /**
@@ -330,6 +342,7 @@ export async function createPrompt(
       url: string;
       isLoginPage: boolean;
       authToken: string;
+      apiBase?: string;
     }>(`(() => {
       const isVisible = (el) => {
         if (!el || !(el instanceof Element)) return false;
@@ -352,7 +365,7 @@ export async function createPrompt(
         for (let i = 0; i < store.length; i++) {
           const k = store.key(i);
           if (!k) continue;
-          if (/token|auth|jwt/i.test(k)) preferredKeys.push(k);
+          if (/token|auth|jwt|user/i.test(k)) preferredKeys.push(k);
           else otherKeys.push(k);
         }
         for (const k of [...preferredKeys, ...otherKeys]) {
@@ -367,7 +380,19 @@ export async function createPrompt(
       try {
         authToken = scanStorage(localStorage) || scanStorage(sessionStorage);
       } catch {}
-      return { url: location.href, isLoginPage, authToken };
+      let apiBase = "";
+      try {
+        const entries = performance.getEntriesByType("resource");
+        for (let i = entries.length - 1; i >= 0; i--) {
+          const u = entries[i]?.name || "";
+          const idx = u.indexOf("/admin/api/");
+          if (idx !== -1) {
+            apiBase = u.slice(0, idx + "/admin/api".length);
+            break;
+          }
+        }
+      } catch {}
+      return { url: location.href, isLoginPage, authToken, apiBase };
     })()`);
 
     if (pageState.isLoginPage) {
@@ -379,7 +404,25 @@ export async function createPrompt(
         targetId: apiTab.id,
         targetUrl: pageState.url || apiTab.url,
         message:
-          "当前管理端/应用标签页处于登录页，请先在调试 Chrome 中完成登录，然后回复「已登录」再继续创建 Prompt。",
+          "当前标签页处于登录页，请先在调试 Chrome 中完成登录，然后回复「已登录」再继续创建 Prompt。",
+      };
+    }
+
+    const isEditor = isEditorTab(apiTab, options.editorUrl);
+    const resolvedApiBase = isEditor
+      ? pageState.apiBase || deriveAdminApiBase(options.adminUrl) || deriveAdminApiBase(options.previewUrl)
+      : "/admin/api";
+
+    if (isEditor && !resolvedApiBase) {
+      return {
+        success: false,
+        status: "need_admin_tab",
+        name,
+        beName,
+        targetId: apiTab.id,
+        targetUrl: pageState.url || apiTab.url,
+        message:
+          "已连接 IDE 标签页，但尚未检测到后端 /admin/api 基址（请先在 IDE 中打开任意页面，或打开已登录的管理端/业务应用标签页）。",
       };
     }
 
@@ -393,7 +436,10 @@ export async function createPrompt(
       method: "GET" | "POST" = "GET",
       body?: unknown
     ): Promise<PageFetchResult> => {
-      const fullUrl = apiPath.startsWith("/admin/api") ? apiPath : `/admin/api${apiPath}`;
+      const normalizedPath = apiPath.startsWith("/admin/api")
+        ? apiPath.slice("/admin/api".length)
+        : apiPath;
+      const fullUrl = `${resolvedApiBase}${normalizedPath}`;
       return await pageBridge.fetch({
         url: fullUrl,
         method,
