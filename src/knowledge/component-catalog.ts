@@ -202,7 +202,7 @@ export function generateQuickRefMarkdown(): string {
 ## 一、推荐工作流（最快 3~4 轮完成一页）
 
 1. **进画布**：新页直接调 \`open_blank_canvas\`，老页调 \`open_page({ name })\`（均自动复用浏览器并直接返回当前画布 \`outline\`，无需先调 \`launch_browser\` / \`inspect_ui_tree\`）。
-2. **查数据**：涉及业务实体（BE）列表/表单前，先调 \`inspect_be\` 获取所属业务模型 \`bmName\`、字段名、类型与码表枚举（**有 BE 绑定时必须在 \`apply_ui_tree\` 传入 \`rootProps: { bmName }\`**）。
+2. **查数据**：涉及业务实体（BE）列表/表单前，先调 \`inspect_be\` 获取所属业务模块 \`bmName\`（BM 聚合了主 BE 及通过 Link \`父BE/子BE\` 挂载的子 BE，子表/子表单按 Link 配置 \`parentBeName\` + \`parentId\`）、字段名、类型、数据集与码表枚举（**有 BE 绑定时必须在 \`apply_ui_tree\` 传入 \`rootProps: { bmName }\`**）。
 3. **一次查全组件契约**：用 \`get_component_def({ componentTypes: [...] })\` 一次性拿齐本页需要的组件完整属性签名。
 4. **声明式整树写入**：优先用 \`apply_ui_tree\` 一次提交嵌套页面树（支持 \`children\` 与 \`slots\`），MCP 会自动完成静态校验、确定性属性补齐与浏览器内单次批执行。
 
@@ -290,10 +290,10 @@ export function generateQuickRefMarkdown(): string {
 | **Input** | 单行文本 | \`displayName\`, \`fieldName\`, \`placeholder\`, \`required\` | 表单控件 |
 | **InputNumber** | 数字输入 | \`displayName\`, \`fieldName\`, \`min\`, \`max\`, \`precision\` | 表单控件 |
 | **Select** | 下拉选择 | \`displayName\`, \`fieldName\`, \`options\`, \`beName\` | 支持码表枚举 |
-| **DatetimePicker** | 日期/时间 | \`displayName\`, \`fieldName\`, \`picker\`, \`format\` | 表单控件 |
+| **DatetimePicker** | 日期/时间 | \`displayName\`, \`fieldName\`, \`type\`, \`isRange\`, \`format\` | 表单控件 |
 | **Tab** | 标签页 | \`alias\`, \`tabItem\`, \`defaultTabActiveKey\`, \`tabType\` | 通过 \`slots: { [key]: [...] }\` 填充各页签 |
 | **Collapse** | 折叠面板 | \`alias\`, \`collapseItem\`, \`defaultActiveKey\` | 通过 \`slots: { [key]: [...] }\` 填充各面板 |
-| **ServiceData** | 数据服务 | \`alias\`, \`beName\`, \`params\` | 保持可见并包裹数据消费组件 |
+| **ServiceData** | 数据服务 | \`alias\`, \`dataSourceType\`, \`customFunction\`, \`beName\` | 保持可见并包裹数据消费组件 |
 
 ---
 
@@ -307,14 +307,22 @@ export function generateQuickRefMarkdown(): string {
 
 ---
 
-## 五、脚本与联动极简速查
-- **动态属性（\`JSExpression\`）**：\`{ "_type": "JSExpression", "value": "return ...;", "defaultValue": ... }\`，\`value\` 是 JS 函数体，**必须使用 \`return\` 返回值**。
-- **表单字段联动**：在 \`JSExpression\`（如 \`disabled\` / \`placeholder\` / \`text\` / \`visible\` / \`confirmDisabled\`）中**必须读取响应式 \`context.form?.data\`（或 \`context[formAlias]?.data\`）**，不要调用 \`getFormFields()\`（运行态可能不触发重算）。
-- **交互事件（\`events\`）**：\`[{ "trigger": "onChange" | "onClick" | "onConfirm", "code": "..." }]\`，事件入参统一在 \`params[0]\`、\`params[1]\` 中；事件回调里读写表单值用 \`context.form.getFormFields()\` / \`context.form.setFormFields({ ... })\`（或 \`context[formAlias].*\`）。
+## 五、元数据层级与接口速查（BM / BE / Link / BS）
+- **BM / BE / Link**：\`PageRoot.bmName\` 定业务模块边界，内含 1 个主 BE（\`isPrimary: true\`）及通过 Link（\`父BE/子BE\`）挂载的子 BE（子表/子表单配 \`beName\` + \`parentBeName\` + \`parentId\`）。
+- **字段性质（\`fieldProperties\`）**：\`GridPlus.columns\` 透传 \`inspect_be\` 的 \`type\`/\`fieldProperties\`/\`joinType\`/\`controlType\`/\`transformCode\`/\`promptName\`；仅 \`Standard\`/\`SReference\`/\`StaticCalculated\` 可排序，\`Calculated\`/\`MReference\` 不可排序与筛选；\`Form\` 仅 \`Standard\` 与 \`SReference + extend\`（非 \`systemField\`）可写。
+- **Prompt（PT）**：先看 \`inspect_be({ beName }).prompts\`，缺失时调 \`create_prompt\` 一站式创建（自动补齐消息集合，无需刷新缓存）。
+- **消息集合（自动国际化）**：\`PageRoot\` 按 \`bmName\` 加载该 BM 下各 BE 同名集合到 \`context.l\`。搭页面**默认自动使用消息集合**（\`{ "_type": "MessageCollection", "value": "<CollectionCode>.<MessageCode>" }\`）：先调 \`ensure_messages({ bmName })\` 复用该 BM 下已有词条，缺失文案调 \`ensure_messages({ collectionCode, items })\` 批量补齐中英文（无需刷新缓存）；清理用 \`delete_messages\`（需先预览确认）。
+- **\`request({ url, method, params/data })\` 路径（省 \`/api\`）**：主实体 \`/com/{bm}/{be}/(searchList|searchObj/{id}|addObj|updateObj/{id}|deleteObj/{id})\`；子实体 \`/com/{bm}/{parentBe}/{parentBeId}/{be}/...\`；BE 动作 \`POST /com/be/{be}/action-execute/{actionCode}\`；BS 动作 \`POST /bs/{bsName}/{actionCode}\`。
 
 ---
 
-## 五、全部内置组件清单（共 ${all.length} 个）
+## 六、脚本与联动极简速查
+- **\`JSExpression\`**：\`{ "_type": "JSExpression", "value": "return ...;", "defaultValue": ... }\`，\`value\` 必须带 \`return\`；表单联动表达式读响应式 \`context.form?.data\`（或 \`context[alias]?.data\`），勿用 \`getFormFields()\`。
+- **\`events\`**：\`[{ "trigger": "onChange" | "onClick" | "onConfirm", "code": "..." }]\`，入参在 \`params[0]\`/\`params[1]\`，回调读写用 \`getFormFields()\`/\`setFormFields({ ... })\`。
+
+---
+
+## 七、全部内置组件清单（共 ${all.length} 个）
 
 ${all.map((n) => `\`${n}\``).join(" · ")}
 `;

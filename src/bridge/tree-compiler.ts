@@ -291,6 +291,8 @@ export function normalizeComponentProps(
     }
     if (Array.isArray(cleaned.columns)) {
       let colTypeFixed = false;
+      let colMetaFixed = false;
+      let colTransformFixed = false;
       let colTagFixed = false;
       cleaned.columns = cleaned.columns.map((col) => {
         if (!col || typeof col !== "object" || Array.isArray(col)) return col;
@@ -299,15 +301,42 @@ export function normalizeComponentProps(
           c.type = "Varchar";
           colTypeFixed = true;
         }
+        if (!c.fieldProperties) {
+          c.fieldProperties = "Standard";
+          colMetaFixed = true;
+        }
+        if (!c.joinType) {
+          c.joinType = "general";
+          colMetaFixed = true;
+        }
+        if (!c.controlType) {
+          c.controlType = "string";
+          colMetaFixed = true;
+        }
         if (c.format === "tag") {
           c.cellRender = "tag";
           c.format = "none";
           colTagFixed = true;
+        } else if (
+          typeof c.transformCode === "string" &&
+          c.transformCode.trim() &&
+          (!c.format || c.format === "none")
+        ) {
+          c.format = "transform";
+          colTransformFixed = true;
         }
         return c;
       });
       if (colTypeFixed) {
         appliedFixes.push(`${nodePath}: 为缺失 type 的表格列自动补齐 type="Varchar"`);
+      }
+      if (colMetaFixed) {
+        appliedFixes.push(
+          `${nodePath}: 为表格列补齐缺省隐藏元数据（fieldProperties="Standard", joinType="general", controlType="string"）以保障排序/筛选正常`
+        );
+      }
+      if (colTransformFixed) {
+        appliedFixes.push(`${nodePath}: 检测到列已配 transformCode，自动补齐 format="transform"`);
       }
       if (colTagFixed) {
         appliedFixes.push(`${nodePath}: 将废弃列属性 format="tag" 自动转换为 cellRender="tag", format="none"`);

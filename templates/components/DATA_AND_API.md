@@ -1,6 +1,23 @@
-# Oasis 接口调用与表格/表单详情加载指南
+# Oasis 元数据模型、接口调用与表格/表单详情加载指南
 
-本指南沉淀自 Oasis 运行时与标准 BE 协议，说明 **如何在页面中调用接口**、**表格如何加载数据** 以及 **表单如何加载与回填详情**。
+本指南沉淀自 Oasis 元数据管理端、运行时与标准 BE/BS 协议，说明 **BM / BE / Link / BS 元数据层级关系**、**如何在页面中调用接口**、**表格如何加载数据** 以及 **表单如何加载与回填详情**。
+
+---
+
+## 0. Oasis 元数据层级模型（BM / BE / Link / BS）
+
+在 Oasis 平台中，页面数据绑定建立在四层核心元数据之上：
+
+1. **BM（业务模块，Business Module）**：业务聚合边界，对应页面根节点 `PageRoot.bmName`（发布为 `context.meta.bmName`）。每个 BM 指定一个 **主 BE**（`Link` 为空），并通过 **Link** 将相关的 **子 BE** 挂载到同一业务模块下（见元数据管理 → 业务模块管理 → `BMEntity`）。
+2. **BE（业务实体，Business Entity）**：绑定一张物理**基础表**与后端处理**类**（通用 `TZBEEntityBase` 或自定义 `*BEService`），内部包含：
+   - **数据关联（Join）**：关联其他物理表（支持外连接/纵表项）；
+   - **字段管理（Field）**：定义物理列、Join 关联字段、计算字段、纵表字段，以及类型、必填、转换码值、日期格式等；
+   - **数据集（Data Set）**：预定义的数据范围过滤集合（对应 `GridPlus` / `Form` 的 `dataset`）；
+   - **可配置查询定义（Filter）**：预设查询方案（对应 `GridPlus.filterName`）；
+   - **Prompt / 动作编排（BEAction） / 事件钩子 / 审计与附件配置**。
+3. **Link（父子关联）**：定义 `父BE` 与 `子BE` 的关联规则，命名惯例为 **`父BE/子BE`**（如 `Order/OrderItem`、`TZOrganizationApplication/TZApplicationRole`），配置 `父BE字段`（通常为 `Id`）↔ `子BE字段`（外键如 `OrderId`）或**中间表**（M:N 关联）。
+   - 页面中配置子表/子表单（`GridPlus` / `Form` / `SubForm`）时，`parentBeName` 即为 Link 中 `/` 左侧的父 BE，`parentId` 绑定父记录主键；手写接口时路径前缀变为 `/com/{bm}/{parentBe}/{parentBeId}/{be}/...`。
+4. **BS（业务服务，Business Service）与动作统一视图**：不绑定单张表的通用业务服务（如 `FlowService`、`UnitPickerService`、`AsyncExportBS`），其公开动作可通过 `POST /bs/{bsName}/{actionCode}` 调用（BE 级动作则通过 `POST /com/be/{be}/action-execute/{actionCode}` 调用）。
 
 ---
 
@@ -74,7 +91,8 @@
 | **修改单条** | `POST /com/{bm}/{be}/updateObj/{id}` | Body：`{ dataset, data: { "Id-value": id, "ModificationNumber-value": ver, "FieldName-value": "..." } }`（必须带版本号 `ModificationNumber-value`） |
 | **删除单条** | `POST /com/{bm}/{be}/deleteObj/{id}` | Body/Query：`{ dataset }` |
 | **批量删除** | `POST /com/{bm}/{be}/batchDeleteObj` | Body：`{ data: "id1,id2", dataset }` |
-| **BE Action** | `POST /com/be/{be}/action-execute/{actionCode}` | 自定义后端动作，入参与响应按实际 Action 定义 |
+| **BE Action** | `POST /com/be/{be}/action-execute/{actionCode}` | BE 级自定义后端动作（源码或脚本），入参与响应按实际 Action 定义 |
+| **BS Action** | `POST /bs/{bsName}/{actionCode}` | 业务服务（BS）公开动作（如 `POST /bs/UnitPickerService/config`），入参与响应按实际服务定义 |
 
 ---
 
@@ -89,7 +107,7 @@
 3. 运行时 `GridPlus` 会自动请求 `searchList` 加载分页数据；外部脚本可通过 `context[alias]` 触发刷新或检索。
 
 ### 2.2 `ServiceData` + `IteratorContainer`（自定义接口 / 卡片列表）
-1. `ServiceData` 调用自定义接口或 `searchList`，通过 `context.updateContext({ items: list })` 发布数组。
+1. `ServiceData` 调用自定义接口或 `searchList`，通过 `context.updateContext((draft) => { draft.items = list; })` 发布数组。
 2. `IteratorContainer` 的 `iteratorData` 绑定 `return context.items || []`。
 3. 模板子树内通过 `context.iterator.item` 与 `context.iterator.index` 读取当前项字段。
 

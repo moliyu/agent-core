@@ -6,6 +6,8 @@ import { PageBridge } from "../bridge/page-bridge.js";
 import { WorkspaceContext } from "../workspace/context.js";
 import { openBlankCanvas, openExistingPage, ensureIdeReady, savePage, deletePage } from "../bridge/ide-actions.js";
 import { mountMenu, deleteMenu } from "../bridge/menu-actions.js";
+import { createPrompt } from "../bridge/prompt-actions.js";
+import { ensureMessages, deleteMessages } from "../bridge/message-actions.js";
 import {
   compileDeclarativeTree,
   DeclarativeTreeNode,
@@ -2294,13 +2296,24 @@ export const inspectBeTool: AgentToolDefinition = {
             : [];
         out.bmName = bm;
         out.entityCount = rawEntities.length;
-        out.entities = rawEntities.map((e) => ({
-          id: e.id ?? e.Id ?? undefined,
-          name: e.name || e.Name || "",
-          displayName: e.displayName || e.DisplayName || "",
-          link: e.link ?? null,
-        }));
-        out.nextStepHint = "已获取业务模型 " + bm + " 下的全部业务实体（link 为 null 表示主实体，含 '/' 表示子实体路径）。下一步可调 inspect_be({ bmName: '" + bm + "', beName: '<实体名>' }) 查看字段与数据集，搭页面时请在 apply_ui_tree 传入 rootProps: { bmName: '" + bm + "' }。";
+        out.entities = rawEntities.map((e) => {
+          const linkStr = typeof e.link === "string" && e.link.trim() ? e.link.trim() : null;
+          const linkParts = linkStr ? linkStr.split("/").filter(Boolean) : [];
+          const parentBeName = linkParts.length >= 2 ? linkParts[linkParts.length - 2] : undefined;
+          return {
+            id: e.id ?? e.Id ?? undefined,
+            name: e.name || e.Name || "",
+            displayName: e.displayName || e.DisplayName || "",
+            isPrimary: !linkStr,
+            link: linkStr,
+            ...(parentBeName ? { parentBeName } : {}),
+          };
+        });
+        const primaryEntity = out.entities.find((e) => e.isPrimary && String(e.name || "").toLowerCase() !== "common") || out.entities.find((e) => e.isPrimary);
+        if (primaryEntity?.name) {
+          out.primaryBeName = primaryEntity.name;
+        }
+        out.nextStepHint = "已获取业务模块 " + bm + " 下的全部业务实体（isPrimary: true 为主 BE；子 BE 已从 link 拆出 parentBeName，配置子表/子表单时填 beName + parentBeName + parentId）。下一步可调 inspect_be({ bmName: '" + bm + "', beName: '<实体名>' }) 查看字段、数据集与已有 Prompt，并调 ensure_messages({ bmName: '" + bm + "' }) 查看可用消息集合，搭页面时请在 apply_ui_tree 传入 rootProps: { bmName: '" + bm + "' }。";
         return out;
       }
 
@@ -2330,6 +2343,20 @@ export const inspectBeTool: AgentToolDefinition = {
           method: "GET",
         }).catch(() => null);
         const rawFilters = Array.isArray(filterResp?.data?.root) ? filterResp.data.root : [];
+
+        const promptResp = await bridgeRequest({
+          url: "/prompt/TZPrompt/TZPrompt/searchList?tzParams=" +
+            encodeURIComponent(JSON.stringify({
+              resultFld: "Id,Name,BeName,LabelFieldName,ValueFieldName,Comments",
+              sort: {},
+              condition: { "BeName-operator": "01", "BeName-value": bn },
+              page: 1,
+              limit: 50,
+              resultCount: false,
+            })),
+          method: "GET",
+        }).catch(() => null);
+        const rawPrompts = Array.isArray(promptResp?.data?.root) ? promptResp.data.root : [];
 
         let suggestedBmNames = [];
         if (${JSON.stringify(bmNameArg)}) {
@@ -2361,7 +2388,10 @@ export const inspectBeTool: AgentToolDefinition = {
           precision: f.precision ?? undefined,
           fieldProperties: f.fieldProperties ?? undefined,
           joinType: f.joinType ?? undefined,
+          controlType: f.controlType ?? undefined,
           transformCode: f.transformCode || f.transform || undefined,
+          promptName: f.promptName || undefined,
+          systemField: f.systemField ?? undefined,
           required: f.required ?? undefined,
         }));
         if (rawDatasets.length > 0) {
@@ -2376,6 +2406,15 @@ export const inspectBeTool: AgentToolDefinition = {
             id: fl.Id || fl.id || "",
             name: fl.Name || fl.name || "",
             displayName: fl.DisplayName || fl.displayName || "",
+          }));
+        }
+        if (rawPrompts.length > 0) {
+          out.prompts = rawPrompts.map((pt) => ({
+            id: pt.Id || pt.id || "",
+            name: pt.Name || pt.name || "",
+            labelFieldName: pt.LabelFieldName || "",
+            valueFieldName: pt.ValueFieldName || "",
+            ...(pt.Comments ? { comments: pt.Comments } : {}),
           }));
         }
 
@@ -2441,6 +2480,177 @@ export const inspectBeTool: AgentToolDefinition = {
   },
 };
 
+export const createPromptTool: AgentToolDefinition = {
+  name: "create_prompt",
+  description:
+    "一站式快速创建 Prompt（PT）及其字段配置，自动反查 BE/字段 Id 并按消息集合规范补齐字段的 zh-CN TagCode（{beName}.{fieldName}）；同名已存在时幂等复用，创建后无需刷新缓存，可直接在 Prompt 组件或表格列 promptName 中使用。",
+  requiresEditor: false,
+  parameters: z.object({
+    name: z.string().min(1).describe("Prompt 名称（对应组件属性 promptName，如 'EmployeeSelectPrompt'）"),
+    beName: z.string().min(1).describe("对应的业务实体名称（BE Name，如 'TZOrganizationApplication'）"),
+    labelField: z.string().min(1).describe("选中后展示在输入框中的字段名（PtLabel Field，如 'Name'）"),
+    valueField: z
+      .string()
+      .optional()
+      .describe("选中后实际写入表单的值字段名（PtValue Field，默认 'Id'）"),
+    fields: z
+      .array(
+        z.object({
+          fieldName: z.string().min(1).describe("BE 字段名"),
+          displayName: z
+            .string()
+            .optional()
+            .describe("可选：字段中文显示名（当消息集合缺失该字段时自动写入 zh-CN 消息；省略时取 BE 字段注释或字段名）"),
+          display: z
+            .boolean()
+            .optional()
+            .describe("是否在 Prompt 弹窗列表中显示（默认：非 valueField 为 true，valueField 为 false）"),
+          searchable: z
+            .boolean()
+            .optional()
+            .describe("是否作为 Prompt 弹窗查询条件（默认跟随 display）"),
+          required: z.boolean().optional().describe("作为查询条件时是否必填（默认 false）"),
+          displayOrder: z.number().int().optional().describe("展示顺序（默认按传入顺序从 1 递增）"),
+          controlType: z
+            .string()
+            .optional()
+            .describe("控件类型（省略时自动从 BE 元数据读取或推导，默认 'string'）"),
+          transformCode: z
+            .string()
+            .optional()
+            .describe("转换值集合码表（省略时自动从 BE 元数据带出）"),
+          type: z.string().optional().describe("字段类型，默认 'normal'"),
+          comments: z.string().optional().describe("备注"),
+        })
+      )
+      .optional()
+      .describe("可选：Prompt 弹窗展示/搜索字段列表；省略时自动包含 valueField（隐藏）与 labelField（展示+搜索）"),
+    datasetName: z.string().optional().describe("可选：关联数据集名称（自动反查 DatasetId）"),
+    searchSpec: z.string().optional().describe("可选：固定过滤条件（Search Spec，如 \"IS_DELETE='N'\"）"),
+    comments: z.string().optional().describe("可选：备注说明"),
+    ensureMessages: z
+      .boolean()
+      .optional()
+      .describe("是否自动确保 BE 消息集合与字段 zh-CN 消息存在（默认 true）"),
+    targetId: z.string().optional().describe("可选：指定管理端或业务应用标签页 targetId"),
+    urlMatch: z.string().optional().describe("可选：按 URL 或标题匹配管理端/应用标签页"),
+  }),
+  execute: async (_editor, args, context) => {
+    const config = context?.workspace?.config;
+    return await createPrompt({
+      name: args.name,
+      beName: args.beName,
+      labelField: args.labelField,
+      valueField: args.valueField,
+      fields: args.fields,
+      datasetName: args.datasetName,
+      searchSpec: args.searchSpec,
+      comments: args.comments,
+      ensureMessages: args.ensureMessages,
+      targetId: args.targetId,
+      urlMatch: args.urlMatch,
+      port: config?.port ?? 9222,
+      adminUrl: config?.preview?.adminUrl,
+      previewUrl: config?.preview?.url,
+      editorUrl: config?.editor?.url,
+    });
+  },
+};
+
+export const ensureMessagesTool: AgentToolDefinition = {
+  name: "ensure_messages",
+  description:
+    "查询或自动批量创建/补齐消息集合（TZMessageCollection + TZMessageInfo，无需刷新缓存）。只传 bmName（或 collectionCode）不传 items 时为只读查询，返回该 BM 下已加载的全部集合与词条；传入 collectionCode + items 时自动确保集合存在并幂等写入缺失的 zh-CN / en 词条，直接返回可用于组件属性的 `{ _type: 'MessageCollection', value: '<collectionCode>.<code>' }`。",
+  requiresEditor: false,
+  parameters: z.object({
+    bmName: z
+      .string()
+      .optional()
+      .describe("可选：业务模块名（BM Name）。只读查询该 BM 下已加载的全部消息集合（含检测是否挂载 common）"),
+    collectionCode: z
+      .string()
+      .optional()
+      .describe("消息集合编码（写入模式必填；必须为当前页面 ROOT.bmName 下的主 BE 或子 BE 名称）"),
+    collectionDesc: z
+      .string()
+      .optional()
+      .describe("可选：新建消息集合时的中文描述（同时自动写入自引用分组词条，供 IDE 树选择器显示中文名）"),
+    items: z
+      .array(
+        z.object({
+          code: z.string().min(1).describe("消息编码（如 'PageTitle'、'SubmitBtn'），最终 TagCode 为 '{collectionCode}.{code}'"),
+          zhCN: z.string().min(1).describe("中文文案（zh-CN）"),
+          en: z.string().optional().describe("英文文案（en，建议同时提供以便双语国际化）"),
+        })
+      )
+      .optional()
+      .describe("可选：要批量创建或补齐的词条列表；省略时为只读查询模式"),
+    locale: z.string().optional().describe("可选：只读查询时的语言，默认 'zh-CN'"),
+    targetId: z.string().optional().describe("可选：指定管理端或业务应用标签页 targetId"),
+    urlMatch: z.string().optional().describe("可选：按 URL 或标题匹配标签页"),
+  }),
+  execute: async (_editor, args, context) => {
+    const config = context?.workspace?.config;
+    return await ensureMessages({
+      bmName: args.bmName,
+      collectionCode: args.collectionCode,
+      collectionDesc: args.collectionDesc,
+      items: args.items,
+      locale: args.locale,
+      targetId: args.targetId,
+      urlMatch: args.urlMatch,
+      port: config?.port ?? 9222,
+      adminUrl: config?.preview?.adminUrl,
+      previewUrl: config?.preview?.url,
+      editorUrl: config?.editor?.url,
+    });
+  },
+};
+
+export const deleteMessagesTool: AgentToolDefinition = {
+  name: "delete_messages",
+  description:
+    "删除消息集合中的指定词条或删除整个消息集合（含预览确认门禁）。首次调用不传 confirm（默认 false）仅查询并返回待删除目标清单；必须先向用户展示并获得明确确认后，才允许传 confirm: true 执行真实删除。",
+  requiresEditor: false,
+  parameters: z.object({
+    collectionCode: z.string().min(1).describe("目标消息集合编码（CollectionCode）"),
+    codes: z
+      .array(z.string().min(1))
+      .optional()
+      .describe("要删除的 MessageCode 列表（省略且 deleteCollection: true 时删除整个集合）"),
+    languages: z
+      .array(z.string().min(1))
+      .optional()
+      .describe("可选：限定只删除指定语言（如 ['en']）；省略时删除该 MessageCode 下所有语言记录"),
+    deleteCollection: z
+      .boolean()
+      .optional()
+      .describe("是否删除整个消息集合（默认 false；为 true 时将清空集合下所有词条并删除集合本身）"),
+    confirm: z
+      .boolean()
+      .optional()
+      .describe("安全门禁：默认 false 仅预览待删除目标，只有取得用户明确确认后才传 true 执行真实删除"),
+    targetId: z.string().optional().describe("可选：指定管理端或业务应用标签页 targetId"),
+    urlMatch: z.string().optional().describe("可选：按 URL 或标题匹配标签页"),
+  }),
+  execute: async (_editor, args, context) => {
+    const config = context?.workspace?.config;
+    return await deleteMessages({
+      collectionCode: args.collectionCode,
+      codes: args.codes,
+      languages: args.languages,
+      deleteCollection: args.deleteCollection,
+      confirm: args.confirm,
+      targetId: args.targetId,
+      urlMatch: args.urlMatch,
+      port: config?.port ?? 9222,
+      adminUrl: config?.preview?.adminUrl,
+      previewUrl: config?.preview?.url,
+      editorUrl: config?.editor?.url,
+    });
+  },
+};
+
 export const allOasisTools: AgentToolDefinition[] = [
   launchBrowserTool,
   inspectUiTreeTool,
@@ -2453,6 +2663,9 @@ export const allOasisTools: AgentToolDefinition[] = [
   deletePageTool,
   openPageTool,
   inspectBeTool,
+  createPromptTool,
+  ensureMessagesTool,
+  deleteMessagesTool,
   getUiComponentsTool,
   getComponentDefTool,
   clickUiElementTool,

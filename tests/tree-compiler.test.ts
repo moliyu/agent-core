@@ -83,13 +83,27 @@ describe("Deterministic Props Compiler & Tree Validator", () => {
 
     const gridNorm = normalizeComponentProps("GridPlus", "add", {
       alias: "g1",
-      columns: [{ field: "Status", title: "状态", format: "tag" }],
+      columns: [
+        { field: "Status", title: "状态", format: "tag" },
+        { fieldName: "Gender", displayName: "性别", transformCode: "PERSON_GENDER" },
+      ],
     });
     expect(gridNorm.props?.isFinishGuide).toBe(true);
     expect((gridNorm.props?.columns as any)[0]).toMatchObject({
       type: "Varchar",
+      fieldProperties: "Standard",
+      joinType: "general",
+      controlType: "string",
       cellRender: "tag",
       format: "none",
+    });
+    expect((gridNorm.props?.columns as any)[1]).toMatchObject({
+      type: "Varchar",
+      fieldProperties: "Standard",
+      joinType: "general",
+      controlType: "string",
+      transformCode: "PERSON_GENDER",
+      format: "transform",
     });
 
     const ficNorm = normalizeComponentProps("FormItemContainer", "add", {

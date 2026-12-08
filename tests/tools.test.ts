@@ -510,4 +510,42 @@ describe("oasis-editor-tools tests", () => {
     expect(secondPage.truncated).toBeUndefined();
     expect(secondPage.nextOffset).toBeUndefined();
   });
+
+  it("inspect_be extracts isPrimary, primaryBeName and parentBeName from BM summary links", async () => {
+    const inspectBe = allOasisTools.find((t) => t.name === "inspect_be")!;
+    const mockEditor = {
+      pageBridge: {
+        evaluate: async (script: string) => {
+          const fakeWindow = {
+            __OASIS_UI_EDITOR_BRIDGE__: {
+              getAvailability: () => ({ ok: true }),
+              request: async () => ({
+                ok: true,
+                data: [
+                  { id: "1", name: "Order", displayName: "订单", link: null },
+                  { id: "2", name: "OrderItem", displayName: "订单明细", link: "Order/OrderItem" },
+                ],
+              }),
+            },
+          };
+          const fn = new Function("window", `return (${script});`);
+          return await fn(fakeWindow);
+        },
+      },
+    } as any;
+
+    const res = await inspectBe.execute(mockEditor, inspectBe.parameters.parse({ bmName: "Order" }));
+    expect(res.primaryBeName).toBe("Order");
+    expect(res.entities).toEqual([
+      { id: "1", name: "Order", displayName: "订单", isPrimary: true, link: null },
+      {
+        id: "2",
+        name: "OrderItem",
+        displayName: "订单明细",
+        isPrimary: false,
+        link: "Order/OrderItem",
+        parentBeName: "Order",
+      },
+    ]);
+  });
 });
