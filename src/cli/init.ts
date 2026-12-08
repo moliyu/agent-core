@@ -141,7 +141,7 @@ dist/
    - 新建空白页直接调 \`open_blank_canvas\`，打开历史页直接调 \`open_page({ name })\`（用户若指定了环境地址，直接传 \`editorUrl\` 参数即可切环境，无需改 \`urlMatch\`；均自动复用/拉起调试 Chrome 并直接返回初始画布 \`outline\`，无需先调 \`launch_browser\` 或 \`inspect_ui_tree\`；详见 \`.agents/skills/start/SKILL.md\`）；
 2. **官方分层查数据 + 一次批量查组件**：
    - 涉及业务实体（BE）前先按官方分层调 \`inspect_be\`：\`inspect_be({ keyword })\` 查业务模型 \`bmName\` → \`inspect_be({ bmName })\` 查该 BM 下全部主/子实体（BE）→ \`inspect_be({ bmName, beName })\` 查字段、数据集、已有 Prompt 与码表（若需要新的业务提示弹窗可调 \`create_prompt\` 一站式创建，无需刷新缓存）；**绑定 BE 的页面必须在 \`apply_ui_tree\` 中同步传入 \`rootProps: { bmName }\`**，否则表格无法加载数据；
-   - **自动使用消息集合（国际化）**：绑定 \`bmName\` 的页面默认自动使用消息集合（\`{ "_type": "MessageCollection", "value": "<CollectionCode>.<MessageCode>" }\`）：先调 \`ensure_messages({ bmName })\` 查该 BM 下已有词条并优先复用，缺失文案用 \`ensure_messages({ collectionCode: "<主BE或目标BE>", items })\` 批量补齐中英文（无需刷新缓存）；
+   - **自动使用消息集合（国际化）**：绑定 \`bmName\` 的页面默认自动使用消息集合：先调 \`ensure_messages({ bmName })\` 查该 BM 下已有词条并优先复用，缺失文案用 \`ensure_messages({ collectionCode: "<主BE或目标BE>", items })\` 批量补齐中英文（无需刷新缓存）；静态文案属性用 \`{ "_type": "MessageCollection", "value": "<Collection>.<Code>" }\`，\`JSExpression\` / \`events\` / \`sendMessage\` / \`confirm.showConfirm\` 中用 \`context.l.get('<Collection>.<Code>')\`；
    - 需要查组件属性与枚举时，调一次 \`get_component_def({ componentTypes: ["GridPlus", "Dialog", "Form", ...] })\` 批量拿全紧凑完整契约（1 轮查完，无需二次请求）；
 3. **声明式整树落地（优先 \`apply_ui_tree\`）**：
    - 搭建页面/弹窗/多页签子树时，优先用 \`apply_ui_tree\` 一次提交嵌套结构（支持 \`children\` 与 \`Tab\`/\`Collapse\`/\`Dialog\`/\`Drawer\` 的 \`slots\`），MCP 自动做本地校验、确定性属性补齐与浏览器内单次批执行，并直接返回最新 \`outline\` 与 \`appliedFixes\`；

@@ -16,7 +16,7 @@
 | **`context.globalLoading`** | 页面的加载 | 对象 | `loading`、`startLoading()`、`endLoading()` |
 | **`context.asyncTask`** | 异步任务 | 对象 | `openTaskList({ sourceBeName?, recordId? })`（业务模块自动取 `PageRoot.bmName`）、`openTaskProgress(taskId)` |
 | **`context.meta`** | 元数据信息 | 对象 | `bmName`、`beName`、`parentBeName`、`dataset`（由 `PageRoot` 发布） |
-| **`context.l`** | 国际化 | 对象 | `l.get('集合码值.码值')` |
+| **`context.l`** | 国际化 | 对象 | `context.l.get('<Collection>.<Code>')`（按 `PageRoot.bmName` 自动加载该 BM 下各 BE 同名集合，常用于 `JSExpression` 拼接、条件标签、`IteratorContainer` 静态项、`sendMessage`、`confirm.showConfirm` 与动态弹窗标题，避免脚本硬编码中文） |
 | **`context.pageFullPath`** | 当前页面全路径 | 字符串 | 当前页面完整路径 |
 | **`context.pageId`** | `pageId` | 字符串 | 当前页面 ID |
 | **`context._id`** | `_id` | 字符串 | 当前页面记录 ID |
