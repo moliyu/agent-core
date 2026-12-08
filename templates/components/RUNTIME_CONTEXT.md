@@ -15,6 +15,7 @@
 | **`context.updateContext`** | 更新上下文数据 | 函数 | `context.updateContext(draft => { draft.xxx = val; })`（Immer draft 回调） |
 | **`context.globalLoading`** | 页面的加载 | 对象 | `loading`、`startLoading()`、`endLoading()` |
 | **`context.asyncTask`** | 异步任务 | 对象 | `openTaskList({ sourceBeName?, recordId? })`（业务模块自动取 `PageRoot.bmName`）、`openTaskProgress(taskId)` |
+| **`context.auditTrail`** | 变更日志 | 对象 | `openChangeLog({ beName, recordId, parentBeName?, dataset?, subtitle? })`（业务模块自动取 `PageRoot.bmName`，校验权限与审计配置后打开变更日志抽屉） |
 | **`context.meta`** | 元数据信息 | 对象 | `bmName`、`beName`、`parentBeName`、`dataset`（由 `PageRoot` 发布） |
 | **`context.l`** | 国际化 | 对象 | `context.l.get('<Collection>.<Code>')`（按 `PageRoot.bmName` 自动加载该 BM 下各 BE 同名集合，常用于 `JSExpression` 拼接、条件标签、`IteratorContainer` 静态项、`sendMessage`、`confirm.showConfirm` 与动态弹窗标题，避免脚本硬编码中文） |
 | **`context.pageFullPath`** | 当前页面全路径 | 字符串 | 当前页面完整路径 |
@@ -35,7 +36,7 @@
 | :--- | :--- |
 | **`Form`** | `nodeId`, `beName`, `parentBeName`, `id`, `parentId`, `dataset`, `data`, `originalData`, `readOnlyFields`, `rules`, `toGetLoading`<br/>`setRules(rules)`, `validateForm(cb)`, `validateFields(cb, names?)`, `syncFormData(data)`, `setFormFields(data)`, `getFormFields(names?, filter?)`, `getSubmitUrl()`, `submitForm()`, `resetForm(names?)`, `setFormId(id?)`, `setFormDataset(ds?)`, `setFormParentId(pid?)`, `toGet()`, `getFormChangeData()`, `setFieldsError(errors)`, `getFormChangeStatus()` |
 | **`SubForm`** | `nodeId`, `beName`, `parentBeName`, `parentId`, `dataset`, `loading`, `pageNo`, `pageSize`, `dataSource`, `isCollapsed`, `queryAll`<br/>`setIsCollapsed()`, `setDataSource()`, `addDataItem()`, `removeDataItem()`, `prevPage()`, `afterPage()`, `changePageNo()`, `setPageSize()`, `getSubFormData()`, `validate()`, `setSubFormData()`, `getDeleteData()`, `getSubFormChangeStatus()`, `setQueryAll()`, `getSubFormFields()` |
-| **`UnitPicker`** | `bmName`, `nodeId`, `openDialog({ type, allowUnitTypes, value })`, `closeDialog()`, `clearValue()`, `getValue()`, `getSelectedItems()`, `isDialogVisible()` |
+| **`UnitPicker`** | `bmName`, `nodeId`, `openDialog({ type, allowUnitTypes, allowPersonTypes, value })`, `closeDialog()`, `clearValue()`, `getValue()`, `getSelectedItems()`（含 `unitType`/`personType`）, `isDialogVisible()` |
 | **`ConditionBuilder`** | `setCondition(cond)`, `getCondition()`, `validate(cb?)`, `getPreviewText()`, `getConditionWithoutInitialValues()` |
 | **`BeConditionBuilder`** | `setCondition(cond)`, `getCondition()`, `validate(cb?)`, `getPreviewText()` |
 | **`AndOrComponent`** | `getData()`, `valid()` |
@@ -71,7 +72,7 @@
 | 组件 | `alias` 暴露的核心成员与方法 |
 | :--- | :--- |
 | **`ApprovalFlow`** *(默认 `approvalFlow`)* | `workflowTask`, `form`, `positions`, `isOwner`, `operations`, `access`, `resources`, `resourcesCtrl`, `areaMap`, `fieldMap` |
-| **`WorkFlow`** | 运行时工作流实例 API（供节点事件或侧栏调用） |
+| **`WorkFlow`** | 运行时工作流实例 API（含 `getNodeRect(nodeId)` 返回含缩放平移的视口矩形，供浮窗定位或侧栏调用） |
 | **`DashboardDesign`** | `getLayouts()` |
 | **`EventCalendar`** *(默认 `eventCalendar`)* | `refreshView()` |
 | **`SchedulingWorkbench`** *(默认 `schedulingWorkbench`)* | `refreshView()` |

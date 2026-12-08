@@ -76,7 +76,7 @@ export interface ButtonProps {
   className?: ExpressionValue<string>;
   /** 自定义外层样式 */
   style?: ExpressionValue<StyleProps>;
-  /** 点击事件回调列表 */
+  /** 点击事件回调列表（`params[0]` 为原生点击 `event`，点击时自动阻止冒泡） */
   events?: ClickEvent[];
 }
 

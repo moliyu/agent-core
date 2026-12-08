@@ -11,7 +11,7 @@ import type { ExpressionValue } from "./types.js";
  * - **不可插入/删除**：每个画布自带唯一的 `ROOT` 节点，只能通过 `edit_ui_tree(action: "update", nodeId: "ROOT", ...)` 修改其属性；
  * - **业务模块锚点**：页面中有 `GridPlus` 或 BE 绑定 `Form` 时，应先将 `ROOT.bmName` 对齐到对应的 BM；
  * - **作用域样式 `css`**：仅写页面内 CSS 规则文本（不支持 `JSExpression`），更新时注意保留已有规则；
- * - **异步任务入口**：不再通过 `PageRoot` 属性配置，改为在脚本中直接调用 `context.asyncTask.openTaskList({ sourceBeName?, recordId? })`（自动取 `ROOT.bmName`）或 `context.asyncTask.openTaskProgress(taskId)`。
+ * - **异步任务与变更日志入口**：脚本中可调用 `context.asyncTask.openTaskList({ sourceBeName?, recordId? })`、`context.asyncTask.openTaskProgress(taskId)`，以及 `context.auditTrail.openChangeLog({ beName, recordId, parentBeName?, dataset?, subtitle? })`（业务模块均自动取 `ROOT.bmName`）。
  */
 export interface PageRootProps {
   /** 页面业务模块（BM）锚点，发布为 `context.meta.bmName` */
@@ -32,4 +32,6 @@ export interface PageRootProps {
   recordId?: ExpressionValue<string>;
   /** 变更日志数据集 */
   dataset?: ExpressionValue<string>;
+  /** 变更日志抽屉副标题 */
+  changeLogSubtitle?: ExpressionValue<string>;
 }

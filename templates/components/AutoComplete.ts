@@ -36,6 +36,7 @@ export interface AutoCompleteProps {
   allowClear?: ExpressionValue<boolean>;
   /** 输入仅用于搜索，选中候选项后才提交该值，默认: false */
   selectionOnly?: ExpressionValue<boolean>;
+  /** 是否展示默认候选项，默认: true */
   showDefaultOptions?: ExpressionValue<boolean>;
   useCustomOptionTemplate?: ExpressionValue<boolean>;
   searchTriggerMode?: ExpressionValue<"onInput" | "onEnter">;
@@ -65,6 +66,7 @@ export interface AutoCompleteProps {
   style?: ExpressionValue<StyleProps>;
   formItemClassName?: ExpressionValue<string>;
   formItemStyle?: ExpressionValue<StyleProps>;
+  /** 变更事件：`params[0]` 为新值，`params[1]` 为候选项对象（其中当前行数据位于 `params[1].rowData`） */
   events?: EventItem<"onChange">[];
 }
 

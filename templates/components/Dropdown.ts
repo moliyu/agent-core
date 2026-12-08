@@ -41,6 +41,10 @@ export interface DropdownProps {
   hidden?: ExpressionValue<boolean>;
   className?: ExpressionValue<string>;
   style?: ExpressionValue<StyleProps>;
+  /** 下拉菜单弹层类名 */
+  menuClassName?: ExpressionValue<string>;
+  /** 下拉菜单弹层样式 */
+  menuStyle?: ExpressionValue<StyleProps>;
   events?: EventItem<"onMenuClick" | "onOpenChange">[];
 }
 

@@ -30,6 +30,18 @@ export interface OasisAsyncTaskContext {
   openTaskProgress: (taskId: string) => void;
 }
 
+/** 页面变更日志控制器 (`context.auditTrail`) */
+export interface OasisAuditTrailContext {
+  /** 打开实体变更日志抽屉；业务模块自动取自 `PageRoot.bmName`，校验权限与审计配置后打开 */
+  openChangeLog: (options: {
+    beName: string;
+    recordId: string;
+    parentBeName?: string;
+    dataset?: string;
+    subtitle?: string;
+  }) => void;
+}
+
 /** 页面元数据信息 (`context.meta`) */
 export interface OasisPageMeta {
   bmName?: string;
@@ -48,6 +60,8 @@ export interface OasisBasePageContext {
   globalLoading: OasisGlobalLoading;
   /** 页面异步任务控制器（打开任务列表 / 查看单任务进度） */
   asyncTask?: OasisAsyncTaskContext;
+  /** 页面变更日志控制器（打开实体变更日志抽屉） */
+  auditTrail?: OasisAuditTrailContext;
   /** 页面国际化读取 */
   l: OasisContextLocale;
   /** 页面元数据信息（由 PageRoot 发布） */
@@ -288,12 +302,14 @@ export interface UnitPickerContext {
   openDialog: (options: {
     type?: string;
     allowUnitTypes?: string[];
+    /** 仅当 type 为 person 时生效：限定展示的 PersonType 列表（为空时仅展示默认人员行） */
+    allowPersonTypes?: string[];
     value?: { unitType: string; value: string } | Array<{ unitType: string; value: string }> | null;
   }) => void;
   closeDialog: () => void;
   clearValue: () => void;
   getValue: () => unknown;
-  getSelectedItems: () => Array<{ unitType: string; value: string; label: string; option?: unknown; data?: unknown }>;
+  getSelectedItems: () => Array<{ unitType: string; personType?: string; value: string; label: string; option?: unknown; data?: unknown }>;
   isDialogVisible: () => boolean;
 }
 

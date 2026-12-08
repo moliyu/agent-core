@@ -45,6 +45,8 @@ export interface DrawerProps {
   className?: ExpressionValue<string>;
   style?: ExpressionValue<StyleProps>;
   rootStyle?: ExpressionValue<StyleProps>;
+  /** 抽屉内容区域样式（如边距 padding），运行时映射至 Antd Drawer `styles.body` */
+  bodyStyle?: ExpressionValue<StyleProps>;
   /** `beforeClose` 异步返回 `true` 时才允许关闭 */
   events?: EventItem<"beforeClose">[];
 }

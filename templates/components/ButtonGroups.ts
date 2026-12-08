@@ -12,6 +12,7 @@ export interface ButtonGroupItem {
   iconPosition?: ExpressionValue<"start" | "end">;
   disabled?: ExpressionValue<boolean>;
   href?: ExpressionValue<string>;
+  /** 点击事件回调（`params` 为 `[index, event]`，点击时自动阻止冒泡） */
   events?: EventItem<"onClick">[];
 }
 

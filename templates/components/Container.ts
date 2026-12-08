@@ -101,7 +101,7 @@ export interface ContainerProps {
   className?: ExpressionValue<string>;
   /** 额外 CSS 样式（内边距 padding、圆角 borderRadius、投影 boxShadow 等） */
   style?: ExpressionValue<StyleProps>;
-  /** 点击事件回调列表 */
+  /** 点击事件回调列表（`params[0]` 为原生点击 `event`） */
   events?: ClickEvent[];
 }
 

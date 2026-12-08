@@ -1,0 +1,11 @@
+{
+  "sourceRepo": "ui-components-common",
+  "branch": "origin/sit-sprint19",
+  "commit": "a0e030e263621713dabcfaf2f20a8d703873a759",
+  "shortCommit": "a0e030e2",
+  "syncedAt": "2026-12-08",
+  "coveredVersions": ["2.20.0 (sprint16)", "2.21.0 (sprint17)", "2.22.0 (sprint18)", "sit-sprint19 HEAD"],
+  "componentCount": 139,
+  "skippedComponents": ["FlexContainer", "GridContainer", "GridContainerItem"],
+  "notes": "下次增量同步组件契约时，在 ui-components-common 中直接执行 git log a0e030e2..origin/sit-sprint19 查看新增改动。"
+}

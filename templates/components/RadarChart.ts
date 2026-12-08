@@ -8,12 +8,21 @@ export interface RadarIndicator {
   min?: ExpressionValue<number>;
 }
 
+/** 雷达图数据点 */
+export interface RadarPoint {
+  indicatorKey: string;
+  value: number | null;
+  [key: string]: unknown;
+}
+
 /** 雷达图数据系列 */
 export interface RadarSeries {
   key: ExpressionValue<string>;
   name: ExpressionValue<string>;
-  values: ExpressionValue<number[]>;
+  values: ExpressionValue<RadarPoint[] | number[]>;
   color?: ExpressionValue<string>;
+  /** 系列动态线形 */
+  lineType?: ExpressionValue<"solid" | "dashed" | "dotted">;
 }
 
 /**
@@ -56,14 +65,20 @@ export interface RadarChartProps {
   seriesAreaOpacity?: ExpressionValue<number>;
   seriesLineWidth?: ExpressionValue<number>;
   seriesLineType?: ExpressionValue<"solid" | "dashed" | "dotted">;
-  seriesSymbol?: ExpressionValue<"none" | "circle" | "rect" | "diamond">;
+  seriesSymbol?: ExpressionValue<"none" | "circle" | "emptyCircle" | "rect" | "diamond">;
   seriesSymbolSize?: ExpressionValue<number>;
   seriesShowValueLabel?: ExpressionValue<boolean>;
   seriesValueLabelFontSize?: ExpressionValue<number>;
   seriesValueLabelColor?: ExpressionValue<string>;
   tooltipShow?: ExpressionValue<boolean>;
+  /** Tip 弹出层模式：关闭 / 原生 / 自定义插槽内容 */
+  tooltipMode?: ExpressionValue<"off" | "native" | "custom">;
+  /** 自定义 Tip 模板编辑态开关 */
+  tooltipTemplateEditing?: ExpressionValue<boolean>;
+  /** 自定义 Tip 内容加载态 */
+  tooltipLoading?: ExpressionValue<boolean>;
   tooltipTriggerOn?: ExpressionValue<"mousemove" | "click">;
-  events?: EventItem<"onSeriesClick" | "onPointClick">[];
+  events?: EventItem<"onSeriesClick" | "onPointClick" | "onTipOpen" | "onTipClose">[];
   visible?: ExpressionValue<boolean>;
   hidden?: ExpressionValue<boolean>;
   className?: ExpressionValue<string>;
