@@ -8,6 +8,7 @@ import { openBlankCanvas, openExistingPage, ensureIdeReady, savePage, deletePage
 import { mountMenu, deleteMenu } from "../bridge/menu-actions.js";
 import { createPrompt } from "../bridge/prompt-actions.js";
 import { ensureMessages, deleteMessages } from "../bridge/message-actions.js";
+import { ensureTransforms, deleteTransforms } from "../bridge/transform-actions.js";
 import {
   compileDeclarativeTree,
   DeclarativeTreeNode,
@@ -2651,6 +2652,98 @@ export const deleteMessagesTool: AgentToolDefinition = {
   },
 };
 
+export const ensureTransformsTool: AgentToolDefinition = {
+  name: "ensure_transforms",
+  description:
+    "搜索、查看或一站式创建/补齐转换值集合（Transform / 码表，直接走当前 IDE 会话无需管理端）。1) 不传 collectionCode 时按中英文 keyword 搜索全量转换值集合（/transform/summary）；2) 单传 collectionCode 查看该集合的枚举项、排序、级联父值与英文多语言；3) 传 collectionCode + items 幂等创建集合并批量写入 TZTransformInfo（及可选英文 TZTransformLng）。",
+  requiresEditor: false,
+  parameters: z.object({
+    keyword: z.string().optional().describe("可选：按中英文关键字搜索全量转换值集合（不传 collectionCode 时生效）"),
+    limit: z.number().int().min(1).max(200).optional().describe("可选：搜索返回条数上限（默认 30，最大 200）"),
+    offset: z.number().int().min(0).optional().describe("可选：搜索分页偏移量（默认 0）"),
+    collectionCode: z
+      .string()
+      .optional()
+      .describe("转换值集合编码（即组件 transformCode，如 'ORDER_STATUS'）；单传查详情，配合 items 批量创建/补齐"),
+    collectionDesc: z.string().optional().describe("可选：新建转换值集合时的中文描述"),
+    parCollectCode: z.string().optional().describe("可选：父转换值集合编码（ParCollectCode，用于省/市等父子级联转换）"),
+    items: z
+      .array(
+        z.object({
+          value: z.string().min(1).describe("枚举存储值（TransformValue，如 'ACTIVE'、'1'）"),
+          label: z.string().min(1).describe("中文显示标签（TransformLabel，如 '启用'）"),
+          longLabel: z.string().optional().describe("可选：中文长标签/说明（默认同 label）"),
+          enLabel: z.string().optional().describe("可选：英文显示标签（提供时同步写入 TZTransformLng 的 en 记录）"),
+          enLongLabel: z.string().optional().describe("可选：英文长标签（默认同 enLabel）"),
+          sort: z.number().int().optional().describe("可选：排序号（默认按顺序从 1 递增）"),
+          parTransValue: z.string().optional().describe("可选：级联父转换值（ParTransValue）"),
+          active: z.boolean().optional().describe("是否有效，默认 true"),
+        })
+      )
+      .optional()
+      .describe("可选：要批量创建或补齐的枚举项列表；省略时为只读查询模式"),
+    targetId: z.string().optional().describe("可选：指定标签页 targetId"),
+    urlMatch: z.string().optional().describe("可选：按 URL 或标题匹配标签页"),
+  }),
+  execute: async (_editor, args, context) => {
+    const config = context?.workspace?.config;
+    return await ensureTransforms({
+      keyword: args.keyword,
+      limit: args.limit,
+      offset: args.offset,
+      collectionCode: args.collectionCode,
+      collectionDesc: args.collectionDesc,
+      parCollectCode: args.parCollectCode,
+      items: args.items,
+      targetId: args.targetId,
+      urlMatch: args.urlMatch,
+      port: config?.port ?? 9222,
+      adminUrl: config?.preview?.adminUrl,
+      previewUrl: config?.preview?.url,
+      editorUrl: config?.editor?.url,
+    });
+  },
+};
+
+export const deleteTransformsTool: AgentToolDefinition = {
+  name: "delete_transforms",
+  description:
+    "删除转换值集合中的指定枚举项或删除整个转换值集合（含预览确认门禁）。首次调用不传 confirm（默认 false）仅预览待删目标清单；必须向用户展示并取得明确确认后，才允许传 confirm: true 执行真实删除。",
+  requiresEditor: false,
+  parameters: z.object({
+    collectionCode: z.string().min(1).describe("目标转换值集合编码（CollectionCode）"),
+    values: z
+      .array(z.string().min(1))
+      .optional()
+      .describe("要删除的 TransformValue 列表（省略且 deleteCollection: true 时删除整个集合）"),
+    deleteCollection: z
+      .boolean()
+      .optional()
+      .describe("是否删除整个转换值集合（默认 false；为 true 时先清空所有枚举项再删除集合本身）"),
+    confirm: z
+      .boolean()
+      .optional()
+      .describe("安全门禁：默认 false 仅预览待删除目标，只有取得用户明确确认后才传 true 执行真实删除"),
+    targetId: z.string().optional().describe("可选：指定标签页 targetId"),
+    urlMatch: z.string().optional().describe("可选：按 URL 或标题匹配标签页"),
+  }),
+  execute: async (_editor, args, context) => {
+    const config = context?.workspace?.config;
+    return await deleteTransforms({
+      collectionCode: args.collectionCode,
+      values: args.values,
+      deleteCollection: args.deleteCollection,
+      confirm: args.confirm,
+      targetId: args.targetId,
+      urlMatch: args.urlMatch,
+      port: config?.port ?? 9222,
+      adminUrl: config?.preview?.adminUrl,
+      previewUrl: config?.preview?.url,
+      editorUrl: config?.editor?.url,
+    });
+  },
+};
+
 export const allOasisTools: AgentToolDefinition[] = [
   launchBrowserTool,
   inspectUiTreeTool,
@@ -2666,6 +2759,8 @@ export const allOasisTools: AgentToolDefinition[] = [
   createPromptTool,
   ensureMessagesTool,
   deleteMessagesTool,
+  ensureTransformsTool,
+  deleteTransformsTool,
   getUiComponentsTool,
   getComponentDefTool,
   clickUiElementTool,
