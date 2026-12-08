@@ -230,6 +230,9 @@ export interface GridPlusFilter {
 
 /** 全局操作按钮配置 */
 export interface GridPlusGlobalOperationButton {
+  /**
+   * 按钮类型；设为 `"menu"` 时作为下拉菜单容器按钮（优先占用平铺名额，点击展开子菜单，不触发 `event`）。
+   */
   operationType?:
     | "add"
     | "update"
@@ -238,8 +241,19 @@ export interface GridPlusGlobalOperationButton {
     | "sms"
     | "email"
     | "import"
-    | "export";
+    | "export"
+    | "menu";
   buttonName?: MessageValue<string>;
+  /**
+   * 菜单唯一 ID（纯字符串，非变量）。
+   * 仅 `operationType === "menu"` 时使用；子按钮通过 `parentMenuId` 指向该 `menuId` 挂入此下拉菜单。
+   */
+  menuId?: string;
+  /**
+   * 所属父菜单 ID（纯字符串，非变量，指向某个 `operationType === "menu"` 按钮的 `menuId`）。
+   * 挂入菜单的子按钮不参与平铺与「更多」分配；菜单自身不可嵌套（`parentMenuId` 为 `""`）；父菜单因权限隐藏时子按钮不会意外平铺。
+   */
+  parentMenuId?: string;
   title?: MessageValue<string>;
   loadingMode?: "none" | "button" | "page";
   deleteTip?: MessageValue<string>;

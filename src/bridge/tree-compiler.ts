@@ -153,6 +153,16 @@ function normalizeOperationButtons(
           merged[k] = v;
         }
       }
+      if (merged.operationType === "menu") {
+        if (typeof merged.menuId !== "string" || !merged.menuId.trim()) {
+          merged.menuId = globalThis.crypto.randomUUID();
+          fixed = true;
+        }
+        if (merged.parentMenuId !== "") {
+          merged.parentMenuId = "";
+          fixed = true;
+        }
+      }
       return merged;
     });
   }

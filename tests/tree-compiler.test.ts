@@ -543,4 +543,36 @@ describe("apply_ui_tree & Slim batch_edit_ui_tree", () => {
     expect(badSyntax.ok).toBe(false);
     expect(badSyntax.errors.some((e) => e.includes("JSExpression") && e.includes("语法错误"))).toBe(true);
   });
+
+  it("auto-fills menuId and clears parentMenuId for GridPlus global menu buttons while preserving child parentMenuId", () => {
+    const res = compileDeclarativeTree(
+      [
+        {
+          type: "GridPlus",
+          props: {
+            metaData: { beName: "Order" },
+            columns: [{ fieldName: "Name", displayName: "名称" }],
+            globalOperationConfig: {
+              quantity: 3,
+              buttons: [
+                { operationType: "menu", buttonName: "更多操作", parentMenuId: "should-be-cleared" },
+                { operationType: "menu", buttonName: "导入导出", menuId: "menu-io" },
+                { operationType: "export", buttonName: "导出", parentMenuId: "menu-io" },
+              ],
+            },
+          },
+        },
+      ],
+      { rootProps: { bmName: "OrderBM" } }
+    );
+    expect(res.ok).toBe(true);
+    const gridProps = (res.compiledNodes[0] as any).props;
+    const buttons = gridProps.globalOperationConfig.buttons;
+    expect(typeof buttons[0].menuId).toBe("string");
+    expect(buttons[0].menuId.length).toBeGreaterThan(8);
+    expect(buttons[0].parentMenuId).toBe("");
+    expect(buttons[1].menuId).toBe("menu-io");
+    expect(buttons[1].parentMenuId).toBe("");
+    expect(buttons[2].parentMenuId).toBe("menu-io");
+  });
 });
