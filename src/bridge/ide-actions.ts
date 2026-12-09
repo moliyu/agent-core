@@ -404,6 +404,185 @@ export interface SavePageOptions {
   autoSyncMetadataVersion?: boolean;
   /** 当保存已有页面遇到「页面并未被锁定」Toast 报错时，是否自动调用锁定接口并刷新重存（默认 true） */
   autoLockOnUnlocked?: boolean;
+  /** 是否允许保存仍处于 CraftJS 节点级 hidden=true 状态的异常隐藏节点（默认 false，检测到时拦截保存防止折叠区/未显示页签被误存为隐藏） */
+  allowHiddenNodes?: boolean;
+}
+
+export interface HiddenNodeSummary {
+  id: string;
+  type: string;
+  parent?: string;
+  alias?: string;
+}
+
+export interface CanvasRevealState {
+  snapshotAvailable: boolean;
+  ready: boolean;
+  nodeCount: number;
+  hiddenNodes: HiddenNodeSummary[];
+}
+
+/**
+ * 等待 Oasis IDE 的异步反序列化分帧渲染（asyncDeserialize / revealHiddenNodes）完成。
+ * IDE 打开页面或刷新恢复 localStorage 时会先将全部节点置为 CraftJS node.hidden=true 再分帧恢复为 false；
+ * 若未等其完成就继续编辑、刷新或保存，会导致折叠区域/未显示页签等靠后节点以 hidden=true 固化到画布或后端。
+ */
+export async function waitForCanvasReveal(
+  pageBridge: PageBridge,
+  options: { timeoutMs?: number; intervalMs?: number; stableMs?: number } = {}
+): Promise<CanvasRevealState> {
+  const timeoutMs = options.timeoutMs ?? 12000;
+  const intervalMs = options.intervalMs ?? 250;
+  const stableMs = options.stableMs ?? 1500;
+  const startTime = Date.now();
+  let lastHiddenCount: number | null = null;
+  let lastChangeAt = startTime;
+  let latest: CanvasRevealState = {
+    snapshotAvailable: false,
+    ready: true,
+    nodeCount: 0,
+    hiddenNodes: [],
+  };
+
+  while (true) {
+    const sample = await pageBridge
+      .evaluate<{
+        snapshotAvailable?: boolean;
+        nodeCount?: number;
+        hiddenNodes?: HiddenNodeSummary[];
+      }>(`(() => {
+        const b = window.__OASIS_UI_EDITOR_BRIDGE__;
+        const snap = b?.getSnapshot?.()?.data;
+        const nodes = snap?.serializedNodes;
+        if (!nodes || typeof nodes !== "object") {
+          return { snapshotAvailable: false, nodeCount: 0, hiddenNodes: [] };
+        }
+        const entries = Object.entries(nodes);
+        const hiddenNodes = [];
+        for (const [id, rawNode] of entries) {
+          if (rawNode && typeof rawNode === "object" && rawNode.hidden === true) {
+            const t = rawNode.type;
+            const typeName =
+              typeof t === "string"
+                ? t
+                : String(t?.resolvedName || rawNode.displayName || "Unknown");
+            const alias =
+              rawNode.props && typeof rawNode.props.alias === "string"
+                ? rawNode.props.alias
+                : "";
+            hiddenNodes.push({
+              id,
+              type: typeName,
+              parent: typeof rawNode.parent === "string" ? rawNode.parent : undefined,
+              alias: alias || undefined,
+            });
+          }
+        }
+        return {
+          snapshotAvailable: true,
+          nodeCount: entries.length,
+          hiddenNodes,
+        };
+      })()`)
+      .catch(() => ({ snapshotAvailable: false, nodeCount: 0, hiddenNodes: [] }));
+
+    if (!sample || sample.snapshotAvailable !== true) {
+      return {
+        snapshotAvailable: false,
+        ready: true,
+        nodeCount: 0,
+        hiddenNodes: [],
+      };
+    }
+
+    const nodeCount = Number(sample.nodeCount || 0);
+    const hiddenNodes = Array.isArray(sample.hiddenNodes) ? sample.hiddenNodes : [];
+    latest = {
+      snapshotAvailable: true,
+      ready: nodeCount > 0 && hiddenNodes.length === 0,
+      nodeCount,
+      hiddenNodes,
+    };
+
+    if (latest.ready) {
+      return latest;
+    }
+
+    const now = Date.now();
+    if (lastHiddenCount === null || hiddenNodes.length !== lastHiddenCount) {
+      lastHiddenCount = hiddenNodes.length;
+      lastChangeAt = now;
+    } else if (now - lastChangeAt >= stableMs) {
+      // 连续 stableMs 隐藏节点数未再减少，说明 IDE 分帧 reveal 已停止（节点已固化为 hidden=true）
+      return latest;
+    }
+
+    if (now - startTime >= timeoutMs) {
+      return latest;
+    }
+
+    await new Promise((r) => setTimeout(r, intervalMs));
+  }
+}
+
+async function filterUnexpectedHiddenNodes(
+  pageBridge: PageBridge,
+  hiddenNodes: HiddenNodeSummary[],
+  pageName: string,
+  device: string,
+  isUpdateExisting: boolean
+): Promise<HiddenNodeSummary[]> {
+  if (hiddenNodes.length === 0 || !isUpdateExisting || !pageName) {
+    return hiddenNodes;
+  }
+
+  const serverHiddenIds = await pageBridge
+    .evaluate<string[] | null>(`(async () => {
+      try {
+        const b = window.__OASIS_UI_EDITOR_BRIDGE__;
+        if (!b || typeof b.request !== "function") return null;
+        const rid =
+          typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+            ? crypto.randomUUID()
+            : String(Date.now());
+        const r = await b.request({
+          url:
+            "/pages/page?name=" +
+            encodeURIComponent(${JSON.stringify(pageName)}) +
+            "&device=" +
+            encodeURIComponent(${JSON.stringify(device || "default")}) +
+            "&rid=" +
+            encodeURIComponent(rid),
+          method: "GET",
+        });
+        const payload = r?.data?.data?.data || r?.data?.data || r?.data || null;
+        let nodes = payload?.nodes || payload?.serializedNodes || null;
+        if (typeof nodes === "string") {
+          try {
+            nodes = JSON.parse(nodes);
+          } catch {
+            nodes = null;
+          }
+        }
+        if (!nodes || typeof nodes !== "object") return null;
+        const ids = [];
+        for (const [id, rawNode] of Object.entries(nodes)) {
+          if (rawNode && typeof rawNode === "object" && rawNode.hidden === true) {
+            ids.push(id);
+          }
+        }
+        return ids;
+      } catch {
+        return null;
+      }
+    })()`)
+    .catch(() => null);
+
+  if (!Array.isArray(serverHiddenIds)) {
+    return hiddenNodes;
+  }
+  const serverHiddenSet = new Set(serverHiddenIds);
+  return hiddenNodes.filter((n) => !serverHiddenSet.has(n.id));
 }
 
 export interface SavePageResult {
@@ -559,6 +738,33 @@ async function savePageInternal(
       }
     })()`)
     .catch(() => {});
+
+  // 0.5 等待 IDE 异步反序列化分帧渲染完成，并拦截意外的 CraftJS node.hidden=true 节点，避免折叠区/未显示页签被误存为隐藏状态
+  const revealBeforeSave = await waitForCanvasReveal(pageBridge, { timeoutMs: 12000 });
+  if (
+    revealBeforeSave.snapshotAvailable &&
+    revealBeforeSave.hiddenNodes.length > 0 &&
+    options.allowHiddenNodes !== true
+  ) {
+    const isUpdateExisting = !preferSaveAs && Boolean(sessionBefore.pageName);
+    const unexpectedHidden = await filterUnexpectedHiddenNodes(
+      pageBridge,
+      revealBeforeSave.hiddenNodes,
+      targetName,
+      sessionBefore.pageDevice || "default",
+      isUpdateExisting
+    );
+    if (unexpectedHidden.length > 0) {
+      const sampleText = unexpectedHidden
+        .slice(0, 6)
+        .map((n) => `${n.type}(${n.id}${n.alias ? `, alias=${n.alias}` : ""})`)
+        .join("、");
+      const moreSuffix = unexpectedHidden.length > 6 ? ` 等共 ${unexpectedHidden.length} 个节点` : "";
+      throw new Error(
+        `保存已拦截：检测到画布中有 ${unexpectedHidden.length} 个组件处于异常隐藏状态（CraftJS node.hidden=true：${sampleText}${moreSuffix}）。常见原因是 IDE 异步加载/分帧渲染（asyncDeserialize）尚未完成或本地缓存污染，导致折叠区域/未显示页签等节点被错误标记为隐藏。请等待画布完全加载或重新打开页面恢复原有可见性后再保存；如确认有意保存这些隐藏节点，可传入 allowHiddenNodes=true。`
+      );
+    }
+  }
 
   // 1. 在画布根节点或主视口上派发右键菜单
   const menuOpened = await pageBridge.evaluate<{ ok: boolean; items: string[]; reason?: string }>(`(async () => {
@@ -921,6 +1127,7 @@ async function savePageInternal(
             if (readyAfterLock) break;
           }
           if (readyAfterLock) {
+            await waitForCanvasReveal(pageBridge, { timeoutMs: 15000 });
             await new Promise((r) => setTimeout(r, 1500));
             const retryRes = await savePageInternal(pageBridge, options, alreadySyncedMetadata, true);
             return {
@@ -993,6 +1200,8 @@ async function savePageInternal(
       const allowAutoSync = options.autoSyncMetadataVersion !== false;
       if (mismatch && allowAutoSync && !alreadySyncedMetadata) {
         // 同步 localStorage["ui_editor.savedNodes"] 中的 ROOT.root.version 为服务端最新版本并刷新恢复画布
+        // 刷新前先确保当前画布已完成分帧 reveal，并避免将陈旧的 hidden:true 缓存重载回画布
+        await waitForCanvasReveal(pageBridge, { timeoutMs: 12000 });
         const synced = await pageBridge
           .evaluate<{ ok: boolean; reason?: string }>(`(() => {
             try {
@@ -1002,6 +1211,20 @@ async function savePageInternal(
               const rootMeta = saved?.metadata?.nodes?.ROOT?.root;
               if (!rootMeta || typeof rootMeta !== "object") {
                 return { ok: false, reason: "ui_editor.savedNodes 中缺少 ROOT 元数据" };
+              }
+              const liveNodes = window.__OASIS_UI_EDITOR_BRIDGE__?.getSnapshot?.()?.data?.serializedNodes;
+              if (liveNodes && saved?.serializedNodes && typeof saved.serializedNodes === "object") {
+                for (const [id, savedNode] of Object.entries(saved.serializedNodes)) {
+                  if (
+                    savedNode &&
+                    typeof savedNode === "object" &&
+                    savedNode.hidden === true &&
+                    liveNodes[id] &&
+                    liveNodes[id].hidden !== true
+                  ) {
+                    savedNode.hidden = false;
+                  }
+                }
               }
               rootMeta.version = ${JSON.stringify(mismatch.remoteVersion)};
               localStorage.setItem("ui_editor.savedNodes", JSON.stringify(saved));
@@ -1036,7 +1259,8 @@ async function savePageInternal(
           );
         }
 
-        // 等待 RTK Query 的账户与页面锁定状态 (usePageLockingInfo) 拉取落稳后再触发保存
+        // 等待 IDE 异步反序列化分帧渲染完全结束，且 RTK Query 页面锁定状态落稳后再触发保存
+        await waitForCanvasReveal(pageBridge, { timeoutMs: 15000 });
         await new Promise((r) => setTimeout(r, 1800));
 
         const retryRes = await savePageInternal(pageBridge, options, true, alreadyAutoLocked);
@@ -1088,6 +1312,7 @@ export interface OpenExistingPageResult {
   device: string;
   nodeCount: number;
   locked: boolean;
+  hiddenNodeCount?: number;
   message: string;
 }
 
@@ -1135,14 +1360,20 @@ export async function openExistingPage(
   };
 
   if (currentInfo.currentName === targetName && currentInfo.nodeCount > 0) {
+    const reveal = await waitForCanvasReveal(pageBridge, { timeoutMs: 15000 });
     const locked = await tryLockPage();
+    const hiddenWarning =
+      reveal.snapshotAvailable && reveal.hiddenNodes.length > 0
+        ? `（警告：仍有 ${reveal.hiddenNodes.length} 个节点处于 CraftJS hidden=true 状态，保存前请检查折叠区/页签可见性）`
+        : "";
     return {
       success: true,
       name: targetName,
       device,
-      nodeCount: currentInfo.nodeCount,
+      nodeCount: reveal.snapshotAvailable ? reveal.nodeCount : currentInfo.nodeCount,
       locked,
-      message: `页面「${targetName}」已在当前画布打开（共 ${currentInfo.nodeCount} 个节点）${locked ? "，已确保锁定" : ""}。`,
+      ...(reveal.snapshotAvailable ? { hiddenNodeCount: reveal.hiddenNodes.length } : {}),
+      message: `页面「${targetName}」已在当前画布打开（共 ${reveal.snapshotAvailable ? reveal.nodeCount : currentInfo.nodeCount} 个节点）${locked ? "，已确保锁定" : ""}。${hiddenWarning}`,
     };
   }
 
@@ -1252,14 +1483,21 @@ export async function openExistingPage(
       .catch(() => ({ matched: false, nodeCount: 0 }));
 
     if (loaded.matched) {
+      const reveal = await waitForCanvasReveal(pageBridge, { timeoutMs: 15000 });
       const locked = await tryLockPage();
+      const finalNodeCount = reveal.snapshotAvailable ? reveal.nodeCount : loaded.nodeCount;
+      const hiddenWarning =
+        reveal.snapshotAvailable && reveal.hiddenNodes.length > 0
+          ? `（警告：仍有 ${reveal.hiddenNodes.length} 个节点处于 CraftJS hidden=true 状态，保存前请检查折叠区/页签可见性）`
+          : "";
       return {
         success: true,
         name: targetName,
         device,
-        nodeCount: loaded.nodeCount,
+        nodeCount: finalNodeCount,
         locked,
-        message: `已成功打开已有页面「${targetName}」（共 ${loaded.nodeCount} 个节点）${locked ? "并自动锁定" : ""}。`,
+        ...(reveal.snapshotAvailable ? { hiddenNodeCount: reveal.hiddenNodes.length } : {}),
+        message: `已成功打开已有页面「${targetName}」（共 ${finalNodeCount} 个节点）${locked ? "并自动锁定" : ""}。${hiddenWarning}`,
       };
     }
   }
