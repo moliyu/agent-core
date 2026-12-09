@@ -1362,7 +1362,7 @@ export const launchBrowserTool: AgentToolDefinition = {
 export const savePageTool: AgentToolDefinition = {
   name: "save_page",
   description:
-    "在当前 Oasis IDE 画布中自动保存页面（若页面尚未保存过，或传入 saveAs=true，则自动触发【保存新页面】并填写名称提交），返回保存后的页面 id（即 PagesId）与 name。",
+    "在当前 Oasis IDE 画布中自动保存页面（若页面尚未保存过，或传入 saveAs=true，则自动触发【保存新页面】并填写名称提交），返回保存后的页面 id（即 PagesId）与 name。保存前会自动等待 IDE 异步加载渲染完成，并拦截异常的 CraftJS hidden=true 节点，防止折叠区域或未显示页签被误存为隐藏状态。",
   parameters: z.object({
     name: z
       .string()
@@ -1373,11 +1373,17 @@ export const savePageTool: AgentToolDefinition = {
       .optional()
       .default(false)
       .describe("可选：是否强制另存为新页面，默认 false（已有页面直接保存）"),
+    allowHiddenNodes: z
+      .boolean()
+      .optional()
+      .default(false)
+      .describe("可选：是否允许保存仍处于 CraftJS hidden=true 状态的节点，默认 false（拦截异常隐藏）"),
   }),
   execute: async (editor, args) => {
     return await savePage(editor.pageBridge, {
       name: args.name,
       saveAs: args.saveAs,
+      allowHiddenNodes: args.allowHiddenNodes,
     });
   },
 };

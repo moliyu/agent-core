@@ -5,6 +5,7 @@ import {
   savePage,
   deletePage,
   parseMetadataVersionMismatch,
+  waitForCanvasReveal,
 } from "../src/bridge/ide-actions.js";
 import { PageBridge } from "../src/bridge/page-bridge.js";
 
@@ -623,5 +624,113 @@ describe("ensureIdeReady", () => {
     expect(res.status).toBe("deleted");
     expect(res.autoLocked).toBe(true);
     expect(reqCalls.map((c) => c.method)).toEqual(["GET", "DELETE", "PUT", "DELETE"]);
+  });
+
+  it("waitForCanvasReveal waits until IDE asyncDeserialize finishes revealing hidden nodes", async () => {
+    let pollCount = 0;
+    const bridge = createMockPageBridge({
+      onEvaluate: async (expr: string) => {
+        if (expr.includes("hiddenNodes")) {
+          pollCount += 1;
+          if (pollCount === 1) {
+            return {
+              snapshotAvailable: true,
+              nodeCount: 20,
+              hiddenNodes: [
+                { id: "tabPane2", type: "Container" },
+                { id: "collapsePane1", type: "Container" },
+              ],
+            };
+          }
+          if (pollCount === 2) {
+            return {
+              snapshotAvailable: true,
+              nodeCount: 20,
+              hiddenNodes: [{ id: "collapsePane1", type: "Container" }],
+            };
+          }
+          return { snapshotAvailable: true, nodeCount: 20, hiddenNodes: [] };
+        }
+        return {};
+      },
+    });
+
+    const state = await waitForCanvasReveal(bridge, { timeoutMs: 2000, intervalMs: 20, stableMs: 200 });
+    expect(state.snapshotAvailable).toBe(true);
+    expect(state.ready).toBe(true);
+    expect(state.nodeCount).toBe(20);
+    expect(state.hiddenNodes).toEqual([]);
+    expect(pollCount).toBe(3);
+  });
+
+  it("savePage blocks saving when unexpected hidden nodes remain compared to server page", async () => {
+    let contextMenuOpened = false;
+    const bridge = createMockPageBridge({
+      onEvaluate: async (expr: string) => {
+        if (expr.includes("b.getSession") && expr.includes("hasBridge")) {
+          return { hasBridge: true, pageId: "0-001", pageName: "详情页", pageDevice: "default" };
+        }
+        if (expr.includes("hiddenNodes")) {
+          return {
+            snapshotAvailable: true,
+            nodeCount: 15,
+            hiddenNodes: [
+              { id: "collapseBody1", type: "Container", alias: "collapsedSection" },
+              { id: "tabPane2", type: "Container" },
+            ],
+          };
+        }
+        if (expr.includes("/pages/page?name=")) {
+          // 服务端原本没有 hidden: true 节点
+          return [];
+        }
+        if (expr.includes('new MouseEvent("contextmenu"')) {
+          contextMenuOpened = true;
+          return { ok: true, items: ["保存此页面"] };
+        }
+        return {};
+      },
+    });
+
+    await expect(savePage(bridge, {})).rejects.toThrow(/保存已拦截.*异常隐藏状态.*Container\(collapseBody1/);
+    expect(contextMenuOpened).toBe(false);
+  });
+
+  it("savePage allows saving when hidden nodes already existed on server or allowHiddenNodes is true", async () => {
+    const bridge = createMockPageBridge({
+      onEvaluate: async (expr: string) => {
+        if (expr.includes("b.getSession") && expr.includes("hasBridge")) {
+          return { hasBridge: true, pageId: "0-001", pageName: "详情页", pageDevice: "default" };
+        }
+        if (expr.includes("hiddenNodes")) {
+          return {
+            snapshotAvailable: true,
+            nodeCount: 15,
+            hiddenNodes: [{ id: "legacyHidden1", type: "Container" }],
+          };
+        }
+        if (expr.includes("/pages/page?name=")) {
+          // 服务端原本就已包含该 hidden 节点
+          return ["legacyHidden1"];
+        }
+        if (expr.includes('new MouseEvent("contextmenu"')) {
+          return { ok: true, items: ["保存此页面"] };
+        }
+        if (expr.includes("保存此页面") && expr.includes("preferSaveAs")) {
+          return { ok: true, mode: "save" };
+        }
+        if (expr.includes("saveBtnReady")) {
+          return { toastError: "", dialogPresent: true, saveBtnReady: true, dialogError: "" };
+        }
+        if (expr.includes("dialogError") && expr.includes("保存此页面")) {
+          return { pageId: "0-001", pageName: "详情页", dialogOpen: false, dialogError: "" };
+        }
+        return {};
+      },
+    });
+
+    const res = await savePage(bridge, {});
+    expect(res.success).toBe(true);
+    expect(res.id).toBe("0-001");
   });
 });
