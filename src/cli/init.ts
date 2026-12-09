@@ -104,6 +104,10 @@ export function runInit(options: InitOptions = {}): { targetDir: string } {
         defaultApp: DEFAULT_CONFIG.preview.defaultApp,
         adminUrl: DEFAULT_CONFIG.preview.adminUrl,
       },
+      migration: {
+        projectId: DEFAULT_CONFIG.migration.projectId,
+        projectName: DEFAULT_CONFIG.migration.projectName,
+      },
       componentsDir: DEFAULT_CONFIG.componentsDir,
       presetsDir: DEFAULT_CONFIG.presetsDir,
     };
@@ -154,7 +158,8 @@ dist/
    - **当 \`preview.auto !== true\`（默认 \`false\`）时**：**只操作 IDE 画布**，不要主动调用 \`save_page\`、挂载菜单或切应用验收；仅当用户在当次指令中明确要求“保存”时调 \`save_page\`，明确要求“预览”“挂菜单”“验收”时才按 \`.agents/skills/preview/SKILL.md\` 依次调用 \`save_page\` → \`mount_menu\` → \`inspect_page\` / \`interact_page\` + \`inspect_network\` 验收；
    - **当 \`preview.auto === true\` 时**：局部修改 / 分步搭建中间步骤仍只改 IDE 画布，仅在端到端交付整页或明确要求时自动保存并验收。
 6. **破坏性删除需用户确认（\`delete_page\` / \`delete_menu\` / \`delete_messages\` / \`delete_transforms\`）**：清理测试页面、应用菜单、消息集合或转换值集合时，必须先不传 \`confirm\`（默认 \`false\`）预览待删目标，将具体清单展示给用户并等待用户明确确认后，才允许携带 \`confirm: true\` 执行真实删除。
-7. **工作区配置按需更新**：用户明确要求切换环境或修改默认配置时可直接改 \`oasis.config.json\`（即时生效，无需重启 MCP）。
+7. **迁移项目管理（\`manage_migration_project\` 与自动同步）**：若 \`oasis.config.json\` 配置了 \`migration.projectName\` / \`migration.projectId\`，或在调用 \`ensure_messages\` / \`create_prompt\` / \`ensure_transforms\` / \`save_page\` / \`mount_menu\` 时传入 \`migrationProject\`，工具会自动把对应 \`MESSAGE\` / \`PROMPT\` / \`TRANSFORM\` / \`REACT_PAGE\` / \`MENU\` 对象幂等加入迁移项目；也可随时用 \`manage_migration_project\` 搜索迁移项目、查看清单或批量补加。
+8. **工作区配置按需更新**：用户明确要求切换环境或修改默认配置时可直接改 \`oasis.config.json\`（即时生效，无需重启 MCP）。
 `;
 
   const agentsMdPath = path.join(targetDir, "AGENTS.md");

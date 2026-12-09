@@ -3,3 +3,7 @@ export * from "./oasis-editor-bridge.js";
 export * from "./network-monitor.js";
 export * from "./ide-actions.js";
 export * from "./menu-actions.js";
+export * from "./message-actions.js";
+export * from "./prompt-actions.js";
+export * from "./transform-actions.js";
+export * from "./migration-actions.js";

@@ -10,6 +10,10 @@ import { createPrompt } from "../bridge/prompt-actions.js";
 import { ensureMessages, deleteMessages } from "../bridge/message-actions.js";
 import { ensureTransforms, deleteTransforms } from "../bridge/transform-actions.js";
 import {
+  manageMigrationProject,
+  tryAutoAddToMigrationProject,
+} from "../bridge/migration-actions.js";
+import {
   compileDeclarativeTree,
   DeclarativeTreeNode,
   normalizeComponentProps,
@@ -1378,13 +1382,38 @@ export const savePageTool: AgentToolDefinition = {
       .optional()
       .default(false)
       .describe("可选：是否允许保存仍处于 CraftJS hidden=true 状态的节点，默认 false（拦截异常隐藏）"),
+    migrationProject: z
+      .string()
+      .optional()
+      .describe("可选：保存成功后顺手将此 2.0 页面（REACT_PAGE）加入指定迁移项目（名称或 Id）；省略时若 oasis.config.json 配了默认 migration 项目则自动加入"),
   }),
-  execute: async (editor, args) => {
-    return await savePage(editor.pageBridge, {
+  execute: async (editor, args, context) => {
+    const res = await savePage(editor.pageBridge, {
       name: args.name,
       saveAs: args.saveAs,
       allowHiddenNodes: args.allowHiddenNodes,
     });
+    const config = context?.workspace?.config;
+    if (res.success && res.id) {
+      const migration = await tryAutoAddToMigrationProject(
+        {
+          migrationProject: args.migrationProject,
+          defaultProjectId: config?.migration?.projectId,
+          defaultProjectName: config?.migration?.projectName,
+        },
+        [{ type: "REACT_PAGE", configId: res.id, label: res.name || res.id }],
+        {
+          port: config?.port ?? 9222,
+          adminUrl: config?.preview?.adminUrl,
+          previewUrl: config?.preview?.url,
+          editorUrl: config?.editor?.url,
+        }
+      );
+      if (migration) {
+        return { ...res, migration };
+      }
+    }
+    return res;
   },
 };
 
@@ -2038,10 +2067,14 @@ export const mountMenuTool: AgentToolDefinition = {
       .optional()
       .default(true)
       .describe("挂载并刷新菜单缓存后是否直接跳转到新挂载的页面 URL（默认 true，省去展开父目录与点菜单步骤）"),
+    migrationProject: z
+      .string()
+      .optional()
+      .describe("可选：挂载成功后顺手将菜单节点（MENU）加入指定迁移项目（名称或 Id）；省略时若 oasis.config.json 配了默认 migration 项目则自动加入"),
   }),
   execute: async (_editor, args, context) => {
     const workspace = context?.workspace ?? WorkspaceContext.findAndLoad();
-    return await mountMenu({
+    const res = await mountMenu({
       pageId: args.pageId,
       title: args.title,
       parentMenu: args.parentMenu,
@@ -2057,6 +2090,28 @@ export const mountMenuTool: AgentToolDefinition = {
       editorUrl: workspace.config.editor.url,
       workspaceConfigPath: path.join(workspace.rootDir, "oasis.config.json"),
     });
+    if (res.success && res.menuId) {
+      const migration = await tryAutoAddToMigrationProject(
+        {
+          migrationProject: args.migrationProject,
+          defaultProjectId: workspace.config.migration?.projectId,
+          defaultProjectName: workspace.config.migration?.projectName,
+        },
+        [{ type: "MENU", configId: res.menuId, label: res.menuTitle || args.title }],
+        {
+          targetId: args.targetId,
+          urlMatch: args.urlMatch,
+          port: workspace.config.port ?? 9222,
+          adminUrl: workspace.config.preview.adminUrl,
+          previewUrl: workspace.config.preview.url,
+          editorUrl: workspace.config.editor.url,
+        }
+      );
+      if (migration) {
+        return { ...res, migration };
+      }
+    }
+    return res;
   },
 };
 
@@ -2541,10 +2596,14 @@ export const createPromptTool: AgentToolDefinition = {
       .describe("是否自动确保 BE 消息集合与字段 zh-CN 消息存在（默认 true）"),
     targetId: z.string().optional().describe("可选：指定管理端或业务应用标签页 targetId"),
     urlMatch: z.string().optional().describe("可选：按 URL 或标题匹配管理端/应用标签页"),
+    migrationProject: z
+      .string()
+      .optional()
+      .describe("可选：创建成功后顺手将该 Prompt（PROMPT）加入指定迁移项目（名称或 Id）；省略时若 oasis.config.json 配了默认 migration 项目则自动加入"),
   }),
   execute: async (_editor, args, context) => {
     const config = context?.workspace?.config;
-    return await createPrompt({
+    const res = await createPrompt({
       name: args.name,
       beName: args.beName,
       labelField: args.labelField,
@@ -2561,6 +2620,28 @@ export const createPromptTool: AgentToolDefinition = {
       previewUrl: config?.preview?.url,
       editorUrl: config?.editor?.url,
     });
+    if (res.success && res.promptId) {
+      const migration = await tryAutoAddToMigrationProject(
+        {
+          migrationProject: args.migrationProject,
+          defaultProjectId: config?.migration?.projectId,
+          defaultProjectName: config?.migration?.projectName,
+        },
+        [{ type: "PROMPT", configId: res.promptId, label: res.name || args.name }],
+        {
+          targetId: args.targetId,
+          urlMatch: args.urlMatch,
+          port: config?.port ?? 9222,
+          adminUrl: config?.preview?.adminUrl,
+          previewUrl: config?.preview?.url,
+          editorUrl: config?.editor?.url,
+        }
+      );
+      if (migration) {
+        return { ...res, migration };
+      }
+    }
+    return res;
   },
 };
 
@@ -2595,10 +2676,14 @@ export const ensureMessagesTool: AgentToolDefinition = {
     locale: z.string().optional().describe("可选：只读查询时的语言，默认 'zh-CN'"),
     targetId: z.string().optional().describe("可选：指定管理端或业务应用标签页 targetId"),
     urlMatch: z.string().optional().describe("可选：按 URL 或标题匹配标签页"),
+    migrationProject: z
+      .string()
+      .optional()
+      .describe("可选：写入词条后顺手将该消息集合（MESSAGE）加入指定迁移项目（名称或 Id）；省略时若 oasis.config.json 配了默认 migration 项目则自动加入"),
   }),
   execute: async (_editor, args, context) => {
     const config = context?.workspace?.config;
-    return await ensureMessages({
+    const res = await ensureMessages({
       bmName: args.bmName,
       collectionCode: args.collectionCode,
       collectionDesc: args.collectionDesc,
@@ -2611,6 +2696,28 @@ export const ensureMessagesTool: AgentToolDefinition = {
       previewUrl: config?.preview?.url,
       editorUrl: config?.editor?.url,
     });
+    if (res.success && res.status === "ensured" && res.collectionId) {
+      const migration = await tryAutoAddToMigrationProject(
+        {
+          migrationProject: args.migrationProject,
+          defaultProjectId: config?.migration?.projectId,
+          defaultProjectName: config?.migration?.projectName,
+        },
+        [{ type: "MESSAGE", configId: res.collectionId, label: res.collectionCode || args.collectionCode }],
+        {
+          targetId: args.targetId,
+          urlMatch: args.urlMatch,
+          port: config?.port ?? 9222,
+          adminUrl: config?.preview?.adminUrl,
+          previewUrl: config?.preview?.url,
+          editorUrl: config?.editor?.url,
+        }
+      );
+      if (migration) {
+        return { ...res, migration };
+      }
+    }
+    return res;
   },
 };
 
@@ -2690,10 +2797,14 @@ export const ensureTransformsTool: AgentToolDefinition = {
       .describe("可选：要批量创建或补齐的枚举项列表；省略时为只读查询模式"),
     targetId: z.string().optional().describe("可选：指定标签页 targetId"),
     urlMatch: z.string().optional().describe("可选：按 URL 或标题匹配标签页"),
+    migrationProject: z
+      .string()
+      .optional()
+      .describe("可选：写入枚举后顺手将该转换值集合（TRANSFORM）加入指定迁移项目（名称或 Id）；省略时若 oasis.config.json 配了默认 migration 项目则自动加入"),
   }),
   execute: async (_editor, args, context) => {
     const config = context?.workspace?.config;
-    return await ensureTransforms({
+    const res = await ensureTransforms({
       keyword: args.keyword,
       limit: args.limit,
       offset: args.offset,
@@ -2708,6 +2819,28 @@ export const ensureTransformsTool: AgentToolDefinition = {
       previewUrl: config?.preview?.url,
       editorUrl: config?.editor?.url,
     });
+    if (res.success && res.status === "ensured" && res.collectionId) {
+      const migration = await tryAutoAddToMigrationProject(
+        {
+          migrationProject: args.migrationProject,
+          defaultProjectId: config?.migration?.projectId,
+          defaultProjectName: config?.migration?.projectName,
+        },
+        [{ type: "TRANSFORM", configId: res.collectionId, label: res.collectionCode || args.collectionCode }],
+        {
+          targetId: args.targetId,
+          urlMatch: args.urlMatch,
+          port: config?.port ?? 9222,
+          adminUrl: config?.preview?.adminUrl,
+          previewUrl: config?.preview?.url,
+          editorUrl: config?.editor?.url,
+        }
+      );
+      if (migration) {
+        return { ...res, migration };
+      }
+    }
+    return res;
   },
 };
 
@@ -2750,6 +2883,60 @@ export const deleteTransformsTool: AgentToolDefinition = {
   },
 };
 
+export const manageMigrationProjectTool: AgentToolDefinition = {
+  name: "manage_migration_project",
+  description:
+    "迁移项目管理工具（直接走当前 IDE 会话，无需切管理端）。1) 不传 projectId/projectName 时按 keyword 搜索/列出迁移项目；2) 传 projectId 或 projectName 查看该项目已纳入的配置清单（可按 filterType 过滤）；3) 传 projectId/projectName + items 批量将配置对象幂等添加到迁移项目（支持 MESSAGE、PROMPT、TRANSFORM、REACT_PAGE、MENU 及 BM/BE/LINK 等全部平台 MIGRATION_CONFIG_SUB_TYPE 类型）。",
+  requiresEditor: false,
+  parameters: z.object({
+    keyword: z.string().optional().describe("可选：按名称或描述关键字搜索迁移项目（不传 projectId/projectName 时生效）"),
+    limit: z.number().int().min(1).max(200).optional().describe("可选：返回条数上限（默认 30/50，最大 200）"),
+    offset: z.number().int().min(0).optional().describe("可选：分页偏移量（默认 0）"),
+    projectId: z.string().optional().describe("可选：目标迁移项目 Id"),
+    projectName: z.string().optional().describe("可选：目标迁移项目名称（精确匹配优先，唯一包含匹配兜底）"),
+    filterType: z
+      .string()
+      .optional()
+      .describe("可选：查看配置清单时按类型过滤（如 'MESSAGE'、'PROMPT'、'TRANSFORM'、'REACT_PAGE'、'MENU'）"),
+    items: z
+      .array(
+        z.object({
+          type: z
+            .string()
+            .min(1)
+            .describe("配置子类型（如 MESSAGE / PROMPT / TRANSFORM / REACT_PAGE / MENU / BM / BE / LINK 等）"),
+          configId: z
+            .string()
+            .min(1)
+            .describe("对象主键 Id（消息集合 Id / Prompt Id / 转换值集合 Id / 2.0 页面 Id / 菜单节点 Id）"),
+          label: z.string().optional().describe("可选：便于汇报的可读名称或编码"),
+        })
+      )
+      .optional()
+      .describe("可选：要批量添加到迁移项目的配置项列表；省略时为只读查询模式"),
+    targetId: z.string().optional().describe("可选：指定标签页 targetId"),
+    urlMatch: z.string().optional().describe("可选：按 URL 或标题匹配标签页"),
+  }),
+  execute: async (_editor, args, context) => {
+    const config = context?.workspace?.config;
+    return await manageMigrationProject({
+      keyword: args.keyword,
+      limit: args.limit,
+      offset: args.offset,
+      projectId: args.projectId,
+      projectName: args.projectName,
+      filterType: args.filterType,
+      items: args.items,
+      targetId: args.targetId,
+      urlMatch: args.urlMatch,
+      port: config?.port ?? 9222,
+      adminUrl: config?.preview?.adminUrl,
+      previewUrl: config?.preview?.url,
+      editorUrl: config?.editor?.url,
+    });
+  },
+};
+
 export const allOasisTools: AgentToolDefinition[] = [
   launchBrowserTool,
   inspectUiTreeTool,
@@ -2767,6 +2954,7 @@ export const allOasisTools: AgentToolDefinition[] = [
   deleteMessagesTool,
   ensureTransformsTool,
   deleteTransformsTool,
+  manageMigrationProjectTool,
   getUiComponentsTool,
   getComponentDefTool,
   clickUiElementTool,

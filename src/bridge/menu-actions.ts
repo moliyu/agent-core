@@ -50,6 +50,8 @@ export interface MountMenuResult {
   treeId?: string;
   parentMenu?: string;
   parentId?: string;
+  /** 新创建或已复用的菜单节点 Id（用于加入迁移项目 MENU） */
+  menuId?: string;
   menuTitle?: string;
   menuPath?: string;
   pageId?: string;
@@ -688,6 +690,7 @@ export async function mountMenu(
         treeId,
         parentMenu: parentMenu || "根目录",
         parentId: String(existingItem.ParentId ?? existingItem.parentId ?? "0"),
+        ...(getNodeId(existingItem) ? { menuId: getNodeId(existingItem) } : {}),
         menuTitle: existingTitle,
         menuPath: existingPath,
         pageId,
@@ -832,6 +835,9 @@ export async function mountMenu(
     if (!nodeResp.ok) {
       throw new Error(`新增菜单节点「${title}」失败 (HTTP ${nodeResp.status}): ${JSON.stringify(nodeResp.data).slice(0, 300)}`);
     }
+    const createdMenuId = String(
+      (nodeResp.data as any)?.data?.Id ?? (nodeResp.data as any)?.Id ?? ""
+    ).trim();
 
     // 8. 刷新菜单缓存并直达新页面（或按需仅刷新当前页）
     await apiFetch(`/infra/menu/refresh/${encodeURIComponent(treeId)}`, "GET").catch(() => null);
@@ -861,6 +867,7 @@ export async function mountMenu(
       treeId,
       parentMenu: resolvedParentName,
       parentId,
+      ...(createdMenuId ? { menuId: createdMenuId } : {}),
       menuTitle: title,
       menuPath,
       pageId,

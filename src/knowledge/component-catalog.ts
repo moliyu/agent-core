@@ -310,10 +310,10 @@ export function generateQuickRefMarkdown(): string {
 ## 五、元数据层级与接口速查（BM / BE / Link / BS）
 - **BM / BE / Link**：\`PageRoot.bmName\` 定业务模块边界，内含 1 个主 BE（\`isPrimary: true\`）及通过 Link（\`父BE/子BE\`）挂载的子 BE（子表/子表单配 \`beName\` + \`parentBeName\` + \`parentId\`）。
 - **字段性质（\`fieldProperties\`）**：\`GridPlus.columns\` 透传 \`inspect_be\` 的 \`type\`/\`fieldProperties\`/\`joinType\`/\`controlType\`/\`transformCode\`/\`promptName\`；仅 \`Standard\`/\`SReference\`/\`StaticCalculated\` 可排序，\`Calculated\`/\`MReference\` 不可排序与筛选；\`Form\` 仅 \`Standard\` 与 \`SReference + extend\`（非 \`systemField\`）可写。
-- **Prompt（PT）与转换值（Transform）**：Prompt 先看 \`inspect_be({ beName }).prompts\`，缺失时调 \`create_prompt\`；转换值集合可用 \`ensure_transforms\` 按关键字搜索、查看或批量创建/补齐中英文枚举（支持 \`parCollectCode\`/\`parTransValue\` 级联），清理用 \`delete_transforms\`（均直连 IDE 会话）。
-- **消息集合（自动国际化）**：\`PageRoot\` 按 \`bmName\` 加载该 BM 下各 BE 同名集合到 \`context.l\`。搭页面**默认自动使用消息集合**（先调 \`ensure_messages({ bmName })\` 复用已有词条，缺失文案调 \`ensure_messages({ collectionCode, items })\` 批量补齐中英文，PascalCase 语义码，直接走当前 IDE 会话无需管理端；服务端即时生效，但已打开的 IDE 画布有前端缓存，绑定后核对 \`props\` 即可，勿在未刷新 DOM 中死等新文案；清理用 \`delete_messages\`）：
-  - **静态属性**：用 \`{ "_type": "MessageCollection", "value": "<Collection>.<Code>" }\`（覆盖 \`displayName\`/\`placeholder\`/\`text\`/\`label\`/\`headerTitle\`/\`buttonLabel\`/\`footerContent[].label\`/\`tabItem[].label\` 及 \`GridPlus\` 列 \`displayName\`、\`globalOperationConfig.buttons[].buttonName\`、\`rowOperationConfig.buttons[].title\`；区块/页签标题优先复用自引用词条 \`<BeName>.<BeName>\`）；
-  - **动态脚本**：\`JSExpression\` / \`events\` / \`sendMessage\` / \`confirm.showConfirm\` 中统一用 \`context.l.get('<Collection>.<Code>')\`，避免硬编码中文。
+- **Prompt / Transform / 迁移项目**：Prompt 查 \`inspect_be({ beName }).prompts\`，缺失调 \`create_prompt\`；转换值用 \`ensure_transforms\`（搜/查/建）与 \`delete_transforms\`；迁移项目用 \`manage_migration_project\` 搜/查/批量加入 \`MESSAGE\`/\`PROMPT\`/\`TRANSFORM\`/\`REACT_PAGE\`/\`MENU\`（配了 \`migration.projectName\` 或传 \`migrationProject\` 时写入工具自动同步）。
+- **消息集合（自动国际化）**：\`PageRoot\` 按 \`bmName\` 加载各 BE 同名集合到 \`context.l\`。先 \`ensure_messages({ bmName })\` 复用，缺失调 \`ensure_messages({ collectionCode, items })\` 补齐中英文（直连 IDE、服务端即时生效；已开画布有前端缓存，核对 \`props\` 即可；清理用 \`delete_messages\`）：
+  - **静态属性**：\`{ "_type": "MessageCollection", "value": "<Collection>.<Code>" }\`（文案/列头/按钮/页签等；区块标题复用 \`<BeName>.<BeName>\`）；
+  - **动态脚本**：\`JSExpression\` / \`events\` / \`sendMessage\` / \`confirm.showConfirm\` 用 \`context.l.get('<Collection>.<Code>')\`。
 - **\`request({ url, method, params/data })\` 路径（省 \`/api\`）**：主实体 \`/com/{bm}/{be}/(searchList|searchObj/{id}|addObj|updateObj/{id}|deleteObj/{id})\`；子实体 \`/com/{bm}/{parentBe}/{parentBeId}/{be}/...\`；BE 动作 \`POST /com/be/{be}/action-execute/{actionCode}\`；BS 动作 \`POST /bs/{bsName}/{actionCode}\`。
 
 ---

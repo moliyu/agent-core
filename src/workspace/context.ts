@@ -24,6 +24,13 @@ export interface OasisPreviewConfig {
   adminUrl?: string;
 }
 
+export interface OasisMigrationConfig {
+  /** 默认迁移项目 ID（可选） */
+  projectId?: string;
+  /** 默认迁移项目名称（可选；配置后创建/更新消息集合、Prompt、转换值、2.0 页面、菜单时自动加入该迁移项目） */
+  projectName?: string;
+}
+
 export interface OasisWorkspaceConfig {
   /** Chrome 远程调试端口，默认 9222 */
   port?: number;
@@ -33,6 +40,8 @@ export interface OasisWorkspaceConfig {
   editor?: OasisEditorConfig;
   /** 自动保存与真实应用预览配置 */
   preview?: OasisPreviewConfig;
+  /** 默认迁移项目配置（可选，配置后自动把新改动同步到指定迁移项目） */
+  migration?: OasisMigrationConfig;
   /** 自举生成的组件 TypeScript 规范存放目录，默认 'components' */
   componentsDir?: string;
   /** 业务预设配置存放目录，默认 'presets' */
@@ -44,6 +53,7 @@ export interface ResolvedOasisWorkspaceConfig {
   urlMatch: string;
   editor: Required<OasisEditorConfig>;
   preview: Required<OasisPreviewConfig>;
+  migration: Required<OasisMigrationConfig>;
   componentsDir: string;
   presetsDir: string;
 }
@@ -61,6 +71,10 @@ export const DEFAULT_CONFIG: ResolvedOasisWorkspaceConfig = {
     url: "",
     defaultApp: "",
     adminUrl: "",
+  },
+  migration: {
+    projectId: "",
+    projectName: "",
   },
   componentsDir: "components",
   presetsDir: "presets",
@@ -82,6 +96,10 @@ export class WorkspaceContext {
       preview: {
         ...DEFAULT_CONFIG.preview,
         ...(config?.preview || {}),
+      },
+      migration: {
+        ...DEFAULT_CONFIG.migration,
+        ...(config?.migration || {}),
       },
     };
   }
