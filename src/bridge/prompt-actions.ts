@@ -1,7 +1,14 @@
-import { OasisAgentCore } from "../index.js";
 import { PageBridge, PageFetchResult } from "./page-bridge.js";
-import { findMatchingBrowserTab, isBlankTabUrl, BrowserTabSummary } from "../tools/oasis-editor-tools.js";
-import { isHashRoutedAppUrl } from "./menu-actions.js";
+import { BrowserTabSummary } from "./cdp-tabs.js";
+import {
+  addMessageInfo,
+  buildTzParamsUrl,
+  connectAdminApiSession,
+  extractCreatedId,
+  extractRows,
+  isBusinessError,
+  isUnauthorizedResponse,
+} from "./oasis-admin-client.js";
 
 export interface CreatePromptFieldInput {
   /** BE 字段名（如 "Name", "Code", "Id"） */
@@ -113,79 +120,6 @@ interface RawMetaField {
   Type?: string;
 }
 
-function extractArray(payload: unknown): any[] {
-  if (Array.isArray(payload)) return payload;
-  if (!payload || typeof payload !== "object") return [];
-  const obj = payload as Record<string, any>;
-  if (Array.isArray(obj.data?.root)) return obj.data.root;
-  if (Array.isArray(obj.data?.data)) return obj.data.data;
-  if (Array.isArray(obj.data)) return obj.data;
-  if (Array.isArray(obj.root)) return obj.root;
-  return [];
-}
-
-function extractCreatedId(payload: unknown): string {
-  if (!payload || typeof payload !== "object") return "";
-  const obj = payload as Record<string, any>;
-  const candidates = [
-    obj.data?.Id,
-    obj.data?.id,
-    obj.data?.data?.Id,
-    obj.data?.data?.id,
-    obj.Id,
-    obj.id,
-  ];
-  for (const c of candidates) {
-    if (typeof c === "string" && c.trim()) return c.trim();
-    if (typeof c === "number" && Number.isFinite(c)) return String(c);
-  }
-  return "";
-}
-
-function buildTzParamsUrl(
-  apiPath: string,
-  condition: Record<string, unknown>,
-  resultFld: string,
-  limit = 200
-): string {
-  const params = new URLSearchParams({
-    tzParams: JSON.stringify({
-      resultFld,
-      sort: {},
-      condition,
-      dataset: "",
-      page: 1,
-      limit,
-      resultCount: false,
-    }),
-  });
-  return `${apiPath}?${params.toString()}`;
-}
-
-function isEditorTab(tab: BrowserTabSummary, editorUrl?: string): boolean {
-  const url = (tab.url || "").toLowerCase();
-  if (!url) return false;
-  if (url.includes("/preview")) return false;
-  if (editorUrl) {
-    try {
-      const editorHost = new URL(editorUrl).host.toLowerCase();
-      if (tab.url && new URL(tab.url).host.toLowerCase() === editorHost) return true;
-    } catch {
-      // ignore invalid URL
-    }
-  }
-  return url.includes("ide.") || url.includes("ide-") || url.includes("/ui-editor");
-}
-
-function deriveAdminApiBase(url?: string): string {
-  if (!url || !/^https?:\/\//i.test(url.trim())) return "";
-  try {
-    return `${new URL(url.trim()).origin}/admin/api`;
-  } catch {
-    return "";
-  }
-}
-
 function inferControlType(meta: RawMetaField): string {
   if (meta.ControlType && meta.ControlType.trim()) {
     return meta.ControlType.trim();
@@ -198,69 +132,6 @@ function inferControlType(meta: RawMetaField): string {
   return "string";
 }
 
-async function listPageTabs(port: number): Promise<BrowserTabSummary[]> {
-  const resp = await fetch(`http://127.0.0.1:${port}/json/list`, {
-    signal: AbortSignal.timeout(3000),
-  });
-  if (!resp.ok) {
-    throw new Error(`无法连接 Chrome 调试端口 ${port} (HTTP ${resp.status})`);
-  }
-  const raw = (await resp.json()) as Array<{
-    id?: string;
-    type?: string;
-    title?: string;
-    url?: string;
-  }>;
-  return raw
-    .filter((t) => t.type === "page" && t.id)
-    .map((t) => ({
-      id: t.id!,
-      title: t.title || "",
-      url: t.url || "",
-    }));
-}
-
-function selectApiTab(
-  tabs: BrowserTabSummary[],
-  options: CreatePromptOptions
-): BrowserTabSummary | undefined {
-  if (options.targetId) {
-    return tabs.find((t) => t.id === options.targetId);
-  }
-  if (options.urlMatch) {
-    const matched = findMatchingBrowserTab(tabs, options.urlMatch);
-    if (matched) return matched;
-  }
-
-  const validTabs = tabs.filter(
-    (t) => Boolean(t.url) && !isBlankTabUrl(t.url!) && /^https?:\/\//i.test(t.url!)
-  );
-
-  // 1. 优先复用当前环境已登录的 IDE 标签页（持有有效 Bearer Token 且放行 CORS，无需额外打开管理端）
-  const editorTabs = validTabs.filter((t) => isEditorTab(t, options.editorUrl));
-  if (options.editorUrl) {
-    const matchedEditor = findMatchingBrowserTab(editorTabs, options.editorUrl);
-    if (matchedEditor) return matchedEditor;
-  }
-  if (editorTabs.length > 0) return editorTabs[0];
-
-  // 2. 兜底：管理端或业务应用标签页
-  const nonEditorTabs = validTabs.filter((t) => !isEditorTab(t, options.editorUrl));
-  if (options.adminUrl) {
-    const matched = findMatchingBrowserTab(nonEditorTabs, options.adminUrl);
-    if (matched) return matched;
-  }
-  const hashTab = nonEditorTabs.find((t) => isHashRoutedAppUrl(t.url));
-  if (hashTab) return hashTab;
-
-  if (options.previewUrl) {
-    const matched = findMatchingBrowserTab(nonEditorTabs, options.previewUrl);
-    if (matched) return matched;
-  }
-
-  return nonEditorTabs[0];
-}
-
 /**
  * 一站式快速创建 Prompt（PT）及其字段配置，并按消息集合规范自动补齐 BE 字段的 zh-CN TagCode。
  * 新建 Prompt 后无需刷新缓存，立即可在组件 promptName 中使用。
@@ -269,7 +140,6 @@ export async function createPrompt(
   options: CreatePromptOptions,
   deps: CreatePromptDeps = {}
 ): Promise<CreatePromptResult> {
-  const port = options.port ?? 9222;
   const name = options.name.trim();
   const beName = options.beName.trim();
   const labelField = options.labelField.trim();
@@ -289,178 +159,39 @@ export async function createPrompt(
     throw new Error("create_prompt 需要提供展示字段名 labelField（PtLabel Field）。");
   }
 
-  const getTabs = deps.listTabs ?? listPageTabs;
-  const openNewTab =
-    deps.openTab ??
-    (async (p: number, url: string): Promise<string | undefined> => {
-      const endpoint = `http://127.0.0.1:${p}/json/new?${encodeURIComponent(url)}`;
-      const resp = await fetch(endpoint, { method: "PUT", signal: AbortSignal.timeout(3000) })
-        .catch(() => fetch(endpoint, { method: "GET", signal: AbortSignal.timeout(3000) }))
-        .catch(() => null);
-      const createdJson = resp?.ok
-        ? ((await resp.json().catch(() => null)) as { id?: string } | null)
-        : null;
-      await new Promise((r) => setTimeout(r, 1500));
-      return createdJson?.id;
-    });
-  const connectToTab =
-    deps.connectTab ??
-    ((p: number, targetId: string) =>
-      OasisAgentCore.connect({
-        port: p,
-        preferredTargetId: targetId,
-        targetFilter: (t) => t.id === targetId,
-        includeNonEditor: true,
-      }));
-
-  // 1. 寻找已打开的管理端或业务应用标签页
-  let tabs = await getTabs(port);
-  let apiTab = selectApiTab(tabs, options);
-
-  const openUrl = options.adminUrl?.trim() || options.previewUrl?.trim() || "";
-  if (!apiTab && openUrl) {
-    const newId = await openNewTab(port, openUrl);
-    tabs = await getTabs(port);
-    apiTab = (newId ? tabs.find((t) => t.id === newId) : undefined) || selectApiTab(tabs, options);
-  }
-
-  if (!apiTab?.id) {
+  const conn = await connectAdminApiSession(
+    {
+      ...options,
+      needAdminTabMessage:
+        "调试 Chrome 中尚未打开已登录的管理端或业务应用标签页。请在调试 Chrome 中「新建一个标签页」打开并登录 Oasis 管理端（或业务应用），完成后回复「已登录」再继续创建 Prompt。",
+      needLoginMessage:
+        "当前标签页处于登录页，请先在调试 Chrome 中完成登录，然后回复「已登录」再继续创建 Prompt。",
+    },
+    deps
+  );
+  if (!conn.ok) {
     return {
       success: false,
-      status: "need_admin_tab",
+      status: conn.status,
       name,
       beName,
-      message:
-        "调试 Chrome 中尚未打开已登录的管理端或业务应用标签页。请在调试 Chrome 中「新建一个标签页」打开并登录 Oasis 管理端（或业务应用），完成后回复「已登录」再继续创建 Prompt。",
+      ...(conn.targetId ? { targetId: conn.targetId } : {}),
+      ...(conn.targetUrl ? { targetUrl: conn.targetUrl } : {}),
+      message: conn.message,
     };
   }
 
-  const targetTabId = apiTab.id;
-  const pageBridge = await connectToTab(port, targetTabId);
+  const { pageBridge, tab: apiTab, pageState, apiFetch } = conn;
   try {
-    const pageState = await pageBridge.evaluate<{
-      url: string;
-      isLoginPage: boolean;
-      authToken: string;
-      apiBase?: string;
-    }>(`(() => {
-      const isVisible = (el) => {
-        if (!el || !(el instanceof Element)) return false;
-        const s = window.getComputedStyle(el);
-        if (s.display === "none" || s.visibility === "hidden" || s.opacity === "0") return false;
-        const r = el.getBoundingClientRect();
-        return r.width > 0 && r.height > 0;
-      };
-      const hasPassword = Array.from(document.querySelectorAll('input[type="password"]')).some(isVisible);
-      const isLoginPage =
-        location.pathname.includes("/login") ||
-        location.hash.includes("#/login") ||
-        hasPassword;
-      const jwtRegex = /eyJ[A-Za-z0-9_-]{10,}\\.[A-Za-z0-9_-]{10,}\\.[A-Za-z0-9_-]{10,}/;
-      let authToken = "";
-      const scanStorage = (store) => {
-        if (!store) return "";
-        const preferredKeys = [];
-        const otherKeys = [];
-        for (let i = 0; i < store.length; i++) {
-          const k = store.key(i);
-          if (!k) continue;
-          if (/token|auth|jwt|user/i.test(k)) preferredKeys.push(k);
-          else otherKeys.push(k);
-        }
-        for (const k of [...preferredKeys, ...otherKeys]) {
-          try {
-            const v = store.getItem(k) || "";
-            const m = v.match(jwtRegex);
-            if (m) return m[0];
-          } catch {}
-        }
-        return "";
-      };
-      try {
-        authToken = scanStorage(localStorage) || scanStorage(sessionStorage);
-      } catch {}
-      let apiBase = "";
-      try {
-        const entries = performance.getEntriesByType("resource");
-        for (let i = entries.length - 1; i >= 0; i--) {
-          const u = entries[i]?.name || "";
-          const idx = u.indexOf("/admin/api/");
-          if (idx !== -1) {
-            apiBase = u.slice(0, idx + "/admin/api".length);
-            break;
-          }
-        }
-      } catch {}
-      return { url: location.href, isLoginPage, authToken, apiBase };
-    })()`);
-
-    if (pageState.isLoginPage) {
-      return {
-        success: false,
-        status: "need_login",
-        name,
-        beName,
-        targetId: apiTab.id,
-        targetUrl: pageState.url || apiTab.url,
-        message:
-          "当前标签页处于登录页，请先在调试 Chrome 中完成登录，然后回复「已登录」再继续创建 Prompt。",
-      };
-    }
-
-    const isEditor = isEditorTab(apiTab, options.editorUrl);
-    const resolvedApiBase = isEditor
-      ? pageState.apiBase || deriveAdminApiBase(options.adminUrl) || deriveAdminApiBase(options.previewUrl)
-      : "/admin/api";
-
-    if (isEditor && !resolvedApiBase) {
-      return {
-        success: false,
-        status: "need_admin_tab",
-        name,
-        beName,
-        targetId: apiTab.id,
-        targetUrl: pageState.url || apiTab.url,
-        message:
-          "已连接 IDE 标签页，但尚未检测到后端 /admin/api 基址（请先在 IDE 中打开任意页面，或打开已登录的管理端/业务应用标签页）。",
-      };
-    }
-
-    const baseHeaders: Record<string, string> = {};
-    if (pageState.authToken) {
-      baseHeaders["Authorization"] = `Bearer ${pageState.authToken}`;
-    }
-
-    const apiFetch = async (
-      apiPath: string,
-      method: "GET" | "POST" = "GET",
-      body?: unknown
-    ): Promise<PageFetchResult> => {
-      const normalizedPath = apiPath.startsWith("/admin/api")
-        ? apiPath.slice("/admin/api".length)
-        : apiPath;
-      const fullUrl = `${resolvedApiBase}${normalizedPath}`;
-      return await pageBridge.fetch({
-        url: fullUrl,
-        method,
-        headers:
-          method === "POST"
-            ? { ...baseHeaders, "Content-Type": "application/json" }
-            : baseHeaders,
-        ...(body !== undefined ? { body } : {}),
-      });
-    };
-
     const checkUnauthorized = (resp: PageFetchResult): CreatePromptResult | null => {
-      const code = (resp.data as any)?.code;
-      if (resp.status === 401 || code === 401 || code === "401") {
+      if (isUnauthorizedResponse(resp)) {
         return {
           success: false,
           status: "need_login",
           name,
           beName,
-          targetId: apiTab!.id,
-          targetUrl: pageState.url || apiTab!.url,
+          targetId: apiTab.id,
+          targetUrl: pageState.url || apiTab.url,
           message:
             "当前会话登录态已过期（HTTP 401），请在调试 Chrome 中刷新并重新登录后再继续创建 Prompt。",
         };
@@ -481,7 +212,7 @@ export async function createPrompt(
     const unauth1 = checkUnauthorized(existingResp);
     if (unauth1) return unauth1;
 
-    const existingList = extractArray(existingResp.data);
+    const existingList = extractRows(existingResp.data);
     const existing = existingList.find(
       (item) => String(item.Name ?? item.name ?? "").trim() === name
     );
@@ -514,7 +245,7 @@ export async function createPrompt(
     const unauth2 = checkUnauthorized(beResp);
     if (unauth2) return unauth2;
 
-    const beRow = extractArray(beResp.data).find(
+    const beRow = extractRows(beResp.data).find(
       (b) => String(b.Name ?? "").trim() === beName
     );
     const beId = String(beRow?.Id ?? "").trim();
@@ -535,7 +266,7 @@ export async function createPrompt(
     const unauth3 = checkUnauthorized(fieldsResp);
     if (unauth3) return unauth3;
 
-    const metaFields = extractArray(fieldsResp.data) as RawMetaField[];
+    const metaFields = extractRows(fieldsResp.data) as RawMetaField[];
     const metaFieldMap = new Map<string, RawMetaField>();
     for (const mf of metaFields) {
       if (mf.Name) metaFieldMap.set(mf.Name.trim(), mf);
@@ -592,7 +323,9 @@ export async function createPrompt(
         ),
         "GET"
       );
-      const dsRow = extractArray(dsResp.data).find(
+      const unauthDs = checkUnauthorized(dsResp);
+      if (unauthDs) return unauthDs;
+      const dsRow = extractRows(dsResp.data).find(
         (d) => String(d.Name ?? "").trim() === datasetName
       );
       datasetId = String(dsRow?.Id ?? "").trim();
@@ -615,7 +348,9 @@ export async function createPrompt(
         ),
         "GET"
       );
-      const collRow = extractArray(collResp.data).find(
+      const unauthColl = checkUnauthorized(collResp);
+      if (unauthColl) return unauthColl;
+      const collRow = extractRows(collResp.data).find(
         (c) => String(c.CollectionCode ?? "").trim() === beName
       );
       let collectionId = String(collRow?.Id ?? "").trim();
@@ -633,7 +368,9 @@ export async function createPrompt(
             },
           }
         );
-        if (!addCollResp.ok) {
+        const unauthAddColl = checkUnauthorized(addCollResp);
+        if (unauthAddColl) return unauthAddColl;
+        if (isBusinessError(addCollResp)) {
           throw new Error(
             `创建 BE 消息集合「${beName}」失败 (HTTP ${addCollResp.status}): ${JSON.stringify(addCollResp.data).slice(0, 300)}`
           );
@@ -649,7 +386,9 @@ export async function createPrompt(
             ),
             "GET"
           );
-          collectionId = String(extractArray(retryColl.data)[0]?.Id ?? "").trim();
+          const unauthRetryColl = checkUnauthorized(retryColl);
+          if (unauthRetryColl) return unauthRetryColl;
+          collectionId = String(extractRows(retryColl.data)[0]?.Id ?? "").trim();
         }
         if (collectionId) {
           createdMessageCollection = beName;
@@ -666,8 +405,10 @@ export async function createPrompt(
           ),
           "GET"
         );
+        const unauthMsgList = checkUnauthorized(msgListResp);
+        if (unauthMsgList) return unauthMsgList;
         const existingCodes = new Set(
-          extractArray(msgListResp.data).map((m) => String(m.MessageCode ?? "").trim())
+          extractRows(msgListResp.data).map((m) => String(m.MessageCode ?? "").trim())
         );
 
         for (const f of rawInputs) {
@@ -675,22 +416,16 @@ export async function createPrompt(
           const mf = metaFieldMap.get(f.fieldName)!;
           const tagCode = `${beName}.${f.fieldName}`;
           const desc = (f.displayName?.trim() || mf.Comments?.trim() || f.fieldName);
-          const addMsgResp = await apiFetch(
-            `/system/TZMessageCollection/TZMessageCollection/${encodeURIComponent(collectionId)}/TZMessageInfo/addObj`,
-            "POST",
-            {
-              dataset: "",
-              data: {
-                "CollectionId-value": collectionId,
-                "Lanuage-value": "zh-CN",
-                "MessageCode-value": f.fieldName,
-                "MessageDesc-value": desc,
-                "TagCode-value": tagCode,
-                "ActiveFlg-value": "Y",
-              },
-            }
-          );
-          if (!addMsgResp.ok) {
+          const addMsgResp = await addMessageInfo(apiFetch, {
+            collectionId,
+            language: "zh-CN",
+            messageCode: f.fieldName,
+            messageDesc: desc,
+            tagCode,
+          });
+          const unauthAddMsg = checkUnauthorized(addMsgResp);
+          if (unauthAddMsg) return unauthAddMsg;
+          if (isBusinessError(addMsgResp)) {
             throw new Error(
               `写入字段消息「${tagCode}」失败 (HTTP ${addMsgResp.status}): ${JSON.stringify(addMsgResp.data).slice(0, 300)}`
             );
@@ -716,7 +451,9 @@ export async function createPrompt(
       dataset: "",
       data: promptData,
     });
-    if (!addPromptResp.ok) {
+    const unauthAddPrompt = checkUnauthorized(addPromptResp);
+    if (unauthAddPrompt) return unauthAddPrompt;
+    if (isBusinessError(addPromptResp)) {
       throw new Error(
         `创建 Prompt「${name}」失败 (HTTP ${addPromptResp.status}): ${JSON.stringify(addPromptResp.data).slice(0, 300)}`
       );
@@ -733,7 +470,9 @@ export async function createPrompt(
         ),
         "GET"
       );
-      const found = extractArray(refetchResp.data).find(
+      const unauthRefetch = checkUnauthorized(refetchResp);
+      if (unauthRefetch) return unauthRefetch;
+      const found = extractRows(refetchResp.data).find(
         (item) => String(item.Name ?? "").trim() === name
       );
       promptId = String(found?.Id ?? "").trim();
@@ -782,7 +521,9 @@ export async function createPrompt(
           data: fieldData,
         }
       );
-      if (!addFieldResp.ok) {
+      const unauthAddField = checkUnauthorized(addFieldResp);
+      if (unauthAddField) return unauthAddField;
+      if (isBusinessError(addFieldResp)) {
         throw new Error(
           `创建 Prompt 字段「${f.fieldName}」失败 (HTTP ${addFieldResp.status}): ${JSON.stringify(addFieldResp.data).slice(0, 300)}`
         );

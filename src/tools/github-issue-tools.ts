@@ -6,6 +6,7 @@ export const githubListIssuesTool: AgentToolDefinition = {
   name: "github_list_issues",
   description:
     "列出 GitHub 仓库中的 Issues 列表（默认读取打开中的待办任务，支持按 label、state、limit 过滤）。可用于 Agent 自动读取当前待处理需求与任务。",
+  executionMode: "offline",
   requiresEditor: false,
   parameters: z.object({
     repo: z
@@ -29,6 +30,7 @@ export const githubGetIssueTool: AgentToolDefinition = {
   name: "github_get_issue",
   description:
     "获取指定 GitHub Issue 的详细内容与评论记录。供 Agent 读取任务要求、UI 验收标准或复查历史上下文。",
+  executionMode: "offline",
   requiresEditor: false,
   parameters: z.object({
     issue_number: z.number().describe("Issue 编号，例如 1"),
@@ -46,6 +48,7 @@ export const githubCreateIssueTool: AgentToolDefinition = {
   name: "github_create_issue",
   description:
     "在 GitHub 仓库中创建新的 Issue。供 Agent 在自动化运行过程中自动上报异常、Schema 缺失、画布故障或创建新待办追踪。",
+  executionMode: "offline",
   requiresEditor: false,
   parameters: z.object({
     title: z.string().describe("Issue 标题"),
@@ -65,6 +68,7 @@ export const githubCommentIssueTool: AgentToolDefinition = {
   name: "github_comment_issue",
   description:
     "在指定 GitHub Issue 下添加评论。用于 Agent 自动回填任务执行结果、验证结论或运行时进展。",
+  executionMode: "offline",
   requiresEditor: false,
   parameters: z.object({
     issue_number: z.number().describe("Issue 编号"),
@@ -85,6 +89,7 @@ export const githubCloseIssueTool: AgentToolDefinition = {
   name: "github_close_issue",
   description:
     "关闭指定的 GitHub Issue。供 Agent 完成页面搭建任务后自动关闭 Issue，支持同时附加完成备注。",
+  executionMode: "offline",
   requiresEditor: false,
   parameters: z.object({
     issue_number: z.number().describe("Issue 编号"),

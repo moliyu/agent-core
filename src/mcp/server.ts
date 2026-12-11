@@ -11,8 +11,8 @@ import { z } from "zod";
 import { OasisAgentCore, isNonEditorTarget } from "../index.js";
 import { OasisEditorBridge } from "../bridge/oasis-editor-bridge.js";
 import { PageBridge } from "../bridge/page-bridge.js";
-import { openBlankCanvas, openExistingPage, ensureIdeReady, deletePage } from "../bridge/ide-actions.js";
-import { allOasisTools, formatTreeOutline } from "../tools/oasis-editor-tools.js";
+import { ensureIdeReady } from "../bridge/ide-actions.js";
+import { allOasisTools, resolveToolExecutionMode } from "../tools/oasis-editor-tools.js";
 import { WorkspaceContext } from "../workspace/context.js";
 import { ChromeLauncher } from "../cdp/chrome-launcher.js";
 import { syncWorkspaceTemplatesIfNeeded } from "../cli/init.js";
@@ -198,7 +198,10 @@ export async function startMcpServer(options: McpServerOptions = {}): Promise<vo
         try {
           const ok = await pageBridgeInstance.evaluate<boolean>("Boolean(window)");
           if (ok) return pageBridgeInstance;
-        } catch {
+        } catch (err) {
+          console.error(
+            `[oasis-agent-core] 缓存 PageBridge 连通性检测失败，将重新连接: ${err instanceof Error ? err.message : String(err)}`
+          );
           pageBridgeInstance = null;
         }
       }
@@ -252,8 +255,10 @@ export async function startMcpServer(options: McpServerOptions = {}): Promise<vo
             }
           }
         }
-      } catch {
-        // fall through to standard OasisAgentCore.connect
+      } catch (err) {
+        console.error(
+          `[oasis-agent-core] 按 host 匹配/新建标签页失败，回退默认连接流程: ${err instanceof Error ? err.message : String(err)}`
+        );
       }
     }
 
@@ -300,7 +305,10 @@ export async function startMcpServer(options: McpServerOptions = {}): Promise<vo
       try {
         const ok = await cached.evaluate<boolean>("Boolean(window)");
         if (ok) return cached;
-      } catch {
+      } catch (err) {
+        console.error(
+          `[oasis-agent-core] 缓存标签页连接 (${cacheKey}) 已失效，将重新连接: ${err instanceof Error ? err.message : String(err)}`
+        );
         try {
           cached.connection.close();
         } catch {
@@ -370,7 +378,10 @@ export async function startMcpServer(options: McpServerOptions = {}): Promise<vo
           saveLastTargetId(editorBridge.pageBridge.targetId, editorBridge.pageBridge.targetUrl);
           return editorBridge;
         }
-      } catch {
+      } catch (err) {
+        console.error(
+          `[oasis-agent-core] 缓存 EditorBridge 可用性检测失败，将重新初始化: ${err instanceof Error ? err.message : String(err)}`
+        );
         editorBridge = null;
       }
     }
@@ -380,7 +391,10 @@ export async function startMcpServer(options: McpServerOptions = {}): Promise<vo
       let pageBridge: PageBridge;
       try {
         pageBridge = await getOrInitPageBridge(triedIds.length > 0 ? triedIds : undefined);
-      } catch {
+      } catch (err) {
+        console.error(
+          `[oasis-agent-core] getOrInitEditor 第 ${attempt + 1} 次获取 PageBridge 失败: ${err instanceof Error ? err.message : String(err)}`
+        );
         break;
       }
       const candidate = new OasisEditorBridge(pageBridge);
@@ -389,7 +403,10 @@ export async function startMcpServer(options: McpServerOptions = {}): Promise<vo
         editorBridge = candidate;
         saveLastTargetId(pageBridge.targetId, pageBridge.targetUrl);
         return editorBridge;
-      } catch {
+      } catch (err) {
+        console.error(
+          `[oasis-agent-core] 第 ${attempt + 1} 次等待画布 Bridge 就绪失败 (targetId=${pageBridge.targetId ?? "unknown"}): ${err instanceof Error ? err.message : String(err)}`
+        );
         // 快速探测是否已登录但停留在欢迎页/操作面板（尚未进入画布）
         const onIdeShell = await pageBridge
           .evaluate<boolean>(`(() => {
@@ -485,151 +502,89 @@ export async function startMcpServer(options: McpServerOptions = {}): Promise<vo
     workspace = WorkspaceContext.findAndLoad(workspace.rootDir);
 
     try {
-      // 2.1 针对无需编辑器的工具（如 launch_browser、get_component_def），无需连接画布 Bridge
-      if (tool.requiresEditor === false) {
-        const validatedArgs = tool.parameters.parse(args ?? {});
-        const getLiveEditor = async (): Promise<OasisEditorBridge | null> => {
-          if (editorBridge) {
+      const mode = resolveToolExecutionMode(tool);
+      const validatedArgs = tool.parameters.parse(args ?? {}) as Record<string, any>;
+
+      switch (mode) {
+        case "offline": {
+          const getLiveEditor = async (): Promise<OasisEditorBridge | null> => {
+            if (editorBridge) {
+              try {
+                const av = await editorBridge.getAvailability();
+                if (av && av.available) return editorBridge;
+              } catch {
+                // ignore stale bridge
+              }
+            }
             try {
-              const av = await editorBridge.getAvailability();
-              if (av && av.available) return editorBridge;
+              const pb = await OasisAgentCore.connect({
+                port: getPort(),
+                preferredTargetId: loadLastTargetId(),
+                timeoutMs: 2500,
+              });
+              const candidate = new OasisEditorBridge(pb);
+              const av = await candidate.getAvailability();
+              if (av && av.available) {
+                editorBridge = candidate;
+                pageBridgeInstance = pb;
+                return candidate;
+              }
+              try {
+                pb.connection.close();
+              } catch {}
             } catch {
-              // ignore stale bridge
+              // IDE not open or bridge not ready; stay offline
             }
-          }
-          try {
-            const pb = await OasisAgentCore.connect({
-              port: getPort(),
-              preferredTargetId: loadLastTargetId(),
-              timeoutMs: 2500,
+            return null;
+          };
+          const result = await tool.execute(null as any, validatedArgs, {
+            workspace,
+            getLiveEditor,
+          });
+          return buildToolResponse(result);
+        }
+
+        case "page": {
+          const pageBridge = await getPageBridgeForTarget(
+            validatedArgs?.targetId,
+            validatedArgs?.urlMatch
+          );
+          const result = await tool.execute(
+            new OasisEditorBridge(pageBridge),
+            validatedArgs,
+            { workspace, pageBridge }
+          );
+          return buildToolResponse(result);
+        }
+
+        case "ide_lifecycle": {
+          const result = await enqueueEditorMutation(async () => {
+            return await tool.execute(null as any, validatedArgs, {
+              workspace,
+              getOrInitPageBridge,
+              onEditorReady: (ed) => {
+                editorBridge = ed;
+              },
+              saveLastTargetId,
             });
-            const candidate = new OasisEditorBridge(pb);
-            const av = await candidate.getAvailability();
-            if (av && av.available) {
-              editorBridge = candidate;
-              pageBridgeInstance = pb;
-              return candidate;
-            }
-            try {
-              pb.connection.close();
-            } catch {}
-          } catch {
-            // IDE not open or bridge not ready; stay offline
-          }
-          return null;
-        };
-        const result = await tool.execute(null as any, validatedArgs, {
-          workspace,
-          getLiveEditor,
-        });
-        return buildToolResponse(result);
-      }
-
-      if (tool.requiresPageOnly) {
-        const validatedArgs = tool.parameters.parse(args ?? {}) as Record<string, any>;
-        const pageBridge = await getPageBridgeForTarget(
-          validatedArgs?.targetId,
-          validatedArgs?.urlMatch
-        );
-        const result = await tool.execute(
-          new OasisEditorBridge(pageBridge),
-          validatedArgs,
-          { workspace, pageBridge }
-        );
-        return buildToolResponse(result);
-      }
-
-      if (name === "open_blank_canvas") {
-        const validatedArgs = tool.parameters.parse(args ?? {}) as Record<string, any>;
-        const overrideEditorUrl =
-          typeof validatedArgs.editorUrl === "string" ? validatedArgs.editorUrl.trim() : undefined;
-        const res = await enqueueEditorMutation(async () => {
-          const pageBridge = await getOrInitPageBridge(undefined, overrideEditorUrl);
-          const out = await openBlankCanvas(pageBridge, {
-            editorUrl: overrideEditorUrl || workspace.config.editor.url,
-            editorUsername: workspace.config.editor.username,
-            editorPassword: workspace.config.editor.password,
           });
-          editorBridge = new OasisEditorBridge(pageBridge);
-          await editorBridge.waitForReady(15000);
-          saveLastTargetId(pageBridge.targetId, pageBridge.targetUrl);
-          let outline: string | undefined;
-          try {
-            const snap = await editorBridge.getSnapshot();
-            outline = formatTreeOutline(snap.serializedNodes, snap.selectedNodeId);
-          } catch {
-            // ignore outline error
-          }
-          return { ...out, ...(outline ? { outline } : {}) };
-        });
-        return buildToolResponse(res);
-      }
+          return buildToolResponse(result);
+        }
 
-      if (name === "delete_page") {
-        const validatedArgs = tool.parameters.parse(args ?? {}) as Record<string, any>;
-        const overrideEditorUrl =
-          typeof validatedArgs.editorUrl === "string" ? validatedArgs.editorUrl.trim() : undefined;
-        const res = await enqueueEditorMutation(async () => {
-          const pageBridge = await getOrInitPageBridge(undefined, overrideEditorUrl);
-          const out = await deletePage(pageBridge, {
-            name: validatedArgs.name,
-            device: validatedArgs.device,
-            confirm: validatedArgs.confirm,
-            editorUrl: overrideEditorUrl || workspace.config.editor.url,
-            editorUsername: workspace.config.editor.username,
-            editorPassword: workspace.config.editor.password,
-          });
-          saveLastTargetId(pageBridge.targetId, pageBridge.targetUrl);
-          return out;
-        });
-        return buildToolResponse(res);
-      }
-
-      if (name === "open_page") {
-        const validatedArgs = tool.parameters.parse(args ?? {}) as Record<string, any>;
-        const overrideEditorUrl =
-          typeof validatedArgs.editorUrl === "string" ? validatedArgs.editorUrl.trim() : undefined;
-        const res = await enqueueEditorMutation(async () => {
-          const pageBridge = await getOrInitPageBridge(undefined, overrideEditorUrl);
-          const out = await openExistingPage(pageBridge, {
-            name: validatedArgs.name,
-            device: validatedArgs.device,
-            autoLock: validatedArgs.autoLock,
-            editorUrl: overrideEditorUrl || workspace.config.editor.url,
-            editorUsername: workspace.config.editor.username,
-            editorPassword: workspace.config.editor.password,
-          });
-          editorBridge = new OasisEditorBridge(pageBridge);
-          await editorBridge.waitForReady(15000);
-          saveLastTargetId(pageBridge.targetId, pageBridge.targetUrl);
-          let outline: string | undefined;
-          try {
-            const snap = await editorBridge.getSnapshot();
-            outline = formatTreeOutline(snap.serializedNodes, snap.selectedNodeId);
-          } catch {
-            // ignore outline error
-          }
-          return { ...out, ...(outline ? { outline } : {}) };
-        });
-        return buildToolResponse(res);
-      }
-
-      const validatedArgs = tool.parameters.parse(args ?? {});
-      const isMutationTool =
-        name === "apply_ui_tree" ||
-        name === "edit_ui_tree" ||
-        name === "batch_edit_ui_tree" ||
-        name === "save_page";
-      const result = isMutationTool
-        ? await enqueueEditorMutation(async () => {
+        case "editor_mutation": {
+          const result = await enqueueEditorMutation(async () => {
             const editor = await getOrInitEditor();
             return await tool.execute(editor, validatedArgs, { workspace });
-          })
-        : await (async () => {
-            const editor = await getOrInitEditor();
-            return await tool.execute(editor, validatedArgs, { workspace });
-          })();
-      return buildToolResponse(result);
+          });
+          return buildToolResponse(result);
+        }
+
+        case "editor_read": {
+          const editor = await getOrInitEditor();
+          const result = await tool.execute(editor, validatedArgs, { workspace });
+          return buildToolResponse(result);
+        }
+      }
     } catch (err: any) {
       return {
         isError: true,

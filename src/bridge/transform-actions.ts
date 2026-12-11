@@ -1,7 +1,13 @@
-import { OasisAgentCore } from "../index.js";
-import { PageBridge, PageFetchResult } from "./page-bridge.js";
-import { findMatchingBrowserTab, isBlankTabUrl, BrowserTabSummary } from "../tools/oasis-editor-tools.js";
-import { isHashRoutedAppUrl } from "./menu-actions.js";
+import { PageBridge } from "./page-bridge.js";
+import { BrowserTabSummary } from "./cdp-tabs.js";
+import {
+  buildTzParamsUrl,
+  connectAdminApiSession,
+  extractCreatedId,
+  extractRows,
+  isBusinessError,
+  isUnauthorizedResponse,
+} from "./oasis-admin-client.js";
 
 const TRANSFORM_BASE = "/system/TZTransform/TZTransformCollection/TZTransformCollection";
 
@@ -148,342 +154,6 @@ export interface TransformActionsDeps {
   connectTab?: (port: number, targetId: string) => Promise<PageBridge>;
 }
 
-function extractArray(data: unknown): Array<Record<string, any>> {
-  if (Array.isArray(data)) return data as Array<Record<string, any>>;
-  if (data && typeof data === "object") {
-    const obj = data as Record<string, any>;
-    for (const key of ["root", "rows", "list", "items", "records"]) {
-      if (Array.isArray(obj[key])) return obj[key];
-    }
-    if (obj.data && typeof obj.data === "object") {
-      return extractArray(obj.data);
-    }
-  }
-  return [];
-}
-
-function extractCreatedId(data: unknown): string {
-  if (!data || typeof data !== "object") return "";
-  const obj = data as Record<string, any>;
-  for (const key of ["Id", "id"]) {
-    if (obj[key] !== undefined && obj[key] !== null && String(obj[key]).trim()) {
-      return String(obj[key]).trim();
-    }
-  }
-  if (obj.data && typeof obj.data === "object") {
-    return extractCreatedId(obj.data);
-  }
-  return "";
-}
-
-function buildTzParamsUrl(
-  apiPath: string,
-  condition: Record<string, unknown>,
-  resultFld: string,
-  limit = 500
-): string {
-  const params = new URLSearchParams({
-    tzParams: JSON.stringify({
-      resultFld,
-      sort: {},
-      condition,
-      dataset: "",
-      page: 1,
-      limit,
-      resultCount: false,
-    }),
-  });
-  return `${apiPath}?${params.toString()}`;
-}
-
-function isEditorTab(tab: BrowserTabSummary, editorUrl?: string): boolean {
-  const url = (tab.url || "").toLowerCase();
-  if (!url) return false;
-  if (url.includes("/preview")) return false;
-  if (editorUrl) {
-    try {
-      const editorHost = new URL(editorUrl).host.toLowerCase();
-      if (tab.url && new URL(tab.url).host.toLowerCase() === editorHost) return true;
-    } catch {
-      // ignore invalid URL
-    }
-  }
-  return url.includes("ide.") || url.includes("ide-") || url.includes("/ui-editor");
-}
-
-function deriveAdminApiBase(url?: string): string {
-  if (!url || !/^https?:\/\//i.test(url.trim())) return "";
-  try {
-    return `${new URL(url.trim()).origin}/admin/api`;
-  } catch {
-    return "";
-  }
-}
-
-async function listPageTabs(port: number): Promise<BrowserTabSummary[]> {
-  const resp = await fetch(`http://127.0.0.1:${port}/json/list`, {
-    signal: AbortSignal.timeout(3000),
-  });
-  if (!resp.ok) {
-    throw new Error(`无法连接 Chrome 调试端口 ${port} (HTTP ${resp.status})`);
-  }
-  const raw = (await resp.json()) as Array<{
-    id?: string;
-    type?: string;
-    title?: string;
-    url?: string;
-  }>;
-  return raw
-    .filter((t) => t.type === "page" && t.id)
-    .map((t) => ({
-      id: t.id!,
-      title: t.title || "",
-      url: t.url || "",
-    }));
-}
-
-function selectApiTab(
-  tabs: BrowserTabSummary[],
-  options: { targetId?: string; urlMatch?: string; adminUrl?: string; previewUrl?: string; editorUrl?: string }
-): BrowserTabSummary | undefined {
-  if (options.targetId) {
-    return tabs.find((t) => t.id === options.targetId);
-  }
-  if (options.urlMatch) {
-    const matched = findMatchingBrowserTab(tabs, options.urlMatch);
-    if (matched) return matched;
-  }
-
-  const validTabs = tabs.filter(
-    (t) => Boolean(t.url) && !isBlankTabUrl(t.url!) && /^https?:\/\//i.test(t.url!)
-  );
-
-  // 1. 优先复用当前环境已登录的 IDE 标签页（持有有效 Bearer Token 且放行 CORS，无需管理端）
-  const editorTabs = validTabs.filter((t) => isEditorTab(t, options.editorUrl));
-  if (options.editorUrl) {
-    const matchedEditor = findMatchingBrowserTab(editorTabs, options.editorUrl);
-    if (matchedEditor) return matchedEditor;
-  }
-  if (editorTabs.length > 0) return editorTabs[0];
-
-  // 2. 兜底：管理端或业务应用标签页
-  const nonEditorTabs = validTabs.filter((t) => !isEditorTab(t, options.editorUrl));
-  if (options.adminUrl) {
-    const matched = findMatchingBrowserTab(nonEditorTabs, options.adminUrl);
-    if (matched) return matched;
-  }
-  const hashTab = nonEditorTabs.find((t) => isHashRoutedAppUrl(t.url));
-  if (hashTab) return hashTab;
-
-  if (options.previewUrl) {
-    const matched = findMatchingBrowserTab(nonEditorTabs, options.previewUrl);
-    if (matched) return matched;
-  }
-
-  return nonEditorTabs[0];
-}
-
-function isUnauthorizedResponse(resp: PageFetchResult): boolean {
-  const code = (resp.data as any)?.code;
-  return resp.status === 401 || code === 401 || code === "401";
-}
-
-function isBusinessError(resp: PageFetchResult): boolean {
-  if (!resp.ok) return true;
-  const code = (resp.data as any)?.code;
-  return code !== undefined && String(code) !== "0";
-}
-
-async function openAndConnectApiTab(
-  options: {
-    port?: number;
-    targetId?: string;
-    urlMatch?: string;
-    adminUrl?: string;
-    previewUrl?: string;
-    editorUrl?: string;
-  },
-  deps: TransformActionsDeps
-): Promise<
-  | {
-      ok: true;
-      tab: BrowserTabSummary & { id: string };
-      pageBridge: PageBridge;
-      pageState: { url: string; authToken: string };
-      apiFetch: (apiPath: string, method?: "GET" | "POST", body?: unknown) => Promise<PageFetchResult>;
-    }
-  | {
-      ok: false;
-      status: "need_admin_tab" | "need_login";
-      targetId?: string;
-      targetUrl?: string;
-      message: string;
-    }
-> {
-  const port = options.port ?? 9222;
-  const getTabs = deps.listTabs ?? listPageTabs;
-  const openNewTab =
-    deps.openTab ??
-    (async (p: number, url: string): Promise<string | undefined> => {
-      const endpoint = `http://127.0.0.1:${p}/json/new?${encodeURIComponent(url)}`;
-      const resp = await fetch(endpoint, { method: "PUT", signal: AbortSignal.timeout(3000) })
-        .catch(() => fetch(endpoint, { method: "GET", signal: AbortSignal.timeout(3000) }))
-        .catch(() => null);
-      const createdJson = resp?.ok
-        ? ((await resp.json().catch(() => null)) as { id?: string } | null)
-        : null;
-      await new Promise((r) => setTimeout(r, 1500));
-      return createdJson?.id;
-    });
-  const connectToTab =
-    deps.connectTab ??
-    ((p: number, targetId: string) =>
-      OasisAgentCore.connect({
-        port: p,
-        preferredTargetId: targetId,
-        targetFilter: (t) => t.id === targetId,
-        includeNonEditor: true,
-      }));
-
-  let tabs = await getTabs(port);
-  let apiTab = selectApiTab(tabs, options);
-
-  const openUrl = options.adminUrl?.trim() || options.previewUrl?.trim() || "";
-  if (!apiTab && openUrl) {
-    const newId = await openNewTab(port, openUrl);
-    tabs = await getTabs(port);
-    apiTab = (newId ? tabs.find((t) => t.id === newId) : undefined) || selectApiTab(tabs, options);
-  }
-
-  if (!apiTab?.id) {
-    return {
-      ok: false,
-      status: "need_admin_tab",
-      message:
-        "调试 Chrome 中尚未打开已登录的 IDE、管理端或业务应用标签页。请先打开并登录 Oasis IDE（或管理端），完成后再操作转换值集合。",
-    };
-  }
-
-  const pageBridge = await connectToTab(port, apiTab.id);
-  const pageState = await pageBridge.evaluate<{
-    url: string;
-    isLoginPage: boolean;
-    authToken: string;
-    apiBase?: string;
-  }>(`(() => {
-    const isVisible = (el) => {
-      if (!el || !(el instanceof Element)) return false;
-      const s = window.getComputedStyle(el);
-      if (s.display === "none" || s.visibility === "hidden" || s.opacity === "0") return false;
-      const r = el.getBoundingClientRect();
-      return r.width > 0 && r.height > 0;
-    };
-    const hasPassword = Array.from(document.querySelectorAll('input[type="password"]')).some(isVisible);
-    const isLoginPage =
-      location.pathname.includes("/login") ||
-      location.hash.includes("#/login") ||
-      hasPassword;
-    const jwtRegex = /eyJ[A-Za-z0-9_-]{10,}\\.[A-Za-z0-9_-]{10,}\\.[A-Za-z0-9_-]{10,}/;
-    let authToken = "";
-    const scanStorage = (store) => {
-      if (!store) return "";
-      const preferredKeys = [];
-      const otherKeys = [];
-      for (let i = 0; i < store.length; i++) {
-        const k = store.key(i);
-        if (!k) continue;
-        if (/token|auth|jwt|user/i.test(k)) preferredKeys.push(k);
-        else otherKeys.push(k);
-      }
-      for (const k of [...preferredKeys, ...otherKeys]) {
-        try {
-          const v = store.getItem(k) || "";
-          const m = v.match(jwtRegex);
-          if (m) return m[0];
-        } catch {}
-      }
-      return "";
-    };
-    try {
-      authToken = scanStorage(localStorage) || scanStorage(sessionStorage);
-    } catch {}
-    let apiBase = "";
-    try {
-      const entries = performance.getEntriesByType("resource");
-      for (let i = entries.length - 1; i >= 0; i--) {
-        const u = entries[i]?.name || "";
-        const idx = u.indexOf("/admin/api/");
-        if (idx !== -1) {
-          apiBase = u.slice(0, idx + "/admin/api".length);
-          break;
-        }
-      }
-    } catch {}
-    return { url: location.href, isLoginPage, authToken, apiBase };
-  })()`);
-
-  if (pageState.isLoginPage) {
-    pageBridge.connection.close();
-    return {
-      ok: false,
-      status: "need_login",
-      targetId: apiTab.id,
-      targetUrl: pageState.url || apiTab.url,
-      message: "当前标签页处于登录页，请先完成登录再操作转换值集合。",
-    };
-  }
-
-  const isEditor = isEditorTab(apiTab, options.editorUrl);
-  const resolvedApiBase = isEditor
-    ? pageState.apiBase || deriveAdminApiBase(options.adminUrl) || deriveAdminApiBase(options.previewUrl)
-    : "/admin/api";
-
-  if (isEditor && !resolvedApiBase) {
-    pageBridge.connection.close();
-    return {
-      ok: false,
-      status: "need_admin_tab",
-      targetId: apiTab.id,
-      targetUrl: pageState.url || apiTab.url,
-      message:
-        "已连接 IDE 标签页，但尚未检测到后端 /admin/api 基址（请先在 IDE 中打开任意页面，或打开已登录的管理端/业务应用标签页）。",
-    };
-  }
-
-  const baseHeaders: Record<string, string> = {};
-  if (pageState.authToken) {
-    baseHeaders["Authorization"] = `Bearer ${pageState.authToken}`;
-  }
-
-  const apiFetch = async (
-    apiPath: string,
-    method: "GET" | "POST" = "GET",
-    body?: unknown
-  ): Promise<PageFetchResult> => {
-    const normalizedPath = apiPath.startsWith("/admin/api")
-      ? apiPath.slice("/admin/api".length)
-      : apiPath;
-    const fullUrl = `${resolvedApiBase}${normalizedPath}`;
-    return await pageBridge.fetch({
-      url: fullUrl,
-      method,
-      headers:
-        method === "POST"
-          ? { ...baseHeaders, "Content-Type": "application/json" }
-          : baseHeaders,
-      ...(body !== undefined ? { body } : {}),
-    });
-  };
-
-  return {
-    ok: true,
-    tab: { ...apiTab, id: apiTab.id },
-    pageBridge,
-    pageState: { url: pageState.url || apiTab.url || "", authToken: pageState.authToken },
-    apiFetch,
-  };
-}
-
 /**
  * 搜索、查看或批量创建/补齐转换值集合（TZTransformCollection + TZTransformInfo + TZTransformLng）。
  */
@@ -503,7 +173,15 @@ export async function ensureTransforms(
     throw new Error("批量写入转换值枚举时必须提供 collectionCode。");
   }
 
-  const conn = await openAndConnectApiTab(options, deps);
+  const conn = await connectAdminApiSession(
+    {
+      ...options,
+      needAdminTabMessage:
+        "调试 Chrome 中尚未打开已登录的 IDE、管理端或业务应用标签页。请先打开并登录 Oasis IDE（或管理端），完成后再操作转换值集合。",
+      needLoginMessage: "当前标签页处于登录页，请先完成登录再操作转换值集合。",
+    },
+    deps
+  );
   if (!conn.ok) {
     return {
       success: false,
@@ -529,7 +207,7 @@ export async function ensureTransforms(
           message: "当前会话登录态已过期（HTTP 401），请刷新并重新登录后再查询转换值集合。",
         };
       }
-      const rawList = extractArray(resp.data);
+      const rawList = extractRows(resp.data);
       const kwLower = keyword.toLowerCase();
       const filtered: TransformSummaryItem[] = rawList
         .map((r) => ({
@@ -581,7 +259,7 @@ export async function ensureTransforms(
       };
     }
 
-    const collRow = extractArray(collResp.data).find(
+    const collRow = extractRows(collResp.data).find(
       (c) => String(c.CollectionCode ?? "").trim() === collectionCode
     );
     let collectionId = String(collRow?.Id ?? "").trim();
@@ -622,7 +300,7 @@ export async function ensureTransforms(
       ]);
 
       const enMap = new Map<string, { label: string; longLabel: string }>();
-      for (const l of extractArray(lngResp.data)) {
+      for (const l of extractRows(lngResp.data)) {
         if (String(l.Language ?? "").trim().toLowerCase() === "en") {
           const val = String(l.TransformValue ?? "").trim();
           if (val) {
@@ -634,7 +312,7 @@ export async function ensureTransforms(
         }
       }
 
-      const optionsList: TransformOptionDetail[] = extractArray(infoResp.data)
+      const optionsList: TransformOptionDetail[] = extractRows(infoResp.data)
         .map((r) => {
           const value = String(r.TransformValue ?? "").trim();
           const en = enMap.get(value);
@@ -712,7 +390,7 @@ export async function ensureTransforms(
           ),
           "GET"
         );
-        collectionId = String(extractArray(retryResp.data)[0]?.Id ?? "").trim();
+        collectionId = String(extractRows(retryResp.data)[0]?.Id ?? "").trim();
       }
       if (!collectionId) {
         throw new Error(`转换值集合「${collectionCode}」已提交创建，但未能取回新建记录 Id。`);
@@ -743,14 +421,14 @@ export async function ensureTransforms(
     ]);
 
     const existingValues = new Set<string>();
-    for (const r of extractArray(existingInfoResp.data)) {
+    for (const r of extractRows(existingInfoResp.data)) {
       const val = String(r.TransformValue ?? "").trim();
       const par = String(r.ParTransValue ?? "").trim();
       if (val) existingValues.add(`${par}::${val}`);
     }
 
     const existingEnValues = new Set<string>();
-    for (const r of extractArray(existingLngResp.data)) {
+    for (const r of extractRows(existingLngResp.data)) {
       if (String(r.Language ?? "").trim().toLowerCase() === "en") {
         const val = String(r.TransformValue ?? "").trim();
         const par = String(r.ParTransValue ?? "").trim();
@@ -893,7 +571,15 @@ export async function deleteTransforms(
     throw new Error("delete_transforms 需要指定要删除的 values 列表，或显式设置 deleteCollection: true 以删除整个集合。");
   }
 
-  const conn = await openAndConnectApiTab(options, deps);
+  const conn = await connectAdminApiSession(
+    {
+      ...options,
+      needAdminTabMessage:
+        "调试 Chrome 中尚未打开已登录的 IDE、管理端或业务应用标签页。请先打开并登录 Oasis IDE（或管理端），完成后再操作转换值集合。",
+      needLoginMessage: "当前标签页处于登录页，请先完成登录再操作转换值集合。",
+    },
+    deps
+  );
   if (!conn.ok) {
     return {
       success: false,
@@ -927,7 +613,7 @@ export async function deleteTransforms(
       };
     }
 
-    const collRow = extractArray(collResp.data).find(
+    const collRow = extractRows(collResp.data).find(
       (c) => String(c.CollectionCode ?? "").trim() === collectionCode
     );
     const collectionId = String(collRow?.Id ?? "").trim();
@@ -964,7 +650,7 @@ export async function deleteTransforms(
     }
 
     const valueSet = new Set(values);
-    const targets: DeleteTransformTargetSummary[] = extractArray(infoResp.data)
+    const targets: DeleteTransformTargetSummary[] = extractRows(infoResp.data)
       .filter((r) => {
         const val = String(r.TransformValue ?? "").trim();
         if (!deleteCollection && !valueSet.has(val)) return false;

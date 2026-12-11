@@ -1,7 +1,13 @@
-import { OasisAgentCore } from "../index.js";
 import { PageBridge, PageFetchResult } from "./page-bridge.js";
-import { findMatchingBrowserTab, isBlankTabUrl, BrowserTabSummary } from "../tools/oasis-editor-tools.js";
-import { isHashRoutedAppUrl } from "./menu-actions.js";
+import { BrowserTabSummary } from "./cdp-tabs.js";
+import {
+  buildTzParamsUrl,
+  connectAdminApiSession,
+  extractCreatedId,
+  extractRows,
+  isBusinessError,
+  isUnauthorizedResponse,
+} from "./oasis-admin-client.js";
 import {
   clearPendingMigrationItems,
   DefaultMigrationTarget,
@@ -180,19 +186,8 @@ export interface ManageMigrationProjectResult {
 
 export interface MigrationActionsDeps {
   listTabs?: (port: number) => Promise<BrowserTabSummary[]>;
+  openTab?: (port: number, url: string) => Promise<string | void>;
   connectTab?: (port: number, tabId: string) => Promise<PageBridge>;
-}
-
-function extractRows(data: unknown): Array<Record<string, any>> {
-  if (!data || typeof data !== "object") return [];
-  const obj = data as Record<string, any>;
-  const candidates = [obj.data?.root, obj.root, obj.data?.rows, obj.data];
-  for (const c of candidates) {
-    if (Array.isArray(c)) {
-      return c.filter((item) => item && typeof item === "object");
-    }
-  }
-  return [];
 }
 
 function extractTotalCount(data: unknown, fallback: number): number {
@@ -201,139 +196,6 @@ function extractTotalCount(data: unknown, fallback: number): number {
   const raw = obj.data?.totalCount ?? obj.totalCount;
   const num = Number(raw);
   return Number.isFinite(num) && num >= 0 ? num : fallback;
-}
-
-function extractCreatedId(data: unknown): string {
-  if (!data || typeof data !== "object") return "";
-  const obj = data as Record<string, any>;
-  for (const key of ["Id", "id"]) {
-    if (obj[key] !== undefined && obj[key] !== null && String(obj[key]).trim()) {
-      return String(obj[key]).trim();
-    }
-  }
-  if (obj.data && typeof obj.data === "object") {
-    return extractCreatedId(obj.data);
-  }
-  return "";
-}
-
-function buildTzParamsUrl(
-  apiPath: string,
-  condition: Record<string, unknown>,
-  resultFld: string,
-  limit = 500,
-  sort: Record<string, string> = {}
-): string {
-  const params = new URLSearchParams({
-    tzParams: JSON.stringify({
-      resultFld,
-      sort,
-      condition,
-      dataset: "",
-      page: 1,
-      limit,
-      resultCount: true,
-    }),
-  });
-  return `${apiPath}?${params.toString()}`;
-}
-
-function isEditorTab(tab: BrowserTabSummary, editorUrl?: string): boolean {
-  const url = (tab.url || "").toLowerCase();
-  if (!url) return false;
-  if (url.includes("/preview")) return false;
-  if (editorUrl) {
-    try {
-      const editorHost = new URL(editorUrl).host.toLowerCase();
-      if (tab.url && new URL(tab.url).host.toLowerCase() === editorHost) return true;
-    } catch {
-      // ignore invalid URL
-    }
-  }
-  return url.includes("ide.") || url.includes("ide-") || url.includes("/ui-editor");
-}
-
-function deriveAdminApiBase(url?: string): string {
-  if (!url || !/^https?:\/\//i.test(url.trim())) return "";
-  try {
-    return `${new URL(url.trim()).origin}/admin/api`;
-  } catch {
-    return "";
-  }
-}
-
-async function listPageTabs(port: number): Promise<BrowserTabSummary[]> {
-  const resp = await fetch(`http://127.0.0.1:${port}/json/list`, {
-    signal: AbortSignal.timeout(3000),
-  });
-  if (!resp.ok) {
-    throw new Error(`无法连接 Chrome 调试端口 ${port} (HTTP ${resp.status})`);
-  }
-  const raw = (await resp.json()) as Array<{
-    id?: string;
-    type?: string;
-    title?: string;
-    url?: string;
-  }>;
-  return raw
-    .filter((t) => t.type === "page" && t.id)
-    .map((t) => ({
-      id: t.id!,
-      title: t.title || "",
-      url: t.url || "",
-    }));
-}
-
-function selectApiTab(
-  tabs: BrowserTabSummary[],
-  options: { targetId?: string; urlMatch?: string; adminUrl?: string; previewUrl?: string; editorUrl?: string }
-): BrowserTabSummary | undefined {
-  if (options.targetId) {
-    return tabs.find((t) => t.id === options.targetId);
-  }
-  if (options.urlMatch) {
-    const matched = findMatchingBrowserTab(tabs, options.urlMatch);
-    if (matched) return matched;
-  }
-
-  const validTabs = tabs.filter(
-    (t) => Boolean(t.url) && !isBlankTabUrl(t.url!) && /^https?:\/\//i.test(t.url!)
-  );
-
-  // 1. 优先复用当前环境已登录的 IDE 标签页（持有有效 Bearer Token 且放行 CORS，无需管理端）
-  const editorTabs = validTabs.filter((t) => isEditorTab(t, options.editorUrl));
-  if (options.editorUrl) {
-    const matchedEditor = findMatchingBrowserTab(editorTabs, options.editorUrl);
-    if (matchedEditor) return matchedEditor;
-  }
-  if (editorTabs.length > 0) return editorTabs[0];
-
-  // 2. 兜底：管理端或业务应用标签页
-  const nonEditorTabs = validTabs.filter((t) => !isEditorTab(t, options.editorUrl));
-  if (options.adminUrl) {
-    const matched = findMatchingBrowserTab(nonEditorTabs, options.adminUrl);
-    if (matched) return matched;
-  }
-  const hashTab = nonEditorTabs.find((t) => isHashRoutedAppUrl(t.url));
-  if (hashTab) return hashTab;
-
-  if (options.previewUrl) {
-    const matched = findMatchingBrowserTab(nonEditorTabs, options.previewUrl);
-    if (matched) return matched;
-  }
-
-  return nonEditorTabs[0];
-}
-
-function isUnauthorizedResponse(resp: PageFetchResult): boolean {
-  const code = (resp.data as any)?.code;
-  return resp.status === 401 || code === 401 || code === "401";
-}
-
-function isBusinessError(resp: PageFetchResult): boolean {
-  if (!resp.ok) return true;
-  const code = (resp.data as any)?.code;
-  return code !== undefined && String(code) !== "0";
 }
 
 function toProjectSummary(r: Record<string, any>): MigrationProjectSummary {
@@ -347,147 +209,6 @@ function toProjectSummary(r: Record<string, any>): MigrationProjectSummary {
     autoAddMenu: String(r.AutoAddMenu ?? "").toUpperCase() === "Y",
     ...(r.StartDate ? { startDate: String(r.StartDate).trim() } : {}),
     ...(r.EndDate ? { endDate: String(r.EndDate).trim() } : {}),
-  };
-}
-
-async function openAndConnectApiTab(
-  options: {
-    port?: number;
-    targetId?: string;
-    urlMatch?: string;
-    adminUrl?: string;
-    previewUrl?: string;
-    editorUrl?: string;
-  },
-  deps: MigrationActionsDeps
-): Promise<
-  | {
-      ok: true;
-      tab: BrowserTabSummary;
-      pageBridge: PageBridge;
-      pageState: { url: string; authToken: string; apiBase: string };
-      apiFetch: (
-        apiPath: string,
-        method?: "GET" | "POST",
-        body?: unknown
-      ) => Promise<PageFetchResult>;
-    }
-  | {
-      ok: false;
-      status: "need_admin_tab" | "need_login";
-      message: string;
-      targetId?: string;
-      targetUrl?: string;
-    }
-> {
-  const port = options.port ?? 9222;
-  const getTabs = deps.listTabs ?? listPageTabs;
-  const connectTab =
-    deps.connectTab ??
-    (async (p: number, tabId: string) =>
-      OasisAgentCore.connect({
-        port: p,
-        preferredTargetId: tabId,
-        targetFilter: (t) => t.id === tabId,
-        includeNonEditor: true,
-      }));
-
-  const tabs = await getTabs(port);
-  const tab = selectApiTab(tabs, options);
-  if (!tab || !tab.id) {
-    return {
-      ok: false,
-      status: "need_admin_tab",
-      message:
-        "当前调试浏览器中未找到可用的 Oasis IDE、管理端或业务应用标签页。请先打开并登录 Oasis IDE（或任意同环境业务应用/管理端）后再重试。",
-    };
-  }
-
-  const pageBridge = await connectTab(port, tab.id);
-
-  const pageState = (await pageBridge.evaluate(`(() => {
-    const href = location.href || "";
-    const hasPasswordInput = !!document.querySelector('input[type="password"]');
-    const isLoginPage =
-      hasPasswordInput ||
-      /\\/(login|signin|auth|sso)(\\?|#|\\/|$)/i.test(href) ||
-      /#\\/?(login|signin|auth|sso)(\\?|\\/|$)/i.test(href);
-    const jwtRegex = /eyJ[A-Za-z0-9_-]{10,}\\.[A-Za-z0-9_-]{10,}\\.[A-Za-z0-9_-]{10,}/;
-    let authToken = "";
-    try {
-      for (const store of [localStorage, sessionStorage]) {
-        for (let i = 0; i < store.length; i++) {
-          const k = store.key(i);
-          if (!k) continue;
-          const v = store.getItem(k) || "";
-          const m = v.match(jwtRegex);
-          if (m) { authToken = m[0]; break; }
-        }
-        if (authToken) break;
-      }
-    } catch {}
-    let apiBase = "";
-    try {
-      const entries = performance.getEntriesByType("resource") || [];
-      for (let i = entries.length - 1; i >= 0; i--) {
-        const name = String(entries[i].name || "");
-        const m = name.match(/^(https?:\\/\\/[^/]+\\/admin\\/api)\\//i);
-        if (m) { apiBase = m[1]; break; }
-      }
-    } catch {}
-    if (!apiBase && /^https?:/i.test(location.origin)) {
-      const isIdeHost = /(?:^|\\.)[^.]*ide[^.]*\\./i.test(location.hostname) || location.pathname.includes("/ui-editor");
-      if (!isIdeHost) {
-        apiBase = location.origin + "/admin/api";
-      }
-    }
-    return { url: href, isLoginPage, authToken, apiBase };
-  })()`)) as { url: string; isLoginPage: boolean; authToken: string; apiBase: string };
-
-  if (pageState.isLoginPage) {
-    pageBridge.connection.close();
-    return {
-      ok: false,
-      status: "need_login",
-      targetId: tab.id,
-      targetUrl: pageState.url,
-      message: `目标标签页当前停留在登录页（${pageState.url}），请先在调试浏览器中完成登录，再重试迁移项目操作。`,
-    };
-  }
-
-  const resolvedApiBase =
-    pageState.apiBase ||
-    deriveAdminApiBase(options.adminUrl) ||
-    deriveAdminApiBase(options.previewUrl) ||
-    "/admin/api";
-
-  const authHeaders: Record<string, string> = {};
-  if (pageState.authToken) {
-    authHeaders["Authorization"] = `Bearer ${pageState.authToken}`;
-  }
-
-  const apiFetch = async (
-    apiPath: string,
-    method: "GET" | "POST" = "GET",
-    body?: unknown
-  ): Promise<PageFetchResult> => {
-    const fullUrl = /^https?:\/\//i.test(apiPath)
-      ? apiPath
-      : `${resolvedApiBase}${apiPath.startsWith("/") ? apiPath : `/${apiPath}`}`;
-    return pageBridge.fetch({
-      url: fullUrl,
-      method,
-      headers: Object.keys(authHeaders).length > 0 ? authHeaders : undefined,
-      body,
-    });
-  };
-
-  return {
-    ok: true,
-    tab,
-    pageBridge,
-    pageState: { ...pageState, apiBase: resolvedApiBase },
-    apiFetch,
   };
 }
 
@@ -652,7 +373,16 @@ export async function manageMigrationProject(
     }
   }
 
-  const conn = await openAndConnectApiTab(options, deps);
+  const conn = await connectAdminApiSession(
+    {
+      ...options,
+      needAdminTabMessage:
+        "当前调试浏览器中未找到可用的 Oasis IDE、管理端或业务应用标签页。请先打开并登录 Oasis IDE（或任意同环境业务应用/管理端）后再重试。",
+      needLoginMessage:
+        "目标标签页当前停留在登录页，请先在调试浏览器中完成登录，再重试迁移项目操作。",
+    },
+    deps
+  );
   if (!conn.ok) {
     return {
       success: false,

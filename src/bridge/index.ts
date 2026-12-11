@@ -1,3 +1,5 @@
+export * from "./cdp-tabs.js";
+export * from "./oasis-admin-client.js";
 export * from "./page-bridge.js";
 export * from "./oasis-editor-bridge.js";
 export * from "./network-monitor.js";

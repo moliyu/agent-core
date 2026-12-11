@@ -6,6 +6,7 @@ import {
   deletePage,
   parseMetadataVersionMismatch,
   waitForCanvasReveal,
+  isFatalCdpError,
 } from "../src/bridge/ide-actions.js";
 import { PageBridge } from "../src/bridge/page-bridge.js";
 
@@ -732,5 +733,74 @@ describe("ensureIdeReady", () => {
     const res = await savePage(bridge, {});
     expect(res.success).toBe(true);
     expect(res.id).toBe("0-001");
+  });
+
+  it("isFatalCdpError identifies CDP transport disconnects and ignores normal script errors", () => {
+    expect(isFatalCdpError(new Error("WebSocket is not open: readyState 3 (CLOSED)"))).toBe(true);
+    expect(isFatalCdpError(new Error("Target closed"))).toBe(true);
+    expect(isFatalCdpError(new Error("Session closed. Most likely the page has been closed."))).toBe(true);
+    expect(isFatalCdpError(new Error("CDP connection closed"))).toBe(true);
+    expect(isFatalCdpError(new Error("Execution context was destroyed (detached)"))).toBe(true);
+    expect(isFatalCdpError(new Error("Cannot read properties of undefined"))).toBe(false);
+  });
+
+  // savePage 轮询间隔为 400ms，因此本用例耗时略高于 100ms
+  it("savePage (saveAs) rejects instead of returning success when CDP disconnects during save polling", async () => {
+    const bridge = createMockPageBridge({
+      onEvaluate: async (expr: string) => {
+        if (expr.includes("b.getSession") && expr.includes("hasBridge")) {
+          return { hasBridge: true, pageId: "", pageName: "", pageDevice: "default" };
+        }
+        if (expr.includes("hiddenNodes")) {
+          return { snapshotAvailable: true, nodeCount: 5, hiddenNodes: [] };
+        }
+        if (expr.includes('new MouseEvent("contextmenu"')) {
+          return { ok: true, items: ["保存新页面"] };
+        }
+        if (expr.includes("保存新页面")) {
+          return { ok: true, mode: "saveAs" };
+        }
+        if (expr.includes("HTMLInputElement.prototype")) {
+          return { ok: true, duplicateError: false };
+        }
+        if (expr.includes("validationDetail")) {
+          throw new Error("WebSocket is not open: readyState 3 (CLOSED)");
+        }
+        return {};
+      },
+    });
+
+    await expect(savePage(bridge, { name: "断连测试页", saveAs: true })).rejects.toThrow(
+      /WebSocket is not open/i
+    );
+  });
+
+  // savePage 更新模式轮询间隔为 350ms，因此本用例耗时略高于 100ms
+  it("savePage (update) rejects instead of returning success when CDP disconnects during save polling", async () => {
+    const bridge = createMockPageBridge({
+      onEvaluate: async (expr: string) => {
+        if (expr.includes("b.getSession") && expr.includes("hasBridge")) {
+          return { hasBridge: true, pageId: "0-001", pageName: "详情页", pageDevice: "default" };
+        }
+        if (expr.includes("hiddenNodes")) {
+          return { snapshotAvailable: true, nodeCount: 5, hiddenNodes: [] };
+        }
+        if (expr.includes('new MouseEvent("contextmenu"')) {
+          return { ok: true, items: ["保存此页面"] };
+        }
+        if (expr.includes("保存此页面") && expr.includes("preferSaveAs")) {
+          return { ok: true, mode: "save" };
+        }
+        if (expr.includes("saveBtnReady")) {
+          return { toastError: "", dialogPresent: true, saveBtnReady: true, dialogError: "" };
+        }
+        if (expr.includes("dialogError") && expr.includes("保存此页面")) {
+          throw new Error("Target closed");
+        }
+        return {};
+      },
+    });
+
+    await expect(savePage(bridge, {})).rejects.toThrow(/Target closed/i);
   });
 });

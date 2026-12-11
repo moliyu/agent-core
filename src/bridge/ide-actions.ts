@@ -1,4 +1,27 @@
 import { PageBridge } from "./page-bridge.js";
+import { isBlankTabUrl } from "./cdp-tabs.js";
+
+const FATAL_CDP_ERROR_PATTERNS = [
+  /websocket.*(?:closed|not open|closing)/i,
+  /target\s+closed/i,
+  /session\s+closed/i,
+  /connection\s+closed/i,
+  /cdp\s+.*closed/i,
+  /detached/i,
+  /cannot\s+find\s+context/i,
+  /browser\s+has\s+disconnected/i,
+  /socket\s+hang\s+up/i,
+  /econnreset|econnrefused|epipe/i,
+];
+
+/**
+ * 判断错误是否属于 CDP 传输/会话致命断开错误。
+ * 遇到此类错误时必须立即向上抛错，严禁在轮询中被吞掉或误判为弹窗已关闭/操作成功。
+ */
+export function isFatalCdpError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err ?? "");
+  return FATAL_CDP_ERROR_PATTERNS.some((re) => re.test(msg));
+}
 
 export interface OpenBlankCanvasResult {
   success: boolean;
@@ -65,14 +88,7 @@ export async function ensureIdeReady(
 
   // 1. 若当前停留在空白页（about:blank / chrome://newtab / edge://newtab），自动导航到配置的 editorUrl
   const hrefLower = (initialState.href || "").trim().toLowerCase();
-  const isBlankHref =
-    !hrefLower ||
-    hrefLower === "about:blank" ||
-    hrefLower.startsWith("about:") ||
-    hrefLower === "chrome://newtab" ||
-    hrefLower === "chrome://newtab/" ||
-    hrefLower === "edge://newtab" ||
-    hrefLower === "edge://newtab/";
+  const isBlankHref = isBlankTabUrl(initialState.href) || hrefLower.startsWith("about:");
   if (isBlankHref) {
     if (!options.editorUrl) {
       throw new Error(
@@ -997,14 +1013,19 @@ async function savePageInternal(
             validationDetail,
           };
         })()`)
-        .catch(() => ({
-          pageId: "",
-          pageName: "",
-          dialogOpen: false,
-          duplicateError: false,
-          dialogError: "",
-          validationDetail: "",
-        }));
+        .catch((err) => {
+          if (isFatalCdpError(err)) {
+            throw err;
+          }
+          return {
+            pageId: "",
+            pageName: "",
+            dialogOpen: true,
+            duplicateError: false,
+            dialogError: "",
+            validationDetail: "",
+          };
+        });
 
       if (state.duplicateError && renameAttempt < 3) {
         renameAttempt += 1;
@@ -1080,7 +1101,12 @@ async function savePageInternal(
           dialogError: errEls.join("；"),
         };
       })()`)
-      .catch(() => ({ toastError: "", dialogPresent: false, saveBtnReady: false, dialogError: "" }));
+      .catch((err) => {
+        if (isFatalCdpError(err)) {
+          throw err;
+        }
+        return { toastError: "", dialogPresent: false, saveBtnReady: false, dialogError: "" };
+      });
 
     if (dialogState.toastError) {
       const isNotLockedBySelf =
@@ -1123,7 +1149,12 @@ async function savePageInternal(
             await new Promise((r) => setTimeout(r, 500));
             readyAfterLock = await pageBridge
               .evaluate<boolean>(`Boolean(window.__OASIS_UI_EDITOR_BRIDGE__?.getSession?.()?.ok && document.querySelector(".tz-page-root"))`)
-              .catch(() => false);
+              .catch((err) => {
+                if (isFatalCdpError(err)) {
+                  throw err;
+                }
+                return false;
+              });
             if (readyAfterLock) break;
           }
           if (readyAfterLock) {
@@ -1193,7 +1224,12 @@ async function savePageInternal(
           dialogError,
         };
       })()`)
-      .catch(() => ({ pageId: "", pageName: "", dialogOpen: false, dialogError: "" }));
+      .catch((err) => {
+        if (isFatalCdpError(err)) {
+          throw err;
+        }
+        return { pageId: "", pageName: "", dialogOpen: true, dialogError: "" };
+      });
 
     if (state.dialogError) {
       const mismatch = parseMetadataVersionMismatch(state.dialogError);
@@ -1249,7 +1285,12 @@ async function savePageInternal(
         while (Date.now() - reloadStart < 15000) {
           bridgeReady = await pageBridge
             .evaluate<boolean>(`Boolean(window.__OASIS_UI_EDITOR_BRIDGE__?.getSession?.()?.ok && document.querySelector(".tz-page-root"))`)
-            .catch(() => false);
+            .catch((err) => {
+              if (isFatalCdpError(err)) {
+                throw err;
+              }
+              return false;
+            });
           if (bridgeReady) break;
           await new Promise((r) => setTimeout(r, 400));
         }

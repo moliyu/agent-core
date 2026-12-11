@@ -1,6 +1,10 @@
 import { describe, it, expect, vi } from "vitest";
 import {
   allOasisTools,
+  deletePageTool,
+  openBlankCanvasTool,
+  openPageTool,
+  resolveToolExecutionMode,
   sanitizeEditorProps,
   formatEvaluateOutput,
   findMatchingBrowserTab,
@@ -547,5 +551,118 @@ describe("oasis-editor-tools tests", () => {
         parentBeName: "Order",
       },
     ]);
+  });
+
+  it("declares explicit executionMode for all tools and routes lifecycle tools via tool.execute", async () => {
+    for (const tool of allOasisTools) {
+      expect(tool.executionMode).toBeDefined();
+    }
+
+    expect(resolveToolExecutionMode(openBlankCanvasTool)).toBe("ide_lifecycle");
+    expect(resolveToolExecutionMode(openPageTool)).toBe("ide_lifecycle");
+    expect(resolveToolExecutionMode(deletePageTool)).toBe("ide_lifecycle");
+    expect(resolveToolExecutionMode(allOasisTools.find((t) => t.name === "save_page")!)).toBe("editor_mutation");
+    expect(resolveToolExecutionMode(allOasisTools.find((t) => t.name === "apply_ui_tree")!)).toBe("editor_mutation");
+    expect(resolveToolExecutionMode(allOasisTools.find((t) => t.name === "inspect_ui_tree")!)).toBe("editor_read");
+    expect(resolveToolExecutionMode(allOasisTools.find((t) => t.name === "inspect_page")!)).toBe("page");
+    expect(resolveToolExecutionMode(allOasisTools.find((t) => t.name === "launch_browser")!)).toBe("offline");
+
+    const fakeWorkspace = {
+      rootDir: "/tmp/fake-ws",
+      config: {
+        port: 9222,
+        urlMatch: "oasis",
+        editor: { url: "https://default-ide.example.com/" },
+        preview: { auto: false },
+      },
+    } as any;
+
+    const saveLastTargetId = vi.fn();
+    const onEditorReady = vi.fn();
+    const getOrInitPageBridge = vi.fn(async () => ({
+      targetId: "tab-lifecycle-1",
+      targetUrl: "https://custom-ide.example.com/",
+      connection: { send: vi.fn(async () => ({})) },
+      evaluate: vi.fn(async (expr: string) => {
+        if (expr.includes("bridgeReady")) {
+          return { href: "https://custom-ide.example.com/", bridgeReady: true };
+        }
+        if (expr.includes("delete") || expr.includes("/pages/page?")) {
+          return {
+            ok: true,
+            status: "confirmation_required",
+            pageId: "P-99",
+            name: "测试页",
+            device: "default",
+            message: "请确认删除",
+          };
+        }
+        if (expr.includes("currentName")) {
+          return { currentName: "测试页", nodeCount: 3 };
+        }
+        if (expr.includes("/lock?rid=")) {
+          return true;
+        }
+        if (expr.includes("getAvailability()")) {
+          return { ok: true, data: { available: true } };
+        }
+        if (expr.includes("getSnapshot()")) {
+          return {
+            ok: true,
+            data: {
+              selectedNodeId: "ROOT",
+              serializedNodes: {
+                ROOT: { type: { resolvedName: "Page" }, props: {}, nodes: [] },
+              },
+            },
+          };
+        }
+        return {};
+      }),
+      waitForFunction: vi.fn(async () => true),
+      callWindowMethod: vi.fn(async (path: string) => {
+        if (path.endsWith(".getAvailability")) {
+          return { ok: true, data: { available: true } };
+        }
+        if (path.endsWith(".getSnapshot")) {
+          return {
+            ok: true,
+            data: {
+              selectedNodeId: "ROOT",
+              serializedNodes: {
+                ROOT: { type: { resolvedName: "Page" }, props: {}, nodes: [] },
+              },
+            },
+          };
+        }
+        return { ok: true, data: {} };
+      }),
+    })) as any;
+
+    const delRes = await deletePageTool.execute(
+      null as any,
+      { name: "测试页", device: "default", confirm: false, editorUrl: "https://custom-ide.example.com/" },
+      { workspace: fakeWorkspace, getOrInitPageBridge, saveLastTargetId }
+    );
+    expect(getOrInitPageBridge).toHaveBeenCalledWith(undefined, "https://custom-ide.example.com/");
+    expect(saveLastTargetId).toHaveBeenCalledWith("tab-lifecycle-1", "https://custom-ide.example.com/");
+    expect(delRes.status).toBe("confirmation_required");
+
+    const openRes = await openPageTool.execute(
+      null as any,
+      { name: "测试页", device: "default", autoLock: true, editorUrl: "https://custom-ide.example.com/" },
+      { workspace: fakeWorkspace, getOrInitPageBridge, onEditorReady, saveLastTargetId }
+    );
+    expect(openRes.success).toBe(true);
+    expect(onEditorReady).toHaveBeenCalledTimes(1);
+    expect(openRes.outline).toContain("ROOT (Page)");
+
+    // 校验 open_blank_canvas 与 open_page 在缺少 PageBridge 上下文时清晰报错（确保走统一 tool.execute）
+    await expect(
+      openBlankCanvasTool.execute(null as any, {}, { workspace: fakeWorkspace })
+    ).rejects.toThrow(/PageBridge/);
+    await expect(
+      openPageTool.execute(null as any, { name: "Demo" }, { workspace: fakeWorkspace })
+    ).rejects.toThrow(/PageBridge/);
   });
 });

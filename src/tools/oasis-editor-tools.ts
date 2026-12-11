@@ -21,19 +21,46 @@ import {
   listBuiltInComponents,
   searchBuiltInComponents,
 } from "../knowledge/component-catalog.js";
+import {
+  BrowserTabSummary,
+  findMatchingBrowserTab,
+  isBlankTabUrl,
+} from "../bridge/cdp-tabs.js";
+export {
+  findMatchingBrowserTab,
+  isBlankTabUrl,
+  type BrowserTabSummary,
+} from "../bridge/cdp-tabs.js";
 import { ChromeLauncher } from "../cdp/chrome-launcher.js";
 import { OasisAgentCore, isNonEditorTarget } from "../index.js";
+
+export type ToolExecutionMode =
+  | "offline"
+  | "page"
+  | "ide_lifecycle"
+  | "editor_read"
+  | "editor_mutation";
 
 export interface ToolExecutionContext {
   workspace: WorkspaceContext;
   pageBridge?: PageBridge;
   /** 可选：按需获取当前已连接的实时 IDE Bridge（用于静态知识库未收录新版本组件时动态兜底查询） */
   getLiveEditor?: () => Promise<OasisEditorBridge | null>;
+  /** 可选：生命周期工具按需获取或切换目标环境的 PageBridge */
+  getOrInitPageBridge?: (
+    excludeTargetIds?: string[],
+    overrideEditorUrl?: string
+  ) => Promise<PageBridge>;
+  /** 可选：生命周期工具初始化画布后同步更新活跃 EditorBridge */
+  onEditorReady?: (editor: OasisEditorBridge) => void;
+  /** 可选：持久化最近一次成功连接的 IDE targetId / URL */
+  saveLastTargetId?: (targetId?: string, url?: string) => void;
 }
 
 export interface AgentToolDefinition {
   name: string;
   description: string;
+  executionMode?: ToolExecutionMode;
   requiresEditor?: boolean;
   requiresPageOnly?: boolean;
   parameters: z.ZodTypeAny;
@@ -42,6 +69,34 @@ export interface AgentToolDefinition {
     args: any,
     context?: ToolExecutionContext
   ) => Promise<any>;
+}
+
+export function resolveToolExecutionMode(tool: AgentToolDefinition): ToolExecutionMode {
+  if (tool.executionMode) return tool.executionMode;
+  if (tool.requiresEditor === false) return "offline";
+  if (tool.requiresPageOnly) return "page";
+  return "editor_read";
+}
+
+function withMigrationStaging<T extends Record<string, any>>(
+  workspace: WorkspaceContext,
+  res: T,
+  item: {
+    type: string;
+    configId: string;
+    label?: string;
+    sourceTool: string;
+  },
+  stage?: boolean
+): T & { pendingMigration: ReturnType<typeof stagePendingMigrationItem> } {
+  const pendingMigration = stagePendingMigrationItem(workspace.rootDir, item, {
+    stage,
+    defaultTarget: {
+      projectId: workspace.config.migration?.projectId,
+      projectName: workspace.config.migration?.projectName,
+    },
+  });
+  return { ...res, pendingMigration };
 }
 
 export function formatTreeOutline(
@@ -127,6 +182,7 @@ export function formatTreeOutline(
 
 export const inspectUiTreeTool: AgentToolDefinition = {
   name: "inspect_ui_tree",
+  executionMode: "editor_read",
   description:
     "检查当前页面的 UI 组件树。支持树状精简大纲 ('outline')、读取整个页面快照 ('snapshot')、指定节点详情 ('node') 或当前选中节点 ('selected')。",
   parameters: z.object({
@@ -181,79 +237,6 @@ export const inspectUiTreeTool: AgentToolDefinition = {
     throw new Error(`不支持的模式: ${args.mode}`);
   },
 };
-
-const NON_NULL_STRING_PROPS = new Set(["defaultValue", "placeholder", "tip"]);
-const NON_NULL_SCALAR_PROPS = new Set([
-  "labelWidth",
-  "min",
-  "max",
-  "step",
-  "precision",
-  "maxLength",
-]);
-
-const GRID_PLUS_GLOBAL_BUTTON_DEFAULTS: Record<string, unknown> = {
-  title: "",
-  loadingMode: "none",
-  permission: "",
-  deleteTip: "",
-  iconName: "",
-  disabled: false,
-  event: {},
-  menuId: "",
-  parentMenuId: "",
-  importTemplateBeName: "",
-  importTemplates: [],
-  additionalParameters: {},
-  danger: false,
-  iconPosition: "start",
-  personIdField: "",
-  emailTemplates: [],
-  replyTo: "",
-  smsTemplates: [],
-};
-
-const GRID_PLUS_ROW_BUTTON_DEFAULTS: Record<string, unknown> = {
-  title: "",
-  loadingMode: "none",
-  permission: "",
-  deleteTip: "",
-  iconName: "",
-  disabled: false,
-  event: {},
-  menuId: "",
-  parentMenuId: "",
-  additionalParameters: {},
-  danger: false,
-  iconPosition: "start",
-};
-
-function normalizeOperationButtons(
-  config: unknown,
-  defaults: Record<string, unknown>,
-  ensureShow = false
-): unknown {
-  if (!config || typeof config !== "object" || Array.isArray(config)) {
-    return config;
-  }
-  const obj = { ...(config as Record<string, unknown>) };
-  if (ensureShow && obj.show === undefined) {
-    obj.show = true;
-  }
-  if (Array.isArray(obj.buttons)) {
-    obj.buttons = obj.buttons.map((btn) => {
-      if (!btn || typeof btn !== "object" || Array.isArray(btn)) return btn;
-      const merged: Record<string, unknown> = { ...defaults };
-      for (const [k, v] of Object.entries(btn as Record<string, unknown>)) {
-        if (v !== undefined && v !== null) {
-          merged[k] = v;
-        }
-      }
-      return merged;
-    });
-  }
-  return obj;
-}
 
 /**
  * 过滤或规范化编辑器组件 props 中的 `null` 值，并自动补齐 GridPlus 操作按钮必填默认字段，
@@ -362,6 +345,7 @@ async function executeSingleEditAction(
 
 export const editUiTreeTool: AgentToolDefinition = {
   name: "edit_ui_tree",
+  executionMode: "editor_mutation",
   description:
     "修改单个页面 UI 组件树节点。支持添加组件 (add)、更新属性 (update)、移动组件 (move)、删除组件 (delete) 或撤销/重做 (undo/redo)。若需一次搭建多节点子树，请使用 batch_edit_ui_tree。",
   parameters: z.object({
@@ -437,6 +421,7 @@ const declarativeNodeSchema = z.object({
 
 export const applyUiTreeTool: AgentToolDefinition = {
   name: "apply_ui_tree",
+  executionMode: "editor_mutation",
   description:
     "【推荐首选】一次提交声明式嵌套页面树（支持 children 与 Tab/Collapse/Dialog/Drawer 的 slots）。自动在本地做静态校验与确定性属性补齐（显式回显 appliedFixes），再在浏览器内单次批执行落地（失败自动 undo 回滚），并直接返回最新精简 outline。",
   parameters: z.object({
@@ -535,6 +520,7 @@ export const applyUiTreeTool: AgentToolDefinition = {
 
 export const batchEditUiTreeTool: AgentToolDefinition = {
   name: "batch_edit_ui_tree",
+  executionMode: "editor_mutation",
   description:
     "批量顺序修改页面 UI 组件树（适合包含 update/move/delete 的混合批量修改；新建整棵子树优先用 apply_ui_tree）。add 步骤可指定 tempId（如 '$box'），后续步骤的 parentId/nodeId 可直接引用该 tempId。",
   parameters: z.object({
@@ -591,6 +577,7 @@ export const batchEditUiTreeTool: AgentToolDefinition = {
 
 export const getUiComponentsTool: AgentToolDefinition = {
   name: "get_ui_components",
+  executionMode: "editor_read",
   description:
     "获取当前页面支持的组件库列表，或查看某个特定组件类型的运行时元数据（查组件完整 TS 属性签名请优先用 get_component_def 批量查询）。",
   parameters: z.object({
@@ -668,6 +655,7 @@ function formatLiveComponentMetadata(comp: Record<string, any>): string {
 
 export const getComponentDefTool: AgentToolDefinition = {
   name: "get_component_def",
+  executionMode: "offline",
   requiresEditor: false,
   description:
     "一次批量查询多个组件的完整 TypeScript 契约（默认 compact 模式：去除冗余注释但 100% 保留全部属性名与枚举联合类型，1 轮查完无需二次请求）。优先查内置知识库；若静态知识库未收录（如新版本 IDE 新增的组件），自动回退查询当前已连接 IDE 的实时 getComponentMetadata。也支持 query 关键词检索可用组件名。",
@@ -818,6 +806,7 @@ export const getComponentDefTool: AgentToolDefinition = {
 
 export const clickUiElementTool: AgentToolDefinition = {
   name: "click_ui_element",
+  executionMode: "editor_read",
   description:
     "在当前画布中，根据可见文字点击指定节点内的元素（例如点击按钮、选项卡等）。",
   parameters: z.object({
@@ -840,6 +829,7 @@ export const clickUiElementTool: AgentToolDefinition = {
 
 export const openBlankCanvasTool: AgentToolDefinition = {
   name: "open_blank_canvas",
+  executionMode: "ide_lifecycle",
   description:
     "在 Oasis IDE 页面中自动完成【工程 -> 开始工作 -> (若有弹窗确认则自动接受) -> 新建空白页面】的完整流程，初始化全新空白画布并激活底层通信 Bridge。支持直接传入 editorUrl 切换/打开指定环境 IDE（无需修改 oasis.config.json 或 urlMatch）。",
   parameters: z.object({
@@ -849,18 +839,38 @@ export const openBlankCanvasTool: AgentToolDefinition = {
       .describe("可选：目标 Oasis IDE 地址（如 'https://betecjide.tranzvision.com.cn/'）；传入时优先匹配或打开该环境标签页，覆盖默认配置"),
   }),
   execute: async (editor, args, context) => {
-    const res = await openBlankCanvas(editor.pageBridge, {
-      editorUrl: args?.editorUrl || context?.workspace?.config?.editor?.url,
+    const overrideEditorUrl =
+      typeof args?.editorUrl === "string" ? args.editorUrl.trim() : undefined;
+    const pageBridge = context?.getOrInitPageBridge
+      ? await context.getOrInitPageBridge(undefined, overrideEditorUrl)
+      : context?.pageBridge ?? editor?.pageBridge;
+    if (!pageBridge) {
+      throw new Error("open_blank_canvas 缺少可用的 PageBridge 上下文。");
+    }
+    const res = await openBlankCanvas(pageBridge, {
+      editorUrl: overrideEditorUrl || context?.workspace?.config?.editor?.url,
       editorUsername: context?.workspace?.config?.editor?.username,
       editorPassword: context?.workspace?.config?.editor?.password,
     });
-    await editor.waitForReady(15000);
-    return res;
+    const activeEditor =
+      editor && editor.pageBridge === pageBridge ? editor : new OasisEditorBridge(pageBridge);
+    await activeEditor.waitForReady(15000);
+    context?.onEditorReady?.(activeEditor);
+    context?.saveLastTargetId?.(pageBridge.targetId, pageBridge.targetUrl);
+    let outline: string | undefined;
+    try {
+      const snap = await activeEditor.getSnapshot();
+      outline = formatTreeOutline(snap.serializedNodes, snap.selectedNodeId);
+    } catch {
+      // ignore outline error
+    }
+    return { ...res, ...(outline ? { outline } : {}) };
   },
 };
 
 export const inspectNetworkTool: AgentToolDefinition = {
   name: "inspect_network",
+  executionMode: "page",
   description:
     "查看当前浏览器页面通过 CDP 捕获到的 XHR/Fetch 接口请求（含 POST 请求、请求头、POST 参数与响应体）。支持列表检索 ('list')、查看单条请求完整详情 ('detail') 和清空缓存 ('clear')。",
   requiresPageOnly: true,
@@ -929,6 +939,7 @@ export const inspectNetworkTool: AgentToolDefinition = {
 
 export const pageFetchTool: AgentToolDefinition = {
   name: "page_fetch",
+  executionMode: "page",
   description:
     "在当前浏览器页面上下文中直接发起 HTTP 请求（支持 GET/POST/PUT/DELETE/PATCH），自动复用当前登录态 Cookie 与同源鉴权状态，用于主动查询业务元数据、字段定义或调试后端接口。",
   requiresPageOnly: true,
@@ -1003,6 +1014,7 @@ export function formatEvaluateOutput(
 
 export const evaluateBrowserTool: AgentToolDefinition = {
   name: "evaluate_browser",
+  executionMode: "page",
   description:
     "在指定浏览器标签页（默认当前页面，或通过 targetId / urlMatch 指定预览页/业务应用/管理端）的主 JS 上下文中执行表达式，用于验收真实渲染结果、DOM 样式、报错提示或运行时状态。返回结果自动截断，建议只返回筛选字段、聚合计数或受限切片。",
   requiresPageOnly: true,
@@ -1056,136 +1068,9 @@ export const evaluateBrowserTool: AgentToolDefinition = {
   },
 };
 
-export interface BrowserTabSummary {
-  id?: string;
-  title?: string;
-  url?: string;
-  isPreview?: boolean;
-}
-
-export function isBlankTabUrl(url?: string): boolean {
-  if (!url) return true;
-  const u = url.trim().toLowerCase();
-  return (
-    u === "about:blank" ||
-    u.startsWith("about:blank#") ||
-    u === "chrome://newtab" ||
-    u === "chrome://newtab/" ||
-    u === "edge://newtab" ||
-    u === "edge://newtab/"
-  );
-}
-
-function normalizePath(pathname: string): string {
-  const trimmed = pathname.replace(/\/+$/, "");
-  return trimmed || "/";
-}
-
-/**
- * 在已有浏览器标签页中查找可复用的匹配标签页，避免关闭重开 Agent 或重复调用 launch_browser 时产生重复标签页。
- */
-export function findMatchingBrowserTab(
-  tabs: BrowserTabSummary[],
-  targetUrl: string,
-  options: { newTab?: boolean; isIdeTarget?: boolean } = {}
-): BrowserTabSummary | undefined {
-  if (!targetUrl || isBlankTabUrl(targetUrl)) return undefined;
-
-  let targetOrigin = "";
-  let targetPath = "/";
-  let targetAc = "";
-  try {
-    const parsed = new URL(targetUrl);
-    targetOrigin = parsed.origin.toLowerCase();
-    targetPath = normalizePath(parsed.pathname);
-    targetAc = (parsed.searchParams.get("ac") || "").trim().toLowerCase();
-  } catch {
-    const normalizedTarget = targetUrl.replace(/\/+$/, "");
-    return tabs.find((t) => t.url && t.url.replace(/\/+$/, "") === normalizedTarget);
-  }
-
-  const targetIsPreview = targetPath === "/preview" || targetPath.endsWith("/preview");
-  const targetIsAdmin = targetPath === "/admin" || targetPath.startsWith("/admin/");
-  const targetIsApp = targetPath === "/app" || targetPath.startsWith("/app/");
-
-  const parsedTabs = tabs
-    .map((tab) => {
-      if (!tab.url) return null;
-      try {
-        const u = new URL(tab.url);
-        return {
-          tab,
-          origin: u.origin.toLowerCase(),
-          path: normalizePath(u.pathname),
-          ac: (u.searchParams.get("ac") || "").trim().toLowerCase(),
-          isPreview: Boolean(tab.isPreview || u.pathname === "/preview" || u.pathname.endsWith("/preview")),
-        };
-      } catch {
-        return { tab, origin: "", path: "", ac: "", isPreview: Boolean(tab.isPreview) };
-      }
-    })
-    .filter((item): item is NonNullable<typeof item> => item !== null);
-
-  // 1. 精确 URL 或同源同路径匹配（最优先）
-  const normalizedTarget = targetUrl.replace(/\/+$/, "");
-  const exactMatch = parsedTabs.find(({ tab, origin, path, isPreview }) => {
-    if (options.isIdeTarget && !targetIsPreview && isPreview) return false;
-    if (tab.url!.replace(/\/+$/, "") === normalizedTarget) return true;
-    if (origin !== targetOrigin) return false;
-    if (targetPath === "/") {
-      return path === "/" && !isPreview;
-    }
-    return path === targetPath || path.startsWith(`${targetPath}/`);
-  });
-  if (exactMatch) return exactMatch.tab;
-
-  // 2. 业务应用 SPA 路由复用（如从 /app/demoapp/dashboard?ac=demoapp 跳转到 /app/customer-codex）或管理后台同源复用
-  if (targetIsAdmin) {
-    const adminMatch = parsedTabs.find(
-      ({ origin, path }) => origin === targetOrigin && (path === "/admin" || path.startsWith("/admin/"))
-    );
-    if (adminMatch) return adminMatch.tab;
-  }
-
-  if (targetAc) {
-    const acMatch = parsedTabs.find(
-      ({ origin, path, ac, isPreview }) =>
-        origin === targetOrigin &&
-        !isPreview &&
-        !(path === "/admin" || path.startsWith("/admin/")) &&
-        (ac === targetAc || path.toLowerCase().includes(`/${targetAc}`))
-    );
-    if (acMatch) return acMatch.tab;
-  }
-
-  if (targetIsApp) {
-    const appMatch = parsedTabs.find(
-      ({ origin, path, isPreview }) =>
-        origin === targetOrigin &&
-        !isPreview &&
-        (path === "/app" || path.startsWith("/app/"))
-    );
-    if (appMatch) return appMatch.tab;
-  }
-
-  // 3. 非 newTab 模式：复用同源非预览页（例如 IDE 页面）；若为 IDE 目标页，还可复用空白页（由 ensureIdeReady 负责导航）
-  if (!options.newTab) {
-    const sameOriginMatch = parsedTabs.find(
-      ({ origin, isPreview }) => origin === targetOrigin && (!isPreview || targetIsPreview)
-    );
-    if (sameOriginMatch) return sameOriginMatch.tab;
-
-    if (options.isIdeTarget) {
-      const blankMatch = parsedTabs.find(({ tab }) => isBlankTabUrl(tab.url));
-      if (blankMatch) return blankMatch.tab;
-    }
-  }
-
-  return undefined;
-}
-
 export const launchBrowserTool: AgentToolDefinition = {
   name: "launch_browser",
+  executionMode: "offline",
   description:
     "探测或拉起当前工作区对应的独立调试 Chrome 浏览器（绕过终端沙箱限制，严禁通过终端手动启停或反复关闭浏览器）；若配置了 editor.url / editor.username / editor.password 或传入 url，会自动复用已有匹配标签页（避免重复打开多个标签页），仅在不存在匹配页时新建标签页并在需要时尝试登录，返回当前标签页列表。",
   requiresEditor: false,
@@ -1363,6 +1248,7 @@ export const launchBrowserTool: AgentToolDefinition = {
 
 export const savePageTool: AgentToolDefinition = {
   name: "save_page",
+  executionMode: "editor_mutation",
   description:
     "在当前 Oasis IDE 画布中自动保存页面（若页面尚未保存过，或传入 saveAs=true，则自动触发【保存新页面】并填写名称提交），返回保存后的页面 id（即 PagesId）与 name。保存前会自动等待 IDE 异步加载渲染完成，并拦截异常的 CraftJS hidden=true 节点，防止折叠区域或未显示页签被误存为隐藏状态。",
   parameters: z.object({
@@ -1394,23 +1280,17 @@ export const savePageTool: AgentToolDefinition = {
       allowHiddenNodes: args.allowHiddenNodes,
     });
     if (res.success && res.id) {
-      const pendingMigration = stagePendingMigrationItem(
-        workspace.rootDir,
+      return withMigrationStaging(
+        workspace,
+        res,
         {
           type: "REACT_PAGE",
           configId: res.id,
           label: res.name || res.id,
           sourceTool: "save_page",
         },
-        {
-          stage: args.stageForMigration,
-          defaultTarget: {
-            projectId: workspace.config.migration?.projectId,
-            projectName: workspace.config.migration?.projectName,
-          },
-        }
+        args.stageForMigration
       );
-      return { ...res, pendingMigration };
     }
     return res;
   },
@@ -1418,6 +1298,7 @@ export const savePageTool: AgentToolDefinition = {
 
 export const inspectPageTool: AgentToolDefinition = {
   name: "inspect_page",
+  executionMode: "page",
   description:
     "仅用于真实业务应用或预览页的精简状态验收（IDE 画布编排仍用 inspect_ui_tree）。一次性返回页面 URL、appCode、是否登录页、是否白屏、报错提示、可见弹窗、标题、表格概览及可见菜单/按钮/输入框摘要，避免手写大段 evaluate_browser 诊断脚本。",
   requiresPageOnly: true,
@@ -1647,6 +1528,7 @@ export const inspectPageTool: AgentToolDefinition = {
 
 export const interactPageTool: AgentToolDefinition = {
   name: "interact_page",
+  executionMode: "page",
   description:
     "仅用于真实业务应用或预览页的交互验收（IDE 画布编辑仍用 edit_ui_tree / batch_edit_ui_tree）。支持按文本点击按钮/菜单/表格行操作、兼容 React 受控表单的输入与下拉选择，以及等待指定文本渲染完成或消失。",
   requiresPageOnly: true,
@@ -2030,6 +1912,7 @@ export const interactPageTool: AgentToolDefinition = {
 
 export const mountMenuTool: AgentToolDefinition = {
   name: "mount_menu",
+  executionMode: "offline",
   description:
     "一站式将已保存页面（PagesId）挂载到真实业务应用的菜单树并刷新缓存与页面。若未配置 preview.url 且浏览器尚未打开目标应用，会立即返回引导（零多余后台接口调用）；若已打开并登录，自动完成 appCode 识别、菜单树定位、幂等去重、父目录复用/创建、多语言消息写入、菜单节点创建及缓存刷新。",
   requiresEditor: false,
@@ -2091,23 +1974,17 @@ export const mountMenuTool: AgentToolDefinition = {
       workspaceConfigPath: path.join(workspace.rootDir, "oasis.config.json"),
     });
     if (res.success && res.menuId) {
-      const pendingMigration = stagePendingMigrationItem(
-        workspace.rootDir,
+      return withMigrationStaging(
+        workspace,
+        res,
         {
           type: "MENU",
           configId: res.menuId,
           label: res.menuTitle || args.title,
           sourceTool: "mount_menu",
         },
-        {
-          stage: args.stageForMigration,
-          defaultTarget: {
-            projectId: workspace.config.migration?.projectId,
-            projectName: workspace.config.migration?.projectName,
-          },
-        }
+        args.stageForMigration
       );
-      return { ...res, pendingMigration };
     }
     return res;
   },
@@ -2115,6 +1992,7 @@ export const mountMenuTool: AgentToolDefinition = {
 
 export const deleteMenuTool: AgentToolDefinition = {
   name: "delete_menu",
+  executionMode: "offline",
   description:
     "删除真实业务应用中的菜单节点并刷新菜单缓存（破坏性操作，不可撤回）。⚠️ 强制两步用户确认：首次调用不要传 confirm（或 confirm=false），工具只查询待删除菜单清单并返回 status='confirmation_required'；必须向用户展示待删菜单并等待用户明确回复确认后，再携带 confirm: true 执行真实删除。严禁未经用户确认直接传 confirm: true。",
   requiresEditor: false,
@@ -2174,6 +2052,7 @@ export const deleteMenuTool: AgentToolDefinition = {
 
 export const deletePageTool: AgentToolDefinition = {
   name: "delete_page",
+  executionMode: "ide_lifecycle",
   description:
     "在 Oasis IDE 中永久删除指定页面（官方 DELETE /pages/page/{name}/{device}，破坏性操作，不可撤回）。⚠️ 强制两步用户确认：首次调用不要传 confirm（或 confirm=false），工具只查询页面是否存在及元数据并返回 status='confirmation_required'；必须向用户展示待删页面信息并等待用户明确回复确认后，再携带 confirm: true 执行真实删除。严禁未经用户确认直接传 confirm: true。",
   parameters: z.object({
@@ -2190,20 +2069,31 @@ export const deletePageTool: AgentToolDefinition = {
       .describe("可选：目标 Oasis IDE 地址；传入时优先匹配或打开该环境标签页"),
   }),
   execute: async (editor, args, context) => {
+    const overrideEditorUrl =
+      typeof args?.editorUrl === "string" ? args.editorUrl.trim() : undefined;
     const workspace = context?.workspace;
-    return await deletePage(editor.pageBridge, {
+    const pageBridge = context?.getOrInitPageBridge
+      ? await context.getOrInitPageBridge(undefined, overrideEditorUrl)
+      : context?.pageBridge ?? editor?.pageBridge;
+    if (!pageBridge) {
+      throw new Error("delete_page 缺少可用的 PageBridge 上下文。");
+    }
+    const out = await deletePage(pageBridge, {
       name: args.name,
       device: args.device,
       confirm: args.confirm,
-      editorUrl: args.editorUrl || workspace?.config.editor.url,
+      editorUrl: overrideEditorUrl || workspace?.config.editor.url,
       editorUsername: workspace?.config.editor.username,
       editorPassword: workspace?.config.editor.password,
     });
+    context?.saveLastTargetId?.(pageBridge.targetId, pageBridge.targetUrl);
+    return out;
   },
 };
 
 export const openPageTool: AgentToolDefinition = {
   name: "open_page",
+  executionMode: "ide_lifecycle",
   description:
     "在 Oasis IDE 中按页面名称打开已有页面进入画布编辑态（自动展开页面列表、过滤并双击打开，并在打开后自动尝试锁定页面避免保存报未锁定错误）。支持直接传入 editorUrl 切换目标环境 IDE。",
   parameters: z.object({
@@ -2220,20 +2110,42 @@ export const openPageTool: AgentToolDefinition = {
       .describe("可选：目标 Oasis IDE 地址；传入时优先匹配或打开该环境标签页"),
   }),
   execute: async (editor, args, context) => {
+    const overrideEditorUrl =
+      typeof args?.editorUrl === "string" ? args.editorUrl.trim() : undefined;
     const workspace = context?.workspace;
-    return await openExistingPage(editor.pageBridge, {
+    const pageBridge = context?.getOrInitPageBridge
+      ? await context.getOrInitPageBridge(undefined, overrideEditorUrl)
+      : context?.pageBridge ?? editor?.pageBridge;
+    if (!pageBridge) {
+      throw new Error("open_page 缺少可用的 PageBridge 上下文。");
+    }
+    const out = await openExistingPage(pageBridge, {
       name: args.name,
       device: args.device,
       autoLock: args.autoLock,
-      editorUrl: args.editorUrl || workspace?.config.editor.url,
+      editorUrl: overrideEditorUrl || workspace?.config.editor.url,
       editorUsername: workspace?.config.editor.username,
       editorPassword: workspace?.config.editor.password,
     });
+    const activeEditor =
+      editor && editor.pageBridge === pageBridge ? editor : new OasisEditorBridge(pageBridge);
+    await activeEditor.waitForReady(15000);
+    context?.onEditorReady?.(activeEditor);
+    context?.saveLastTargetId?.(pageBridge.targetId, pageBridge.targetUrl);
+    let outline: string | undefined;
+    try {
+      const snap = await activeEditor.getSnapshot();
+      outline = formatTreeOutline(snap.serializedNodes, snap.selectedNodeId);
+    } catch {
+      // ignore outline error
+    }
+    return { ...out, ...(outline ? { outline } : {}) };
   },
 };
 
 export const inspectBeTool: AgentToolDefinition = {
   name: "inspect_be",
+  executionMode: "editor_read",
   description:
     "轻量只读查询 Oasis 业务模型（BM）与业务实体（BE）元数据（严格复用 IDE 官方分层接口）：1) 仅传 keyword（或不传参数）搜索业务模型 BM 列表；2) 传 bmName（不传 beName）调用 /business-entities/summary 精确列出该 BM 下全部主/子业务实体（BE）及父子 link 关系；3) 传 beName 返回字段定义、可用数据集 datasets、过滤器 filters 与推荐 bmName（可选 includeSampleRow 查看样本）；4) 传 transformCode 查询码表枚举。",
   parameters: z.object({
@@ -2542,6 +2454,7 @@ export const inspectBeTool: AgentToolDefinition = {
 
 export const createPromptTool: AgentToolDefinition = {
   name: "create_prompt",
+  executionMode: "offline",
   description:
     "一站式快速创建 Prompt（PT）及其字段配置，自动反查 BE/字段 Id 并按消息集合规范补齐字段的 zh-CN TagCode（{beName}.{fieldName}）；同名已存在时幂等复用，创建后无需刷新缓存，可直接在 Prompt 组件或表格列 promptName 中使用。",
   requiresEditor: false,
@@ -2621,23 +2534,17 @@ export const createPromptTool: AgentToolDefinition = {
       editorUrl: config?.editor?.url,
     });
     if (res.success && res.promptId) {
-      const pendingMigration = stagePendingMigrationItem(
-        workspace.rootDir,
+      return withMigrationStaging(
+        workspace,
+        res,
         {
           type: "PROMPT",
           configId: res.promptId,
           label: res.name || args.name,
           sourceTool: "create_prompt",
         },
-        {
-          stage: args.stageForMigration,
-          defaultTarget: {
-            projectId: config?.migration?.projectId,
-            projectName: config?.migration?.projectName,
-          },
-        }
+        args.stageForMigration
       );
-      return { ...res, pendingMigration };
     }
     return res;
   },
@@ -2645,6 +2552,7 @@ export const createPromptTool: AgentToolDefinition = {
 
 export const ensureMessagesTool: AgentToolDefinition = {
   name: "ensure_messages",
+  executionMode: "offline",
   description:
     "查询或自动批量创建/补齐消息集合（TZMessageCollection + TZMessageInfo，无需刷新缓存）。只传 bmName（或 collectionCode）不传 items 时为只读查询，返回该 BM 下已加载的全部集合与词条；传入 collectionCode + items 时自动确保集合存在并幂等写入缺失的 zh-CN / en 词条，直接返回可用于组件属性的 `{ _type: 'MessageCollection', value: '<collectionCode>.<code>' }`。",
   requiresEditor: false,
@@ -2697,23 +2605,17 @@ export const ensureMessagesTool: AgentToolDefinition = {
       editorUrl: config?.editor?.url,
     });
     if (res.success && res.status === "ensured" && res.collectionId) {
-      const pendingMigration = stagePendingMigrationItem(
-        workspace.rootDir,
+      return withMigrationStaging(
+        workspace,
+        res,
         {
           type: "MESSAGE",
           configId: res.collectionId,
           label: res.collectionCode || args.collectionCode,
           sourceTool: "ensure_messages",
         },
-        {
-          stage: args.stageForMigration,
-          defaultTarget: {
-            projectId: config?.migration?.projectId,
-            projectName: config?.migration?.projectName,
-          },
-        }
+        args.stageForMigration
       );
-      return { ...res, pendingMigration };
     }
     return res;
   },
@@ -2721,6 +2623,7 @@ export const ensureMessagesTool: AgentToolDefinition = {
 
 export const deleteMessagesTool: AgentToolDefinition = {
   name: "delete_messages",
+  executionMode: "offline",
   description:
     "删除消息集合中的指定词条或删除整个消息集合（含预览确认门禁）。首次调用不传 confirm（默认 false）仅查询并返回待删除目标清单；必须先向用户展示并获得明确确认后，才允许传 confirm: true 执行真实删除。",
   requiresEditor: false,
@@ -2765,6 +2668,7 @@ export const deleteMessagesTool: AgentToolDefinition = {
 
 export const ensureTransformsTool: AgentToolDefinition = {
   name: "ensure_transforms",
+  executionMode: "offline",
   description:
     "搜索、查看或一站式创建/补齐转换值集合（Transform / 码表，直接走当前 IDE 会话无需管理端）。1) 不传 collectionCode 时按中英文 keyword 搜索全量转换值集合（/transform/summary）；2) 单传 collectionCode 查看该集合的枚举项、排序、级联父值与英文多语言；3) 传 collectionCode + items 幂等创建集合并批量写入 TZTransformInfo（及可选英文 TZTransformLng）。",
   requiresEditor: false,
@@ -2820,23 +2724,17 @@ export const ensureTransformsTool: AgentToolDefinition = {
       editorUrl: config?.editor?.url,
     });
     if (res.success && res.status === "ensured" && res.collectionId) {
-      const pendingMigration = stagePendingMigrationItem(
-        workspace.rootDir,
+      return withMigrationStaging(
+        workspace,
+        res,
         {
           type: "TRANSFORM",
           configId: res.collectionId,
           label: res.collectionCode || args.collectionCode,
           sourceTool: "ensure_transforms",
         },
-        {
-          stage: args.stageForMigration,
-          defaultTarget: {
-            projectId: config?.migration?.projectId,
-            projectName: config?.migration?.projectName,
-          },
-        }
+        args.stageForMigration
       );
-      return { ...res, pendingMigration };
     }
     return res;
   },
@@ -2844,6 +2742,7 @@ export const ensureTransformsTool: AgentToolDefinition = {
 
 export const deleteTransformsTool: AgentToolDefinition = {
   name: "delete_transforms",
+  executionMode: "offline",
   description:
     "删除转换值集合中的指定枚举项或删除整个转换值集合（含预览确认门禁）。首次调用不传 confirm（默认 false）仅预览待删目标清单；必须向用户展示并取得明确确认后，才允许传 confirm: true 执行真实删除。",
   requiresEditor: false,
@@ -2883,6 +2782,7 @@ export const deleteTransformsTool: AgentToolDefinition = {
 
 export const manageMigrationProjectTool: AgentToolDefinition = {
   name: "manage_migration_project",
+  executionMode: "offline",
   description:
     "迁移项目管理与本地待迁移清单工具（推荐“本地暂存 + 收尾批量确认”工作流）：save_page / mount_menu / create_prompt / ensure_messages / ensure_transforms 成功后仅本地暂存到 .oasis-pending-migration.json，不再静默发远程迁移请求。整块配置任务收尾时，请先调用 action='list_pending' 展示待迁移清单并请用户确认（可按需用 action='remove_pending' 或 'clear_pending' 剔除测试项），经用户确认后再调 action='sync_pending'（或 usePending=true）批量幂等同步到目标迁移项目（未传 projectId/projectName 时自动使用 oasis.config.json 的默认 migration 配置；仅移除成功/已存在项，失败项保留以便重试）。同时完整保留原有远端能力：不传 action 与 projectId/projectName 时搜索/列出迁移项目；传 projectId/projectName 查看已有配置清单；传 projectId/projectName + items 直接批量添加。",
   requiresEditor: false,

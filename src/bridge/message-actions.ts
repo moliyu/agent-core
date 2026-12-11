@@ -1,7 +1,14 @@
-import { OasisAgentCore } from "../index.js";
-import { PageBridge, PageFetchResult } from "./page-bridge.js";
-import { findMatchingBrowserTab, isBlankTabUrl, BrowserTabSummary } from "../tools/oasis-editor-tools.js";
-import { isHashRoutedAppUrl } from "./menu-actions.js";
+import { PageBridge } from "./page-bridge.js";
+import { BrowserTabSummary } from "./cdp-tabs.js";
+import {
+  addMessageInfo,
+  buildTzParamsUrl,
+  connectAdminApiSession,
+  extractCreatedId,
+  extractRows,
+  isBusinessError,
+  isUnauthorizedResponse,
+} from "./oasis-admin-client.js";
 
 export interface MessageItemInput {
   /** 消息编码（如 "SubmitOrder"、"OrderTitle"），最终 TagCode 为 "{collectionCode}.{code}" */
@@ -119,338 +126,6 @@ export interface MessageActionsDeps {
   connectTab?: (port: number, targetId: string) => Promise<PageBridge>;
 }
 
-function extractArray(payload: unknown): any[] {
-  if (Array.isArray(payload)) return payload;
-  if (!payload || typeof payload !== "object") return [];
-  const obj = payload as Record<string, any>;
-  if (Array.isArray(obj.data?.root)) return obj.data.root;
-  if (Array.isArray(obj.data?.data)) return obj.data.data;
-  if (Array.isArray(obj.data)) return obj.data;
-  if (Array.isArray(obj.root)) return obj.root;
-  return [];
-}
-
-function extractCreatedId(payload: unknown): string {
-  if (!payload || typeof payload !== "object") return "";
-  const obj = payload as Record<string, any>;
-  const candidates = [
-    obj.data?.Id,
-    obj.data?.id,
-    obj.data?.data?.Id,
-    obj.data?.data?.id,
-    obj.Id,
-    obj.id,
-  ];
-  for (const c of candidates) {
-    if (typeof c === "string" && c.trim()) return c.trim();
-    if (typeof c === "number" && Number.isFinite(c)) return String(c);
-  }
-  return "";
-}
-
-function buildTzParamsUrl(
-  apiPath: string,
-  condition: Record<string, unknown>,
-  resultFld: string,
-  limit = 500
-): string {
-  const params = new URLSearchParams({
-    tzParams: JSON.stringify({
-      resultFld,
-      sort: {},
-      condition,
-      dataset: "",
-      page: 1,
-      limit,
-      resultCount: false,
-    }),
-  });
-  return `${apiPath}?${params.toString()}`;
-}
-
-function isEditorTab(tab: BrowserTabSummary, editorUrl?: string): boolean {
-  const url = (tab.url || "").toLowerCase();
-  if (!url) return false;
-  if (url.includes("/preview")) return false;
-  if (editorUrl) {
-    try {
-      const editorHost = new URL(editorUrl).host.toLowerCase();
-      if (tab.url && new URL(tab.url).host.toLowerCase() === editorHost) return true;
-    } catch {
-      // ignore invalid URL
-    }
-  }
-  return url.includes("ide.") || url.includes("ide-") || url.includes("/ui-editor");
-}
-
-function deriveAdminApiBase(url?: string): string {
-  if (!url || !/^https?:\/\//i.test(url.trim())) return "";
-  try {
-    return `${new URL(url.trim()).origin}/admin/api`;
-  } catch {
-    return "";
-  }
-}
-
-async function listPageTabs(port: number): Promise<BrowserTabSummary[]> {
-  const resp = await fetch(`http://127.0.0.1:${port}/json/list`, {
-    signal: AbortSignal.timeout(3000),
-  });
-  if (!resp.ok) {
-    throw new Error(`无法连接 Chrome 调试端口 ${port} (HTTP ${resp.status})`);
-  }
-  const raw = (await resp.json()) as Array<{
-    id?: string;
-    type?: string;
-    title?: string;
-    url?: string;
-  }>;
-  return raw
-    .filter((t) => t.type === "page" && t.id)
-    .map((t) => ({
-      id: t.id!,
-      title: t.title || "",
-      url: t.url || "",
-    }));
-}
-
-function selectApiTab(
-  tabs: BrowserTabSummary[],
-  options: { targetId?: string; urlMatch?: string; adminUrl?: string; previewUrl?: string; editorUrl?: string }
-): BrowserTabSummary | undefined {
-  if (options.targetId) {
-    return tabs.find((t) => t.id === options.targetId);
-  }
-  if (options.urlMatch) {
-    const matched = findMatchingBrowserTab(tabs, options.urlMatch);
-    if (matched) return matched;
-  }
-
-  const validTabs = tabs.filter(
-    (t) => Boolean(t.url) && !isBlankTabUrl(t.url!) && /^https?:\/\//i.test(t.url!)
-  );
-
-  // 1. 优先复用当前环境已登录的 IDE 标签页（持有有效 Bearer Token 且服务端放行 CORS，无需额外打开管理端）
-  const editorTabs = validTabs.filter((t) => isEditorTab(t, options.editorUrl));
-  if (options.editorUrl) {
-    const matchedEditor = findMatchingBrowserTab(editorTabs, options.editorUrl);
-    if (matchedEditor) return matchedEditor;
-  }
-  if (editorTabs.length > 0) return editorTabs[0];
-
-  // 2. 兜底：管理端或业务应用标签页
-  const nonEditorTabs = validTabs.filter((t) => !isEditorTab(t, options.editorUrl));
-  if (options.adminUrl) {
-    const matched = findMatchingBrowserTab(nonEditorTabs, options.adminUrl);
-    if (matched) return matched;
-  }
-  const hashTab = nonEditorTabs.find((t) => isHashRoutedAppUrl(t.url));
-  if (hashTab) return hashTab;
-
-  if (options.previewUrl) {
-    const matched = findMatchingBrowserTab(nonEditorTabs, options.previewUrl);
-    if (matched) return matched;
-  }
-
-  return nonEditorTabs[0];
-}
-
-async function openAndConnectAdminTab(
-  options: {
-    port?: number;
-    targetId?: string;
-    urlMatch?: string;
-    adminUrl?: string;
-    previewUrl?: string;
-    editorUrl?: string;
-  },
-  deps: MessageActionsDeps
-): Promise<
-  | {
-      ok: true;
-      tab: BrowserTabSummary & { id: string };
-      pageBridge: PageBridge;
-      pageState: { url: string; authToken: string };
-      apiFetch: (apiPath: string, method?: "GET" | "POST", body?: unknown) => Promise<PageFetchResult>;
-    }
-  | {
-      ok: false;
-      status: "need_admin_tab" | "need_login";
-      targetId?: string;
-      targetUrl?: string;
-      message: string;
-    }
-> {
-  const port = options.port ?? 9222;
-  const getTabs = deps.listTabs ?? listPageTabs;
-  const openNewTab =
-    deps.openTab ??
-    (async (p: number, url: string): Promise<string | undefined> => {
-      const endpoint = `http://127.0.0.1:${p}/json/new?${encodeURIComponent(url)}`;
-      const resp = await fetch(endpoint, { method: "PUT", signal: AbortSignal.timeout(3000) })
-        .catch(() => fetch(endpoint, { method: "GET", signal: AbortSignal.timeout(3000) }))
-        .catch(() => null);
-      const createdJson = resp?.ok
-        ? ((await resp.json().catch(() => null)) as { id?: string } | null)
-        : null;
-      await new Promise((r) => setTimeout(r, 1500));
-      return createdJson?.id;
-    });
-  const connectToTab =
-    deps.connectTab ??
-    ((p: number, targetId: string) =>
-      OasisAgentCore.connect({
-        port: p,
-        preferredTargetId: targetId,
-        targetFilter: (t) => t.id === targetId,
-        includeNonEditor: true,
-      }));
-
-  let tabs = await getTabs(port);
-  let apiTab = selectApiTab(tabs, options);
-
-  const openUrl = options.adminUrl?.trim() || options.previewUrl?.trim() || "";
-  if (!apiTab && openUrl) {
-    const newId = await openNewTab(port, openUrl);
-    tabs = await getTabs(port);
-    apiTab = (newId ? tabs.find((t) => t.id === newId) : undefined) || selectApiTab(tabs, options);
-  }
-
-  if (!apiTab?.id) {
-    return {
-      ok: false,
-      status: "need_admin_tab",
-      message:
-        "调试 Chrome 中尚未打开已登录的管理端或业务应用标签页。请在调试 Chrome 中「新建一个标签页」打开并登录 Oasis 管理端（或业务应用），完成后回复「已登录」再继续操作消息集合。",
-    };
-  }
-
-  const pageBridge = await connectToTab(port, apiTab.id);
-  const pageState = await pageBridge.evaluate<{
-    url: string;
-    isLoginPage: boolean;
-    authToken: string;
-    apiBase?: string;
-  }>(`(() => {
-    const isVisible = (el) => {
-      if (!el || !(el instanceof Element)) return false;
-      const s = window.getComputedStyle(el);
-      if (s.display === "none" || s.visibility === "hidden" || s.opacity === "0") return false;
-      const r = el.getBoundingClientRect();
-      return r.width > 0 && r.height > 0;
-    };
-    const hasPassword = Array.from(document.querySelectorAll('input[type="password"]')).some(isVisible);
-    const isLoginPage =
-      location.pathname.includes("/login") ||
-      location.hash.includes("#/login") ||
-      hasPassword;
-    const jwtRegex = /eyJ[A-Za-z0-9_-]{10,}\\.[A-Za-z0-9_-]{10,}\\.[A-Za-z0-9_-]{10,}/;
-    let authToken = "";
-    const scanStorage = (store) => {
-      if (!store) return "";
-      const preferredKeys = [];
-      const otherKeys = [];
-      for (let i = 0; i < store.length; i++) {
-        const k = store.key(i);
-        if (!k) continue;
-        if (/token|auth|jwt|user/i.test(k)) preferredKeys.push(k);
-        else otherKeys.push(k);
-      }
-      for (const k of [...preferredKeys, ...otherKeys]) {
-        try {
-          const v = store.getItem(k) || "";
-          const m = v.match(jwtRegex);
-          if (m) return m[0];
-        } catch {}
-      }
-      return "";
-    };
-    try {
-      authToken = scanStorage(localStorage) || scanStorage(sessionStorage);
-    } catch {}
-    let apiBase = "";
-    try {
-      const entries = performance.getEntriesByType("resource");
-      for (let i = entries.length - 1; i >= 0; i--) {
-        const u = entries[i]?.name || "";
-        const idx = u.indexOf("/admin/api/");
-        if (idx !== -1) {
-          apiBase = u.slice(0, idx + "/admin/api".length);
-          break;
-        }
-      }
-    } catch {}
-    return { url: location.href, isLoginPage, authToken, apiBase };
-  })()`);
-
-  if (pageState.isLoginPage) {
-    pageBridge.connection.close();
-    return {
-      ok: false,
-      status: "need_login",
-      targetId: apiTab.id,
-      targetUrl: pageState.url || apiTab.url,
-      message:
-        "当前标签页处于登录页，请先在调试 Chrome 中完成登录，然后回复「已登录」再继续操作消息集合。",
-    };
-  }
-
-  const isEditor = isEditorTab(apiTab, options.editorUrl);
-  const resolvedApiBase = isEditor
-    ? pageState.apiBase || deriveAdminApiBase(options.adminUrl) || deriveAdminApiBase(options.previewUrl)
-    : "/admin/api";
-
-  if (isEditor && !resolvedApiBase) {
-    pageBridge.connection.close();
-    return {
-      ok: false,
-      status: "need_admin_tab",
-      targetId: apiTab.id,
-      targetUrl: pageState.url || apiTab.url,
-      message:
-        "已连接 IDE 标签页，但尚未检测到后端 /admin/api 基址（请先在 IDE 中打开任意页面，或打开已登录的管理端/业务应用标签页）。",
-    };
-  }
-
-  const baseHeaders: Record<string, string> = {};
-  if (pageState.authToken) {
-    baseHeaders["Authorization"] = `Bearer ${pageState.authToken}`;
-  }
-
-  const apiFetch = async (
-    apiPath: string,
-    method: "GET" | "POST" = "GET",
-    body?: unknown
-  ): Promise<PageFetchResult> => {
-    const normalizedPath = apiPath.startsWith("/admin/api")
-      ? apiPath.slice("/admin/api".length)
-      : apiPath;
-    const fullUrl = `${resolvedApiBase}${normalizedPath}`;
-    return await pageBridge.fetch({
-      url: fullUrl,
-      method,
-      headers:
-        method === "POST"
-          ? { ...baseHeaders, "Content-Type": "application/json" }
-          : baseHeaders,
-      ...(body !== undefined ? { body } : {}),
-    });
-  };
-
-  return {
-    ok: true,
-    tab: { ...apiTab, id: apiTab.id },
-    pageBridge,
-    pageState: { url: pageState.url || apiTab.url || "", authToken: pageState.authToken },
-    apiFetch,
-  };
-}
-
-function isUnauthorizedResponse(resp: PageFetchResult): boolean {
-  const code = (resp.data as any)?.code;
-  return resp.status === 401 || code === 401 || code === "401";
-}
-
 /**
  * 查询或批量创建/补齐消息集合（TZMessageCollection + TZMessageInfo）。
  * - 只传 bmName（或 collectionCode）且不传 items：只读查询已加载的集合与词条；
@@ -473,7 +148,16 @@ export async function ensureMessages(
     throw new Error("批量写入消息词条时必须指定 collectionCode（通常为当前 BM 下的主 BE 或目标 BE 名称）。");
   }
 
-  const conn = await openAndConnectAdminTab(options, deps);
+  const conn = await connectAdminApiSession(
+    {
+      ...options,
+      needAdminTabMessage:
+        "调试 Chrome 中尚未打开已登录的管理端或业务应用标签页。请在调试 Chrome 中「新建一个标签页」打开并登录 Oasis 管理端（或业务应用），完成后回复「已登录」再继续操作消息集合。",
+      needLoginMessage:
+        "当前标签页处于登录页，请先在调试 Chrome 中完成登录，然后回复「已登录」再继续操作消息集合。",
+    },
+    deps
+  );
   if (!conn.ok) {
     return {
       success: false,
@@ -583,7 +267,7 @@ export async function ensureMessages(
       };
     }
 
-    const collRow = extractArray(collResp.data).find(
+    const collRow = extractRows(collResp.data).find(
       (c) => String(c.CollectionCode ?? "").trim() === collectionCode
     );
     let collectionId = String(collRow?.Id ?? "").trim();
@@ -612,7 +296,7 @@ export async function ensureMessages(
           message: "当前会话登录态已过期（HTTP 401），请刷新并重新登录后再创建消息集合。",
         };
       }
-      if (!addCollResp.ok) {
+      if (isBusinessError(addCollResp)) {
         throw new Error(
           `创建消息集合「${collectionCode}」失败 (HTTP ${addCollResp.status}): ${JSON.stringify(addCollResp.data).slice(0, 300)}`
         );
@@ -628,7 +312,7 @@ export async function ensureMessages(
           ),
           "GET"
         );
-        collectionId = String(extractArray(retryResp.data)[0]?.Id ?? "").trim();
+        collectionId = String(extractRows(retryResp.data)[0]?.Id ?? "").trim();
       }
       if (!collectionId) {
         throw new Error(`消息集合「${collectionCode}」已提交创建，但未能取回新建记录的 Id。`);
@@ -659,7 +343,7 @@ export async function ensureMessages(
     }
 
     const existingMap = new Set<string>();
-    for (const row of extractArray(existingResp.data)) {
+    for (const row of extractRows(existingResp.data)) {
       const mCode = String(row.MessageCode ?? "").trim();
       const lang = String(row.Lanuage ?? "").trim();
       if (mCode && lang) {
@@ -671,22 +355,14 @@ export async function ensureMessages(
     if (createdCollection && collectionDesc && collectionDesc !== collectionCode) {
       const selfTag = `${collectionCode}.${collectionCode}`;
       if (!existingMap.has(`${collectionCode}::zh-CN`)) {
-        const selfResp = await apiFetch(
-          `/system/TZMessageCollection/TZMessageCollection/${encodeURIComponent(collectionId)}/TZMessageInfo/addObj`,
-          "POST",
-          {
-            dataset: "",
-            data: {
-              "CollectionId-value": collectionId,
-              "Lanuage-value": "zh-CN",
-              "MessageCode-value": collectionCode,
-              "MessageDesc-value": collectionDesc,
-              "TagCode-value": selfTag,
-              "ActiveFlg-value": "Y",
-            },
-          }
-        );
-        if (selfResp.ok) {
+        const selfResp = await addMessageInfo(apiFetch, {
+          collectionId,
+          language: "zh-CN",
+          messageCode: collectionCode,
+          messageDesc: collectionDesc,
+          tagCode: selfTag,
+        });
+        if (!isBusinessError(selfResp)) {
           existingMap.add(`${collectionCode}::zh-CN`);
         }
       }
@@ -714,21 +390,13 @@ export async function ensureMessages(
           existingLanguages.push(lang);
           continue;
         }
-        const addMsgResp = await apiFetch(
-          `/system/TZMessageCollection/TZMessageCollection/${encodeURIComponent(collectionId)}/TZMessageInfo/addObj`,
-          "POST",
-          {
-            dataset: "",
-            data: {
-              "CollectionId-value": collectionId,
-              "Lanuage-value": lang,
-              "MessageCode-value": code,
-              "MessageDesc-value": text,
-              "TagCode-value": tagCode,
-              "ActiveFlg-value": "Y",
-            },
-          }
-        );
+        const addMsgResp = await addMessageInfo(apiFetch, {
+          collectionId,
+          language: lang,
+          messageCode: code,
+          messageDesc: text,
+          tagCode,
+        });
         if (isUnauthorizedResponse(addMsgResp)) {
           return {
             success: false,
@@ -740,7 +408,7 @@ export async function ensureMessages(
             message: "当前会话登录态已过期（HTTP 401），请刷新并重新登录后再操作消息集合。",
           };
         }
-        if (!addMsgResp.ok) {
+        if (isBusinessError(addMsgResp)) {
           throw new Error(
             `写入消息词条「${tagCode}」(${lang}) 失败 (HTTP ${addMsgResp.status}): ${JSON.stringify(addMsgResp.data).slice(0, 300)}`
           );
@@ -797,7 +465,16 @@ export async function deleteMessages(
     throw new Error("delete_messages 需要指定要删除的 codes 列表，或显式设置 deleteCollection: true 以删除整个集合。");
   }
 
-  const conn = await openAndConnectAdminTab(options, deps);
+  const conn = await connectAdminApiSession(
+    {
+      ...options,
+      needAdminTabMessage:
+        "调试 Chrome 中尚未打开已登录的管理端或业务应用标签页。请在调试 Chrome 中「新建一个标签页」打开并登录 Oasis 管理端（或业务应用），完成后回复「已登录」再继续操作消息集合。",
+      needLoginMessage:
+        "当前标签页处于登录页，请先在调试 Chrome 中完成登录，然后回复「已登录」再继续操作消息集合。",
+    },
+    deps
+  );
   if (!conn.ok) {
     return {
       success: false,
@@ -831,7 +508,7 @@ export async function deleteMessages(
       };
     }
 
-    const collRow = extractArray(collResp.data).find(
+    const collRow = extractRows(collResp.data).find(
       (c) => String(c.CollectionCode ?? "").trim() === collectionCode
     );
     const collectionId = String(collRow?.Id ?? "").trim();
@@ -867,7 +544,7 @@ export async function deleteMessages(
       };
     }
 
-    const allRows = extractArray(infoResp.data);
+    const allRows = extractRows(infoResp.data);
     const codeSet = new Set(codes);
     const langSet = new Set(languages);
 
@@ -941,8 +618,7 @@ export async function deleteMessages(
           message: "当前会话登录态已过期（HTTP 401），请刷新并重新登录后再重试删除。",
         };
       }
-      const delCode = (delResp.data as any)?.code;
-      if (!delResp.ok || (delCode !== undefined && String(delCode) !== "0")) {
+      if (isBusinessError(delResp)) {
         throw new Error(
           `删除消息词条「${t.tagCode}」(${t.language}, id=${t.id}) 失败 (HTTP ${delResp.status}): ${JSON.stringify(delResp.data).slice(0, 300)}`
         );
@@ -967,8 +643,7 @@ export async function deleteMessages(
           message: "当前会话登录态已过期（HTTP 401），请刷新并重新登录后再重试删除。",
         };
       }
-      const delColCode = (delColResp.data as any)?.code;
-      if (!delColResp.ok || (delColCode !== undefined && String(delColCode) !== "0")) {
+      if (isBusinessError(delColResp)) {
         throw new Error(
           `删除消息集合「${collectionCode}」(id=${collectionId}) 失败 (HTTP ${delColResp.status}): ${JSON.stringify(delColResp.data).slice(0, 300)}`
         );
