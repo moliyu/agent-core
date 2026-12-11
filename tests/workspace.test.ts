@@ -24,6 +24,8 @@ describe("Workspace & CLI Init", () => {
 
     expect(fs.existsSync(path.join(tmpDir, "oasis.config.json"))).toBe(true);
     expect(fs.existsSync(path.join(tmpDir, ".gitignore"))).toBe(true);
+    const gitignore = fs.readFileSync(path.join(tmpDir, ".gitignore"), "utf-8");
+    expect(gitignore).toContain(".oasis-pending-migration.json");
     expect(fs.existsSync(path.join(tmpDir, "QUICKREF.md"))).toBe(true);
     expect(fs.existsSync(path.join(tmpDir, "components"))).toBe(false);
     expect(fs.existsSync(path.join(tmpDir, "tsconfig.json"))).toBe(false);

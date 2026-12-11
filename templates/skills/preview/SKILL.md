@@ -85,6 +85,7 @@ IDE 开发的页面均为新版 React 应用（`applicationType === "2"`），**
    - 如需验证新增/编辑弹窗等业务交互，直接用 `interact_page`（`click` 支持 `rowText` / `inDialog`、`fill` / `select` 兼容 React 受控表单）完成测试；仅当需要检查特殊样式（如 `getBoundingClientRect()`）时再补充 `evaluate_browser`；
    - 最后调用 **1 次** `inspect_network({ urlMatch: app.code, action: "list" })` 检查业务接口（如 `/pages/page/...`）HTTP 状态码与返回内容，避免高频轮询。
    - **汇报挂载结果**：验收完成后，向用户明确输出「目标应用 → 父目录 → 新菜单名称 → 实际页面 URL」。
+   - **迁移项目收尾确认**：`save_page` 与 `mount_menu` 成功后已自动将 `REACT_PAGE` / `MENU` 记录到本地待迁移清单 `.oasis-pending-migration.json`（不发远程迁移请求）。整块任务收尾时，先调 `manage_migration_project({ action: "list_pending" })` 向用户展示待迁移清单并请用户确认（如有临时测试项可用 `remove_pending` / `clear_pending` 剔除），经用户确认后再调 `manage_migration_project({ action: "sync_pending" })` 批量写入目标迁移项目。
    - **注意事项**：验收期间保留 IDE 编辑标签页不要关闭；`evaluate_browser` 表达式应只返回精简的诊断 JSON。
 
 ---

@@ -25,9 +25,9 @@ export interface OasisPreviewConfig {
 }
 
 export interface OasisMigrationConfig {
-  /** 默认迁移项目 ID（可选） */
+  /** 默认目标迁移项目 ID（可选；仅作为 manage_migration_project 批量同步时的默认目标，不触发隐式自动写入） */
   projectId?: string;
-  /** 默认迁移项目名称（可选；配置后创建/更新消息集合、Prompt、转换值、2.0 页面、菜单时自动加入该迁移项目） */
+  /** 默认目标迁移项目名称（可选；仅作为 manage_migration_project 批量同步时的默认目标，不触发隐式自动写入） */
   projectName?: string;
 }
 
@@ -40,7 +40,7 @@ export interface OasisWorkspaceConfig {
   editor?: OasisEditorConfig;
   /** 自动保存与真实应用预览配置 */
   preview?: OasisPreviewConfig;
-  /** 默认迁移项目配置（可选，配置后自动把新改动同步到指定迁移项目） */
+  /** 默认目标迁移项目配置（可选；仅作为收尾批量确认同步时的默认目标，写工具不再隐式写入远端） */
   migration?: OasisMigrationConfig;
   /** 自举生成的组件 TypeScript 规范存放目录，默认 'components' */
   componentsDir?: string;

@@ -2,8 +2,25 @@ import { OasisAgentCore } from "../index.js";
 import { PageBridge, PageFetchResult } from "./page-bridge.js";
 import { findMatchingBrowserTab, isBlankTabUrl, BrowserTabSummary } from "../tools/oasis-editor-tools.js";
 import { isHashRoutedAppUrl } from "./menu-actions.js";
+import {
+  clearPendingMigrationItems,
+  DefaultMigrationTarget,
+  formatDefaultTargetHint,
+  getPendingMigrationFilePath,
+  normalizeDefaultTarget,
+  normalizeMigrationType,
+  PendingMigrationItem,
+  readPendingMigrationItems,
+  removePendingMigrationItems,
+} from "./migration-staging.js";
 
 const MIGRATION_PROJECT_BASE = "/com/TZMigration/TZMigrationProject";
+
+export type ManageMigrationAction =
+  | "list_pending"
+  | "remove_pending"
+  | "clear_pending"
+  | "sync_pending";
 
 /** Oasis 平台迁移项目配置子类型（MIGRATION_CONFIG_SUB_TYPE） */
 export type MigrationConfigType =
@@ -44,6 +61,20 @@ export interface MigrationConfigItemInput {
 }
 
 export interface ManageMigrationProjectOptions {
+  /** 可选：本地待迁移清单动作（list_pending / remove_pending / clear_pending / sync_pending） */
+  action?: ManageMigrationAction;
+  /** 可选：设为 true 时等同于 action: "sync_pending"，将本地待迁移清单批量同步到目标迁移项目 */
+  usePending?: boolean;
+  /** 可选：action="remove_pending" 时指定要从待迁移清单剔除的 configId 列表 */
+  configIds?: string[];
+  /** 可选：action="sync_pending" 时跳过本次同步的 configId 列表（跳过项继续保留在清单中） */
+  excludeConfigIds?: string[];
+  /** 可选：工作区根目录，用于定位 .oasis-pending-migration.json（默认 process.cwd()） */
+  workspaceRoot?: string;
+  /** 可选：工作区 oasis.config.json 配置的默认目标迁移项目 Id（仅用于 sync_pending 回退与提示） */
+  defaultProjectId?: string;
+  /** 可选：工作区 oasis.config.json 配置的默认目标迁移项目名称（仅用于 sync_pending 回退与提示） */
+  defaultProjectName?: string;
   /** 可选：按名称或描述关键字搜索迁移项目（不传 projectId/projectName 时生效） */
   keyword?: string;
   /** 搜索或查看配置的返回条数上限（默认 30，最大 200） */
@@ -54,9 +85,9 @@ export interface ManageMigrationProjectOptions {
   projectId?: string;
   /** 可选：目标迁移项目名称（精确匹配优先，唯一包含匹配兜底） */
   projectName?: string;
-  /** 可选：查看项目配置时按配置类型过滤（如 "MESSAGE"、"PROMPT"、"REACT_PAGE"） */
+  /** 可选：查看项目配置或待迁移清单时按配置类型过滤（如 "MESSAGE"、"PROMPT"、"REACT_PAGE"） */
   filterType?: MigrationConfigType;
-  /** 可选：要批量添加到迁移项目的配置项列表；省略时为只读查询模式 */
+  /** 可选：要批量添加到迁移项目的配置项列表（或 remove_pending 时精确指定 type+configId） */
   items?: MigrationConfigItemInput[];
   /** 可选：指定标签页 targetId */
   targetId?: string;
@@ -95,8 +126,9 @@ export interface MigrationAddItemResult {
   type: string;
   configId: string;
   label?: string;
-  status: "added" | "existing";
+  status: "added" | "existing" | "failed";
   recordId?: string;
+  error?: string;
 }
 
 export interface ManageMigrationProjectResult {
@@ -105,6 +137,15 @@ export interface ManageMigrationProjectResult {
     | "listed"
     | "inspected"
     | "added"
+    | "pending_listed"
+    | "pending_removed"
+    | "pending_cleared"
+    | "pending_empty"
+    | "synced_pending"
+    | "partial_failed"
+    | "sync_failed"
+    | "missing_project"
+    | "invalid_params"
     | "not_found"
     | "ambiguous_project"
     | "need_admin_tab"
@@ -121,6 +162,18 @@ export interface ManageMigrationProjectResult {
   countsByType?: Record<string, number>;
   configs?: MigrationConfigRecord[];
   items?: MigrationAddItemResult[];
+  addedCount?: number;
+  existingCount?: number;
+  failedCount?: number;
+  pendingCount?: number;
+  pendingItems?: PendingMigrationItem[];
+  removedCount?: number;
+  removedItems?: PendingMigrationItem[];
+  excludedCount?: number;
+  remainingPendingCount?: number;
+  remainingPendingItems?: PendingMigrationItem[];
+  defaultTarget?: DefaultMigrationTarget;
+  pendingFilePath?: string;
   targetId?: string;
   targetUrl?: string;
 }
@@ -128,43 +181,6 @@ export interface ManageMigrationProjectResult {
 export interface MigrationActionsDeps {
   listTabs?: (port: number) => Promise<BrowserTabSummary[]>;
   connectTab?: (port: number, tabId: string) => Promise<PageBridge>;
-}
-
-export interface AutoMigrationTarget {
-  /** 单次调用显式指定的迁移项目（名称或 Id） */
-  migrationProject?: string;
-  /** 工作区配置 migration.projectId */
-  defaultProjectId?: string;
-  /** 工作区配置 migration.projectName */
-  defaultProjectName?: string;
-}
-
-export interface AutoMigrationSummary {
-  attempted: boolean;
-  success: boolean;
-  projectId?: string;
-  projectName?: string;
-  addedCount?: number;
-  existingCount?: number;
-  items?: MigrationAddItemResult[];
-  message: string;
-}
-
-function normalizeMigrationType(raw: string): string {
-  const upper = raw.trim().toUpperCase().replace(/[\s-]+/g, "_");
-  const aliases: Record<string, string> = {
-    MSG: "MESSAGE",
-    MESSAGES: "MESSAGE",
-    MESSAGE_COLLECTION: "MESSAGE",
-    PT: "PROMPT",
-    PROMPTS: "PROMPT",
-    TRANSFORMS: "TRANSFORM",
-    TRANSFORM_COLLECTION: "TRANSFORM",
-    REACTPAGE: "REACT_PAGE",
-    PAGE2: "REACT_PAGE",
-    MENUS: "MENU",
-  };
-  return aliases[upper] || upper;
 }
 
 function extractRows(data: unknown): Array<Record<string, any>> {
@@ -476,12 +492,166 @@ async function openAndConnectApiTab(
 }
 
 /**
- * 搜索迁移项目、查看迁移项目配置清单，或批量将配置对象幂等添加到指定迁移项目（直接走当前 IDE 会话）。
+ * 迁移项目管理（含本地待迁移暂存清单查看/剔除/清空/一键批量确认同步，以及远端迁移项目搜索/查询/批量添加）。
  */
 export async function manageMigrationProject(
   options: ManageMigrationProjectOptions = {},
   deps: MigrationActionsDeps = {}
 ): Promise<ManageMigrationProjectResult> {
+  const effectiveAction: ManageMigrationAction | undefined =
+    options.action ?? (options.usePending ? "sync_pending" : undefined);
+  const workspaceRoot = options.workspaceRoot || process.cwd();
+  const pendingFilePath = getPendingMigrationFilePath(workspaceRoot);
+  const defaultTarget = normalizeDefaultTarget({
+    projectId: options.defaultProjectId,
+    projectName: options.defaultProjectName,
+  });
+
+  // 本地动作 1：查看待迁移清单（零网络请求）
+  if (effectiveAction === "list_pending") {
+    const allPending = readPendingMigrationItems(workspaceRoot);
+    const filterType = options.filterType ? normalizeMigrationType(options.filterType) : "";
+    const countsByType: Record<string, number> = {};
+    for (const item of allPending) {
+      countsByType[item.type] = (countsByType[item.type] || 0) + 1;
+    }
+    const filtered = filterType
+      ? allPending.filter((item) => item.type === filterType)
+      : allPending;
+    const targetHint = formatDefaultTargetHint(defaultTarget);
+
+    return {
+      success: true,
+      status: "pending_listed",
+      pendingCount: allPending.length,
+      returnedCount: filtered.length,
+      countsByType,
+      pendingItems: filtered,
+      ...(defaultTarget ? { defaultTarget } : {}),
+      pendingFilePath,
+      message:
+        allPending.length === 0
+          ? `当前本地待迁移清单为空${targetHint}。`
+          : `当前本地待迁移清单共有 ${allPending.length} 项${
+              filterType ? `（其中 ${filterType} 共 ${filtered.length} 项）` : ""
+            }${targetHint}。请向用户展示清单确认（可按需用 remove_pending 剔除测试项），确认后调用 action: "sync_pending" 批量同步。`,
+    };
+  }
+
+  // 本地动作 2：从待迁移清单剔除指定条目（零网络请求）
+  if (effectiveAction === "remove_pending") {
+    const hasConfigIds = Array.isArray(options.configIds) && options.configIds.length > 0;
+    const hasItems = Array.isArray(options.items) && options.items.length > 0;
+    if (!hasConfigIds && !hasItems) {
+      const current = readPendingMigrationItems(workspaceRoot);
+      return {
+        success: false,
+        status: "invalid_params",
+        pendingCount: current.length,
+        pendingItems: current,
+        pendingFilePath,
+        message:
+          "请通过 configIds 或 items 指定要从待迁移清单剔除的条目；若要清空全部，请使用 action: 'clear_pending'。",
+      };
+    }
+
+    const { removed, remaining } = removePendingMigrationItems(workspaceRoot, {
+      configIds: options.configIds,
+      items: options.items,
+      filterType: options.filterType,
+    });
+
+    return {
+      success: true,
+      status: "pending_removed",
+      removedCount: removed.length,
+      removedItems: removed,
+      pendingCount: remaining.length,
+      pendingItems: remaining,
+      ...(defaultTarget ? { defaultTarget } : {}),
+      pendingFilePath,
+      message:
+        removed.length > 0
+          ? `已从待迁移清单剔除 ${removed.length} 项，剩余 ${remaining.length} 项。`
+          : `未在待迁移清单中匹配到指定条目，当前仍剩余 ${remaining.length} 项。`,
+    };
+  }
+
+  // 本地动作 3：清空待迁移清单（零网络请求）
+  if (effectiveAction === "clear_pending") {
+    const filterType = options.filterType ? normalizeMigrationType(options.filterType) : "";
+    const { removed, remaining } = clearPendingMigrationItems(workspaceRoot, filterType || undefined);
+    return {
+      success: true,
+      status: "pending_cleared",
+      removedCount: removed.length,
+      removedItems: removed,
+      pendingCount: remaining.length,
+      pendingItems: remaining,
+      ...(defaultTarget ? { defaultTarget } : {}),
+      pendingFilePath,
+      message: filterType
+        ? `已清空待迁移清单中的 ${filterType} 条目共 ${removed.length} 项，剩余 ${remaining.length} 项。`
+        : `已清空待迁移清单（共移除 ${removed.length} 项）。`,
+    };
+  }
+
+  // 准备 sync_pending 的待同步列表与目标项目回退（先在本地校验，避免无意义的浏览器连接）
+  const isSyncPending = effectiveAction === "sync_pending";
+  let pendingSyncItems: PendingMigrationItem[] = [];
+  let excludedCount = 0;
+  let projectIdInput = (options.projectId || "").trim();
+  let projectNameInput = (options.projectName || "").trim();
+
+  if (isSyncPending) {
+    const allPending = readPendingMigrationItems(workspaceRoot);
+    const filterType = options.filterType ? normalizeMigrationType(options.filterType) : "";
+    const excludeSet = new Set(
+      (options.excludeConfigIds || []).map((id) => String(id || "").trim()).filter(Boolean)
+    );
+    const typeMatched = filterType
+      ? allPending.filter((item) => item.type === filterType)
+      : allPending;
+    pendingSyncItems = typeMatched.filter((item) => !excludeSet.has(item.configId));
+    excludedCount = typeMatched.length - pendingSyncItems.length;
+
+    if (pendingSyncItems.length === 0) {
+      return {
+        success: true,
+        status: "pending_empty",
+        pendingCount: allPending.length,
+        excludedCount,
+        remainingPendingCount: allPending.length,
+        remainingPendingItems: allPending,
+        ...(defaultTarget ? { defaultTarget } : {}),
+        pendingFilePath,
+        message:
+          allPending.length === 0
+            ? "待迁移清单为空，无需同步。"
+            : `待迁移清单中无可同步条目（共 ${allPending.length} 项，本次排除/过滤后剩余 0 项）。`,
+      };
+    }
+
+    if (!projectIdInput && !projectNameInput && defaultTarget) {
+      projectIdInput = defaultTarget.projectId || "";
+      projectNameInput = defaultTarget.projectName || "";
+    }
+
+    if (!projectIdInput && !projectNameInput) {
+      return {
+        success: false,
+        status: "missing_project",
+        pendingCount: allPending.length,
+        pendingItems: pendingSyncItems,
+        remainingPendingCount: allPending.length,
+        remainingPendingItems: allPending,
+        pendingFilePath,
+        message:
+          "未指定目标迁移项目，且 oasis.config.json 未配置默认 migration.projectId / migration.projectName。请传 projectId 或 projectName（可先不带参数调用 manage_migration_project 列出可用迁移项目）。",
+      };
+    }
+  }
+
   const conn = await openAndConnectApiTab(options, deps);
   if (!conn.ok) {
     return {
@@ -496,8 +666,6 @@ export async function manageMigrationProject(
   const { tab, pageBridge, pageState, apiFetch } = conn;
 
   try {
-    const projectIdInput = (options.projectId || "").trim();
-    const projectNameInput = (options.projectName || "").trim();
     const hasTargetProject = Boolean(projectIdInput || projectNameInput);
 
     // 拉取迁移项目列表
@@ -640,7 +808,9 @@ export async function manageMigrationProject(
     const totalConfigs = extractTotalCount(existingCfgResp.data, existingConfigs.length);
 
     // 模式 2：只读查看项目配置清单
-    const items = options.items || [];
+    const items: MigrationConfigItemInput[] = isSyncPending
+      ? pendingSyncItems.map((p) => ({ type: p.type, configId: p.configId, label: p.label }))
+      : options.items || [];
     if (items.length === 0) {
       const filterType = options.filterType ? normalizeMigrationType(options.filterType) : "";
       const countsByType: Record<string, number> = {};
@@ -674,13 +844,15 @@ export async function manageMigrationProject(
       };
     }
 
-    // 模式 3：批量幂等添加配置对象
+    // 模式 3：批量幂等添加配置对象（直接传 items 或 sync_pending）
     const existingMap = new Map<string, MigrationConfigRecord>();
     for (const c of existingConfigs) {
       existingMap.set(`${c.type}::${c.configId}`, c);
     }
 
     const results: MigrationAddItemResult[] = [];
+    let authExpired = false;
+
     for (const rawItem of items) {
       const type = normalizeMigrationType(rawItem.type);
       const configId = String(rawItem.configId || "").trim();
@@ -699,29 +871,37 @@ export async function manageMigrationProject(
         continue;
       }
 
-      const addResp = await apiFetch(
-        `${MIGRATION_PROJECT_BASE}/${encodeURIComponent(targetProject.id)}/TZMigrationConfig/addObj`,
-        "POST",
-        {
-          dataset: "",
-          data: {
-            "ProjectId-value": targetProject.id,
-            "Type-value": type,
-            "ConfigId-value": configId,
-          },
+      let addResp: PageFetchResult;
+      try {
+        addResp = await apiFetch(
+          `${MIGRATION_PROJECT_BASE}/${encodeURIComponent(targetProject.id)}/TZMigrationConfig/addObj`,
+          "POST",
+          {
+            dataset: "",
+            data: {
+              "ProjectId-value": targetProject.id,
+              "Type-value": type,
+              "ConfigId-value": configId,
+            },
+          }
+        );
+      } catch (e: any) {
+        if (!isSyncPending) {
+          throw e;
         }
-      );
+        results.push({
+          type,
+          configId,
+          ...(rawItem.label ? { label: rawItem.label } : {}),
+          status: "failed",
+          error: e?.message || String(e),
+        });
+        continue;
+      }
 
       if (isUnauthorizedResponse(addResp)) {
-        return {
-          success: false,
-          status: "need_login",
-          project: targetProject,
-          items: results,
-          targetId: tab.id,
-          targetUrl: pageState.url,
-          message: "当前会话登录态已过期（HTTP 401），请刷新并重新登录后再重试。",
-        };
+        authExpired = true;
+        break;
       }
       if (isBusinessError(addResp)) {
         const rawText = JSON.stringify(addResp.data ?? "");
@@ -737,9 +917,18 @@ export async function manageMigrationProject(
           existingMap.set(key, { id: "", projectId: targetProject.id, type, configId });
           continue;
         }
-        throw new Error(
-          `添加 ${type}(${configId}) 到迁移项目「${targetProject.name}」失败 (HTTP ${addResp.status}): ${rawText.slice(0, 300)}`
-        );
+        const errMsg = `添加 ${type}(${configId}) 到迁移项目「${targetProject.name}」失败 (HTTP ${addResp.status}): ${rawText.slice(0, 300)}`;
+        if (!isSyncPending) {
+          throw new Error(errMsg);
+        }
+        results.push({
+          type,
+          configId,
+          ...(rawItem.label ? { label: rawItem.label } : {}),
+          status: "failed",
+          error: errMsg,
+        });
+        continue;
       }
 
       const recordId = extractCreatedId(addResp.data);
@@ -755,90 +944,105 @@ export async function manageMigrationProject(
 
     const addedCount = results.filter((r) => r.status === "added").length;
     const existingCount = results.filter((r) => r.status === "existing").length;
+    const failedCount = results.filter((r) => r.status === "failed").length;
+
+    if (isSyncPending) {
+      // 仅从本地清单移除已成功新增或确认已存在的条目，失败与未处理/排除项保留以便重试
+      const succeededItems = results
+        .filter((r) => r.status === "added" || r.status === "existing")
+        .map((r) => ({ type: r.type, configId: r.configId }));
+      const { remaining } =
+        succeededItems.length > 0
+          ? removePendingMigrationItems(workspaceRoot, { items: succeededItems })
+          : { remaining: readPendingMigrationItems(workspaceRoot) };
+
+      if (authExpired) {
+        return {
+          success: false,
+          status: "need_login",
+          project: targetProject,
+          items: results,
+          addedCount,
+          existingCount,
+          failedCount,
+          excludedCount,
+          remainingPendingCount: remaining.length,
+          remainingPendingItems: remaining,
+          pendingFilePath,
+          targetId: tab.id,
+          targetUrl: pageState.url,
+          message: `当前会话登录态已过期（HTTP 401）；已成功同步 ${addedCount + existingCount} 项并移出清单，剩余 ${remaining.length} 项保留待重试。`,
+        };
+      }
+
+      if (failedCount > 0) {
+        const partial = addedCount + existingCount > 0;
+        return {
+          success: false,
+          status: partial ? "partial_failed" : "sync_failed",
+          project: targetProject,
+          items: results,
+          addedCount,
+          existingCount,
+          failedCount,
+          excludedCount,
+          remainingPendingCount: remaining.length,
+          remainingPendingItems: remaining,
+          pendingFilePath,
+          targetId: tab.id,
+          targetUrl: pageState.url,
+          message: `同步到迁移项目「${targetProject.name}」(id=${targetProject.id}) ${
+            partial ? "部分完成" : "失败"
+          }：新增 ${addedCount} 项，已存在 ${existingCount} 项，失败 ${failedCount} 项（失败项已保留在待迁移清单中，当前剩余 ${remaining.length} 项，可直接重试）。`,
+        };
+      }
+
+      return {
+        success: true,
+        status: "synced_pending",
+        project: targetProject,
+        items: results,
+        addedCount,
+        existingCount,
+        failedCount: 0,
+        excludedCount,
+        remainingPendingCount: remaining.length,
+        remainingPendingItems: remaining,
+        pendingFilePath,
+        targetId: tab.id,
+        targetUrl: pageState.url,
+        message: `已将待迁移清单同步到迁移项目「${targetProject.name}」(id=${targetProject.id})：新增 ${addedCount} 项，已存在 ${existingCount} 项${
+          excludedCount > 0 ? `，本次排除 ${excludedCount} 项` : ""
+        }；本地待迁移清单剩余 ${remaining.length} 项。`,
+      };
+    }
+
+    if (authExpired) {
+      return {
+        success: false,
+        status: "need_login",
+        project: targetProject,
+        items: results,
+        addedCount,
+        existingCount,
+        targetId: tab.id,
+        targetUrl: pageState.url,
+        message: "当前会话登录态已过期（HTTP 401），请刷新并重新登录后再重试。",
+      };
+    }
 
     return {
       success: true,
       status: "added",
       project: targetProject,
       items: results,
+      addedCount,
+      existingCount,
       targetId: tab.id,
       targetUrl: pageState.url,
       message: `已同步到迁移项目「${targetProject.name}」(id=${targetProject.id})：新增 ${addedCount} 项，已存在 ${existingCount} 项。`,
     };
   } finally {
     pageBridge.connection.close();
-  }
-}
-
-/**
- * 供 ensure_messages / create_prompt / ensure_transforms / save_page / mount_menu 使用的自动加入迁移项目辅助函数。
- * 仅在传入了 migrationProject 或工作区配置了默认 migration.projectId/projectName 时触发；
- * 失败时返回失败摘要，不抛出异常阻断主配置流程。
- */
-export async function tryAutoAddToMigrationProject(
-  target: AutoMigrationTarget,
-  items: MigrationConfigItemInput[],
-  connectionOptions: {
-    targetId?: string;
-    urlMatch?: string;
-    port?: number;
-    adminUrl?: string;
-    previewUrl?: string;
-    editorUrl?: string;
-  },
-  deps: MigrationActionsDeps = {}
-): Promise<AutoMigrationSummary | undefined> {
-  const validItems = items.filter((i) => i.type && String(i.configId || "").trim());
-  if (validItems.length === 0) return undefined;
-
-  const explicit = (target.migrationProject || "").trim();
-  const defaultId = (target.defaultProjectId || "").trim();
-  const defaultName = (target.defaultProjectName || "").trim();
-
-  if (!explicit && !defaultId && !defaultName) {
-    return undefined;
-  }
-
-  // 如果显式传了纯数字长 ID，优先同时允许按 projectId 或 projectName 匹配（manageMigrationProject 里 projectName 也会精确匹配 Id）
-  const projectId = explicit ? (/^\d{8,}$/.test(explicit) ? explicit : undefined) : defaultId || undefined;
-  const projectName = explicit ? (projectId ? undefined : explicit) : defaultName || undefined;
-
-  try {
-    const res = await manageMigrationProject(
-      {
-        projectId,
-        projectName,
-        items: validItems,
-        ...connectionOptions,
-      },
-      deps
-    );
-    if (!res.success) {
-      return {
-        attempted: true,
-        success: false,
-        projectId: res.project?.id,
-        projectName: res.project?.name,
-        message: `自动加入迁移项目未完成：${res.message}`,
-      };
-    }
-    const addedCount = (res.items || []).filter((i) => i.status === "added").length;
-    const existingCount = (res.items || []).filter((i) => i.status === "existing").length;
-    return {
-      attempted: true,
-      success: true,
-      projectId: res.project?.id,
-      projectName: res.project?.name,
-      addedCount,
-      existingCount,
-      items: res.items,
-      message: res.message,
-    };
-  } catch (e: any) {
-    return {
-      attempted: true,
-      success: false,
-      message: `自动加入迁移项目失败（主配置已成功，可稍后调用 manage_migration_project 补加）：${e?.message || String(e)}`,
-    };
   }
 }

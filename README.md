@@ -81,6 +81,10 @@ npx -y @moliyu/agent-core@latest setup
     "defaultApp": "",
     "adminUrl": ""
   },
+  "migration": {
+    "projectId": "",
+    "projectName": ""
+  },
   "componentsDir": "components",
   "presetsDir": "presets"
 }
@@ -95,6 +99,7 @@ npx -y @moliyu/agent-core@latest setup
 | `preview.url` | 默认预览应用地址（如 `https://xxx/app/demoapp/dashboard?ac=demoapp`），留空则运行时动态识别并在首次挂载后自动记住 |
 | `preview.defaultApp` | 默认挂载菜单的应用名称或 `appCode`（可选） |
 | `preview.adminUrl` | 管理后台地址（可选，一般无需填写，运行时自动发现） |
+| `migration.projectId` / `migration.projectName` | 默认目标迁移项目 ID / 名称（可选；仅作为收尾调用 `manage_migration_project({ action: "sync_pending" })` 时的默认目标，写工具不会隐式自动写入远端迁移项目） |
 
 > **登录态说明**：工具会自动拉起一个独立的调试 Chrome，用户数据固定保存在 `~/.oasis-agent-profile`，与日常浏览器完全隔离，登录一次后下次会自动保持登录态。
 
@@ -150,6 +155,12 @@ npx -y @moliyu/agent-core@latest setup
 | `delete_page` | 删除指定页面（内置两步确认门禁，默认仅预览待删目标） |
 | `mount_menu` | 一站式将已保存页面挂载到目标应用菜单、刷新缓存并直达页面 |
 | `delete_menu` | 删除目标应用中的菜单节点并刷新缓存（内置两步确认门禁，默认拒绝非空目录级联删除） |
+| `create_prompt` | 一站式创建业务实体 Prompt 弹窗配置，成功后自动记录到本地待迁移暂存清单 |
+| `ensure_messages` | 查询或批量补齐中英文消息集合词条，写入成功后自动记录到本地待迁移暂存清单 |
+| `delete_messages` | 删除消息集合词条或整个集合（内置两步确认门禁） |
+| `ensure_transforms` | 查询或批量补齐转换值集合枚举项，写入成功后自动记录到本地待迁移暂存清单 |
+| `delete_transforms` | 删除转换值集合枚举项或整个集合（内置两步确认门禁） |
+| `manage_migration_project` | 管理本地待迁移暂存清单（`list_pending` / `remove_pending` / `clear_pending` / `sync_pending`）与远端迁移项目（搜索、查看配置、批量幂等同步）；任务收尾先展示清单经用户确认后再批量写入 |
 
 ### 3. 真实应用验收与浏览器诊断
 | 工具名称 | 功能描述 |

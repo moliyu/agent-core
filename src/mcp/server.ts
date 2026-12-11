@@ -37,6 +37,7 @@ const MCP_SERVER_INSTRUCTIONS = [
   "4. 关键规范：非拉伸 Container 需显式设 flexRatio: 0；配置 Dialog/Drawer 时直接往内部插子节点，不要在设计态点击打开验证；垂直 Form 的 labelWidth='auto'、null 清洗、GridPlus 必填按钮字段已由 MCP 自动补齐。",
   "5. 保存与预览：默认（preview.auto 为 false）只操作 IDE 画布，不主动保存或切应用验收；仅当用户明确要求保存时调 save_page，明确要求预览/挂菜单/验收（或 preview.auto 显式设为 true 且端到端交付整页）时，才依次调用 save_page -> mount_menu -> inspect_page / interact_page + inspect_network。",
   "6. 破坏性删除（强制用户确认）：调用 delete_page 或 delete_menu 清理页面/菜单时，首次必须不传 confirm（默认 false）以预览待删目标，向用户展示具体页面/菜单并等待用户明确确认后，才允许传 confirm: true 执行真实删除。",
+  "7. 迁移项目同步（本地暂存 + 收尾批量确认）：save_page / mount_menu / create_prompt / ensure_messages / ensure_transforms 成功后仅本地暂存到 .oasis-pending-migration.json，不再静默写远端迁移项目；整块配置任务收尾时先调 manage_migration_project({ action: 'list_pending' }) 向用户展示清单并请用户确认（可剔除测试项），确认后再调 action: 'sync_pending' 批量写入目标迁移项目。",
 ].join("\n");
 
 export async function startMcpServer(options: McpServerOptions = {}): Promise<void> {
