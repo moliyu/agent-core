@@ -62,6 +62,10 @@ export interface InputProps {
   visibilityToggle?: ExpressionValue<boolean>;
   /** 是否展示字数统计，默认: false */
   showCount?: ExpressionValue<boolean>;
+  /** 开启多语言时是否平铺展示其他语言译文（仅 type 为 Input / TextArea 时生效），默认: false */
+  multiLanguageFlat?: ExpressionValue<boolean>;
+  /** 字段开启多语言且所属表单规则配置为必填时，是否校验所有语言均必填（仅 type 为 Input / TextArea 时生效），默认: false */
+  multiLanguageAllRequired?: ExpressionValue<boolean>;
   /** 最大字符长度，默认: 255 */
   maxLength?: ExpressionValue<number>;
   /** 前置标签 */

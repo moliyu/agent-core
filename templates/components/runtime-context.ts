@@ -22,24 +22,65 @@ export interface OasisContextLocale {
   get: (codeKey: string) => string;
 }
 
+/** 异步任务进度统计 */
+export interface OasisAsyncTaskProgress {
+  registered: number;
+  finished: number;
+  succeeded: number;
+  failed: number;
+  registeredPercent?: number | null;
+}
+
+/** 异步任务详情（`openTaskProgress` 关闭回调负载） */
+export interface OasisAsyncTaskDetail {
+  taskId: string;
+  taskName: string;
+  status: string;
+  terminal: boolean;
+  created?: string | null;
+  errorMsg?: string | null;
+  progress?: OasisAsyncTaskProgress | null;
+  resultFileId?: string | null;
+  nextRetryTaskId?: string | null;
+  errorFileId?: string | null;
+}
+
 /** 页面异步任务控制器 (`context.asyncTask`) */
 export interface OasisAsyncTaskContext {
-  /** 打开异步任务列表抽屉；业务模块自动取自 `PageRoot.bmName`，可按来源业务实体和记录 ID 筛选 */
-  openTaskList: (filters?: { sourceBeName?: string | string[]; recordId?: string }) => void;
-  /** 查看单个异步任务进度；传入提交任务后返回的任务 ID */
-  openTaskProgress: (taskId: string) => void;
+  /**
+   * 打开异步任务列表抽屉；业务模块自动取自 `PageRoot.bmName`，可按来源业务实体和记录 ID 筛选。
+   * `callbacks.onClose` 在用户关闭时无参数调用一次（支持异步函数）；省略筛选条件时可传 `openTaskList(undefined, { onClose })`。
+   */
+  openTaskList: (
+    filters?: { sourceBeName?: string | string[]; recordId?: string },
+    callbacks?: { onClose?: () => void | Promise<void> }
+  ) => void;
+  /**
+   * 查看单个异步任务进度；传入提交任务后返回的任务 ID。
+   * `callbacks.onClose` 在用户关闭时接收当前已查询到的任务详情（详情尚未加载时为 `undefined`），支持异步函数。
+   */
+  openTaskProgress: (
+    taskId: string,
+    callbacks?: { onClose?: (task?: OasisAsyncTaskDetail) => void | Promise<void> }
+  ) => void;
 }
 
 /** 页面变更日志控制器 (`context.auditTrail`) */
 export interface OasisAuditTrailContext {
-  /** 打开实体变更日志抽屉；业务模块自动取自 `PageRoot.bmName`，校验权限与审计配置后打开 */
-  openChangeLog: (options: {
-    beName: string;
-    recordId: string;
-    parentBeName?: string;
-    dataset?: string;
-    subtitle?: string;
-  }) => void;
+  /**
+   * 打开实体变更日志抽屉；业务模块自动取自 `PageRoot.bmName`，校验权限与审计配置后打开。
+   * `callbacks.onClose` 在用户关闭时无参数调用一次（支持异步函数）。
+   */
+  openChangeLog: (
+    options: {
+      beName: string;
+      recordId: string;
+      parentBeName?: string;
+      dataset?: string;
+      subtitle?: string;
+    },
+    callbacks?: { onClose?: () => void | Promise<void> }
+  ) => void;
 }
 
 /** 页面元数据信息 (`context.meta`) */
