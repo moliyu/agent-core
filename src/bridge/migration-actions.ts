@@ -800,7 +800,7 @@ export async function manageMigrationProject(
       .map((r) => ({
         id: String(r.Id ?? r.id ?? "").trim(),
         projectId: String(r.ProjectId ?? targetProject!.id).trim(),
-        type: String(r.Type ?? "").trim().toUpperCase(),
+        type: normalizeMigrationType(String(r.Type ?? "")),
         configId: String(r.ConfigId ?? "").trim(),
       }))
       .filter((c) => Boolean(c.type) && Boolean(c.configId));

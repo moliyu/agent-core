@@ -580,6 +580,76 @@ describe("manageMigrationProject & pending migration staging", () => {
     expect(readPendingMigrationItems(tmpDir).map((i) => i.configId)).toEqual(["PT_FAIL"]);
   });
 
+  it("handles corrupted pending JSON gracefully and retains unsynced items on mid-batch 401", async () => {
+    const filePath = path.join(tmpDir, PENDING_MIGRATION_FILE);
+    fs.writeFileSync(filePath, "{broken json", "utf-8");
+
+    // 损坏 JSON 容错读取返回空数组，不抛异常
+    expect(readPendingMigrationItems(tmpDir)).toEqual([]);
+
+    // sync_pending 在清单为空时零网络返回 pending_empty
+    const listTabsSpy = vi.fn(ideTabs);
+    const emptyRes = await manageMigrationProject(
+      { action: "sync_pending", workspaceRoot: tmpDir, defaultProjectId: "524033208680450" },
+      { listTabs: listTabsSpy }
+    );
+    expect(emptyRes.success).toBe(true);
+    expect(emptyRes.status).toBe("pending_empty");
+    expect(listTabsSpy).not.toHaveBeenCalled();
+
+    // 重新暂存 3 项，覆盖损坏文件并无残留 .tmp 文件
+    stagePendingMigrationItem(tmpDir, {
+      type: "MESSAGE",
+      configId: "MSG_OK",
+      label: "成功消息",
+      sourceTool: "ensure_messages",
+    });
+    stagePendingMigrationItem(tmpDir, {
+      type: "PROMPT",
+      configId: "PT_401",
+      label: "鉴权过期Prompt",
+      sourceTool: "create_prompt",
+    });
+    stagePendingMigrationItem(tmpDir, {
+      type: "MENU",
+      configId: "MENU_AFTER_401",
+      label: "后续菜单",
+      sourceTool: "mount_menu",
+    });
+    expect(fs.readdirSync(tmpDir).filter((f) => f.endsWith(".tmp"))).toEqual([]);
+
+    const mockBridge = createMockPageBridge({
+      onFetch: ({ url, method = "GET", body }) => {
+        if (url.includes("/TZMigrationProject/searchList")) {
+          return { ok: true, status: 200, data: { code: "0", data: { root: SAMPLE_PROJECTS } } };
+        }
+        if (url.includes("/524033208680450/TZMigrationConfig/searchList")) {
+          return { ok: true, status: 200, data: { code: "0", data: { root: [] } } };
+        }
+        if (method === "POST" && url.includes("/524033208680450/TZMigrationConfig/addObj")) {
+          if (body?.data?.["ConfigId-value"] === "PT_401") {
+            return { ok: false, status: 401, data: { code: "401", message: "unauthorized" } };
+          }
+          return { ok: true, status: 200, data: { code: "0", data: { Id: "REC_MSG_OK" } } };
+        }
+        return { ok: false, status: 404, data: {} };
+      },
+    });
+
+    const expired = await manageMigrationProject(
+      { action: "sync_pending", projectId: "524033208680450", workspaceRoot: tmpDir },
+      { listTabs: ideTabs, connectTab: async () => mockBridge }
+    );
+    expect(expired.success).toBe(false);
+    expect(expired.status).toBe("need_login");
+    expect(expired.addedCount).toBe(1);
+    expect(expired.remainingPendingCount).toBe(2);
+    expect(readPendingMigrationItems(tmpDir).map((i) => i.configId)).toEqual([
+      "PT_401",
+      "MENU_AFTER_401",
+    ]);
+  });
+
   it("all 5 write tools stage locally without issuing remote migration requests even when default migration project is set", async () => {
     const fetchSpy = vi.spyOn(globalThis, "fetch");
     try {

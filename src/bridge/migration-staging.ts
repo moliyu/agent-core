@@ -137,9 +137,7 @@ export function writePendingMigrationItems(
 ): void {
   const filePath = getPendingMigrationFilePath(workspaceRoot);
   if (items.length === 0) {
-    if (fs.existsSync(filePath)) {
-      fs.unlinkSync(filePath);
-    }
+    fs.rmSync(filePath, { force: true });
     return;
   }
   const dir = path.dirname(filePath);
@@ -150,7 +148,14 @@ export function writePendingMigrationItems(
     version: 1,
     items,
   };
-  fs.writeFileSync(filePath, JSON.stringify(payload, null, 2) + "\n", "utf-8");
+  const tmpPath = `${filePath}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 8)}.tmp`;
+  try {
+    fs.writeFileSync(tmpPath, JSON.stringify(payload, null, 2) + "\n", "utf-8");
+    fs.renameSync(tmpPath, filePath);
+  } catch (err) {
+    fs.rmSync(tmpPath, { force: true });
+    throw err;
+  }
 }
 
 export function stagePendingMigrationItem(
