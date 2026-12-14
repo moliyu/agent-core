@@ -39,6 +39,10 @@ describe("Workspace & CLI Init", () => {
     const quickRef = fs.readFileSync(path.join(tmpDir, "QUICKREF.md"), "utf-8");
     expect(quickRef).toContain("apply_ui_tree");
     expect(quickRef).toContain("GridPlus");
+    expect(quickRef).toContain("PageRoot.onLoad");
+    expect(quickRef).toContain("pageAlias.publish");
+    expect(quickRef).toContain("pageAlias.invoke");
+    expect(quickRef).toContain("router.remove()");
     expect(quickRef.length).toBeLessThan(10000);
 
     const traeRule = fs.readFileSync(path.join(tmpDir, ".trae/rules/oasis.md"), "utf-8");

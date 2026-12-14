@@ -24,7 +24,7 @@
 | **`Icon`** | 图标展示 | 语义图标与图标化点击入口 | **纯叶子节点**<br/>无子组件 | `iconName` (`"pi.pi-..."` / `"antd...."`), `iconSize`, `iconColor` |
 | **`IteratorContainer`** | 循环容器 | 用一份模板子树循环渲染列表数据 | **Canvas 容器**<br/>仅放一份模板子树 | `iteratorData`, `iteratorKey`, `iteratorVariableName` |
 | **`ServiceData`** | 数据服务 | 挂载时执行自定义脚本或查询 BE 数据发布上下文 | **数据容器**<br/>可包裹页面子树 | `dataSourceType`, `customFunction`, `beName`, `resultField` |
-| **`PageRoot`** | 页面根节点 | `ROOT` 节点，承载 `bmName`、`css`、`mock` 与默认 BE 上下文 | **唯一根节点**<br/>仅允许 `update`，不可插入 | `bmName`, `css`, `beName`, `enableValidFormStatus` |
+| **`PageRoot`** | 页面根节点 | `ROOT` 节点，承载 `bmName`、`css`、`mock`、默认 BE 上下文与 `onLoad` 生命周期事件 | **唯一根节点**<br/>仅允许 `update`，不可插入 | `bmName`, `css`, `beName`, `enableValidFormStatus`, `events` (`onLoad`) |
 | **`Prompt`** | 业务提示选择 | 业务 PT 资源弹窗/下拉选择，支持动态级联 | **纯叶子节点**<br/>放入 `FormItemContainer` 内 | `fieldName`, `promptName`, `type`, `config`, `remoteForm` |
 | **`StepPlus`** | 流程步骤条 | 多步骤流程展示与分步内容切换 | **槽位容器**<br/>按索引对应 `Container` 槽位 | `alias`, `stepItems`, `direction`, `enableClick` |
 | **`SingleUpload`** | 文件上传 | 单文件/多文件上传与业务字段绑定 | **纯叶子节点**<br/>放入 `FormItemContainer` 内 | `fieldName`, `mode`, `listType`, `events` |

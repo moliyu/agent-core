@@ -50,6 +50,27 @@ describe("Built-in Component Catalog & Batch get_component_def", () => {
 
     expect(searchBuiltInComponents("grid")).toContain("GridPlus");
   });
+
+  it("exposes PageRoot.events (onLoad) and runtime-globals pageAlias/router.remove contracts", () => {
+    const compactRoot = getComponentContract("PageRoot", { detail: "compact" });
+    const fullRoot = getComponentContract("PageRoot", { detail: "full" });
+    expect(compactRoot.found).toBe(true);
+    expect(compactRoot.code).toContain('events?: EventItem<"onLoad">[];');
+    expect(compactRoot.code).toContain("pageAlias.publish");
+    expect(fullRoot.found).toBe(true);
+    expect(fullRoot.code).toContain("host === 'App'");
+
+    const globals = getComponentContract("runtime-globals", { detail: "full" });
+    expect(globals.found).toBe(true);
+    expect(globals.code).toContain("export interface OasisPageAlias");
+    expect(globals.code).toContain("pageAlias: OasisPageAlias;");
+    expect(globals.code).toContain('export type PageAliasTiming = "onActivate" | "immediate";');
+    expect(globals.code).toContain("unpublish:");
+    expect(globals.code).toContain("invoke:");
+    expect(globals.code).toContain("has:");
+    expect(globals.code).toContain("list:");
+    expect(globals.code).toContain("remove: () => void;");
+  });
 });
 
 describe("Deterministic Props Compiler & Tree Validator", () => {
@@ -574,5 +595,51 @@ describe("apply_ui_tree & Slim batch_edit_ui_tree", () => {
     expect(buttons[1].menuId).toBe("menu-io");
     expect(buttons[1].parentMenuId).toBe("");
     expect(buttons[2].parentMenuId).toBe("menu-io");
+  });
+
+  it("validates rootProps.events trigger and JS syntax (including PageRoot.onLoad and non-async await pitfall)", () => {
+    const validOnLoad = compileDeclarativeTree(
+      [{ type: "Text", props: { text: "列表页" } }],
+      {
+        rootProps: {
+          bmName: "OrderBM",
+          events: [
+            {
+              trigger: "onLoad",
+              code: "pageAlias.publish('order.list.refresh', () => { context.orderGrid?.refreshGrid(); });",
+            },
+          ],
+        },
+      }
+    );
+    expect(validOnLoad.ok).toBe(true);
+    expect(validOnLoad.errors).toEqual([]);
+
+    const invalidTrigger = compileDeclarativeTree(
+      [{ type: "Text", props: { text: "列表页" } }],
+      {
+        rootProps: {
+          events: [{ trigger: "onClick", code: "pageAlias.publish('a', () => {});" }],
+        },
+      }
+    );
+    expect(invalidTrigger.ok).toBe(false);
+    expect(invalidTrigger.errors.some((e) => e.includes('仅支持 "onLoad"'))).toBe(true);
+
+    const invalidRootCode = compileDeclarativeTree(
+      [{ type: "Text", props: { text: "列表页" } }],
+      {
+        rootProps: {
+          events: [
+            {
+              trigger: "onLoad",
+              code: "Promise.resolve().then((res) => { await pageAlias.invoke('order.list.refresh'); router.remove(); });",
+            },
+          ],
+        },
+      }
+    );
+    expect(invalidRootCode.ok).toBe(false);
+    expect(invalidRootCode.errors.some((e) => e.includes("rootProps.events[0].code 语法错误"))).toBe(true);
   });
 });

@@ -650,6 +650,22 @@ export function compileDeclarativeTree(
 
   const compiledNodes = nodes.map((n, idx) => walk(n, `nodes[${idx}]`));
 
+  // 9.5 校验 rootProps 中的脚本与 PageRoot 生命周期事件（仅支持 onLoad）
+  if (options.rootProps && typeof options.rootProps === "object") {
+    checkJsSyntaxInProps(options.rootProps, "rootProps", errors, warnings);
+    const rootEvents = options.rootProps.events;
+    if (Array.isArray(rootEvents)) {
+      rootEvents.forEach((ev, idx) => {
+        if (ev && typeof ev === "object" && typeof (ev as any).trigger === "string") {
+          const trigger = String((ev as any).trigger).trim();
+          if (trigger && trigger !== "onLoad") {
+            errors.push(`rootProps.events[${idx}].trigger 仅支持 "onLoad"（当前值: "${trigger}"）`);
+          }
+        }
+      });
+    }
+  }
+
   // 10. 页面级跨节点硬约束：存在 BE 绑定时，ROOT.bmName 必须非空
   const effectiveBmName =
     (typeof options.rootProps?.bmName === "string" && options.rootProps.bmName.trim()) ||

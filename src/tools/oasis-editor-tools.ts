@@ -446,7 +446,7 @@ export const applyUiTreeTool: AgentToolDefinition = {
       .record(z.string(), z.unknown())
       .optional()
       .describe(
-        "可选：同步更新页面根节点 ROOT (PageRoot) 的属性，例如 { bmName: 'TZTestPerson' }（页面中存在绑定 BE 的 GridPlus 或 Form 时必填，除非 ROOT 已配置 bmName）"
+        "可选：同步更新页面根节点 ROOT (PageRoot) 的属性，例如 { bmName: 'TZTestPerson', events: [{ trigger: 'onLoad', code: \"pageAlias.publish('order.list.refresh', () => { context.orderGrid?.refreshGrid(); });\" }] }（页面中存在绑定 BE 的 GridPlus 或 Form 时 bmName 必填，除非 ROOT 已配置 bmName；onLoad 仅在 App 运行时生效）"
       ),
   }),
   execute: async (editor, args) => {

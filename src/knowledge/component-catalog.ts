@@ -117,7 +117,7 @@ export function getComponentContract(
   options: { detail?: "compact" | "full"; fallbackWorkspaceDir?: string } = {}
 ): ComponentContractResult {
   const detail = options.detail || "compact";
-  const safeName = componentType.replace(/[^a-zA-Z0-9_$]/g, "_");
+  const safeName = componentType.replace(/[^a-zA-Z0-9_$-]/g, "_");
   const builtInPath = path.join(getBuiltInComponentsDir(), `${safeName}.ts`);
 
   let raw: string | null = null;
@@ -308,19 +308,18 @@ export function generateQuickRefMarkdown(): string {
 ---
 
 ## 五、元数据层级与接口速查（BM / BE / Link / BS）
-- **BM / BE / Link**：\`PageRoot.bmName\` 定业务模块边界，内含 1 个主 BE（\`isPrimary: true\`）及通过 Link（\`父BE/子BE\`）挂载的子 BE（子表/子表单配 \`beName\` + \`parentBeName\` + \`parentId\`）。
+- **BM / BE / Link**：\`PageRoot.bmName\` 定业务模块边界，内含 1 个主 BE（\`isPrimary: true\`）及 Link（\`父BE/子BE\`）挂载的子 BE（子表/子表单配 \`beName\` + \`parentBeName\` + \`parentId\`）。
 - **字段性质（\`fieldProperties\`）**：\`GridPlus.columns\` 透传 \`inspect_be\` 的 \`type\`/\`fieldProperties\`/\`joinType\`/\`controlType\`/\`transformCode\`/\`promptName\`；仅 \`Standard\`/\`SReference\`/\`StaticCalculated\` 可排序，\`Calculated\`/\`MReference\` 不可排序与筛选；\`Form\` 仅 \`Standard\` 与 \`SReference + extend\`（非 \`systemField\`）可写。
-- **Prompt / Transform / 迁移项目**：Prompt 查 \`inspect_be({ beName }).prompts\`，缺失调 \`create_prompt\`；转换值用 \`ensure_transforms\`（搜/查/建）与 \`delete_transforms\`；5 个写工具（\`ensure_messages\`/\`create_prompt\`/\`ensure_transforms\`/\`save_page\`/\`mount_menu\`）成功后仅本地暂存到 \`.oasis-pending-migration.json\`，不静默写远端；整块配置任务收尾时先 \`manage_migration_project({ action: "list_pending" })\` 给用户确认（可 \`remove_pending\`/\`clear_pending\` 剔除测试项），确认后再 \`action: "sync_pending"\` 批量同步（未传项目时默认取 \`oasis.config.json\` 的 \`migration\`）。
-- **消息集合（自动国际化）**：\`PageRoot\` 按 \`bmName\` 加载各 BE 同名集合到 \`context.l\`。先 \`ensure_messages({ bmName })\` 复用，缺失调 \`ensure_messages({ collectionCode, items })\` 补齐中英文（直连 IDE、服务端即时生效；已开画布有前端缓存，核对 \`props\` 即可；清理用 \`delete_messages\`）：
-  - **静态属性**：\`{ "_type": "MessageCollection", "value": "<Collection>.<Code>" }\`（文案/列头/按钮/页签等；区块标题复用 \`<BeName>.<BeName>\`）；
-  - **动态脚本**：\`JSExpression\` / \`events\` / \`sendMessage\` / \`confirm.showConfirm\` 用 \`context.l.get('<Collection>.<Code>')\`。
-- **\`request({ url, method, params/data })\` 路径（省 \`/api\`）**：主实体 \`/com/{bm}/{be}/(searchList|searchObj/{id}|addObj|updateObj/{id}|deleteObj/{id})\`；子实体 \`/com/{bm}/{parentBe}/{parentBeId}/{be}/...\`；BE 动作 \`POST /com/be/{be}/action-execute/{actionCode}\`；BS 动作 \`POST /bs/{bsName}/{actionCode}\`。
+- **Prompt / Transform / 迁移项目**：Prompt 查 \`inspect_be.prompts\`，缺失调 \`create_prompt\`；转换值用 \`ensure_transforms\`/\`delete_transforms\`；5 个写工具（\`ensure_messages\`/\`create_prompt\`/\`ensure_transforms\`/\`save_page\`/\`mount_menu\`）成功后仅暂存到 \`.oasis-pending-migration.json\`，收尾先 \`manage_migration_project({ action: "list_pending" })\` 给用户确认（可 \`remove_pending\`/\`clear_pending\`），再 \`sync_pending\` 批量同步。
+- **消息集合（国际化）**：\`PageRoot\` 按 \`bmName\` 加载各 BE 同名集合到 \`context.l\`。先 \`ensure_messages({ bmName })\` 复用，缺失调 \`ensure_messages({ collectionCode, items })\` 补齐中英文（清理用 \`delete_messages\`）：静态属性用 \`{ "_type": "MessageCollection", "value": "<Collection>.<Code>" }\`，脚本用 \`context.l.get('<Collection>.<Code>')\`。
+- **\`request({ url, method, params/data })\`（省 \`/api\`）**：主实体 \`/com/{bm}/{be}/(searchList|searchObj/{id}|addObj|updateObj/{id}|deleteObj/{id})\`；子实体 \`/com/{bm}/{parentBe}/{parentBeId}/{be}/...\`；BE 动作 \`POST /com/be/{be}/action-execute/{actionCode}\`；BS 动作 \`POST /bs/{bsName}/{actionCode}\`。
 
 ---
 
 ## 六、脚本与联动极简速查
-- **\`JSExpression\`**：\`{ "_type": "JSExpression", "value": "return ...;", "defaultValue": ... }\`，\`value\` 必须带 \`return\`；表单联动表达式读响应式 \`context.form?.data\`（或 \`context[alias]?.data\`），勿用 \`getFormFields()\`。
-- **\`events\`**：\`[{ "trigger": "onChange" | "onClick" | "onConfirm", "code": "..." }]\`，入参在 \`params[0]\`/\`params[1]\`，回调读写用 \`getFormFields()\`/\`setFormFields({ ... })\`。
+- **\`JSExpression\`**：\`{ "_type": "JSExpression", "value": "return ...;", "defaultValue": ... }\`，须带 \`return\`；表单联动读响应式 \`context.form?.data\`，勿用 \`getFormFields()\`。
+- **\`events\`**：\`[{ "trigger": "onChange" | "onClick" | "onConfirm", "code": "..." }]\`，入参 \`params[0]\`/\`params[1]\`，回调读写用 \`getFormFields()\`/\`setFormFields({ ... })\`。
+- **跨页联动（\`PageRoot.onLoad\` + \`pageAlias\` + \`router.remove()\`）**：列表页 \`ROOT.events\` 配 \`trigger: "onLoad"\`（仅 App 生效）调 \`pageAlias.publish('xxx.refresh', () => { context.<grid>?.refreshGrid(); })\`（须用箭头函数读 \`context\` 防旧闭包，卸载自动注销）；详情页保存后调 \`pageAlias.invoke('xxx.refresh')\` + \`router.remove()\`（\`.then(res => ...)\` 非 \`async\` 回调直接同步调用勿写 \`await\`；默认 \`onActivate\` 切回合流，可选 \`immediate\`，跨窗口走按站点+应用隔离的 \`BroadcastChannel\`；可用 \`unpublish/has/list\`）。
 
 ---
 
