@@ -314,10 +314,36 @@ describe("StudioReverseProxy header & HTML rewrites", () => {
     expect(() => createSlotEnv("ide", false)).not.toThrow();
   });
 
-  it("intercepts window.open and <a target=_blank> for relative/same-origin/upstream URLs while skipping download/blob/external links", () => {
+  it("intercepts window.open, detached <a>.click(), and <a target=_blank> for relative/same-origin/same-host/sibling-Oasis URLs while skipping download/blob/external links", () => {
     const assignedUrls: string[] = [];
     const fallbackOpens: Array<[unknown, unknown]> = [];
+    const fallbackAnchorClicks: string[] = [];
     const clickListeners: Array<(ev: any) => void> = [];
+
+    class MockHTMLAnchorElement {
+      private attrs: Record<string, string | null>;
+      constructor(attrs: Record<string, string | null>) {
+        this.attrs = attrs;
+      }
+      get href() {
+        return this.attrs.href || "";
+      }
+      get target() {
+        return this.attrs.target || "";
+      }
+      get download() {
+        return this.attrs.download || "";
+      }
+      getAttribute(name: string) {
+        return name in this.attrs ? this.attrs[name] : null;
+      }
+      hasAttribute(name: string) {
+        return name in this.attrs && this.attrs[name] !== null;
+      }
+      click() {
+        fallbackAnchorClicks.push(this.attrs.href || "");
+      }
+    }
 
     const win: Record<string, any> = {
       location: {
@@ -351,6 +377,7 @@ describe("StudioReverseProxy header & HTML rewrites", () => {
     const ctx = vm.createContext({
       window: win,
       document: doc,
+      HTMLAnchorElement: MockHTMLAnchorElement,
       history: win.history,
       URL,
       WebSocket: function () {
@@ -367,29 +394,84 @@ describe("StudioReverseProxy header & HTML rewrites", () => {
     });
     vm.runInContext(script, ctx);
 
-    // 1. window.open relative / same-origin / upstream / protocol-relative -> in-frame assign, returns window
+    // 1. window.open relative / same-origin / upstream / same-host http / protocol-relative / sibling Oasis subdomain
     expect(win.open("/app?ac=demoapp", "_blank")).toBe(win);
     expect(win.open("http://localhost:3832/app?ac=other", "_blank")).toBe(win);
     expect(win.open("https://sitsprint19.tranzvision.com.cn/app?ac=demoapp#home", "_blank")).toBe(win);
+    expect(win.open("http://sitsprint19.tranzvision.com.cn/app?ac=http-downgrade", "_blank")).toBe(win);
     expect(win.open("//sitsprint19.tranzvision.com.cn/app?ac=proto", "_blank")).toBe(win);
+    expect(
+      win.open("https://sitsprint18.tranzvision.com.cn/app/demoapp/dashboard?ac=demoapp", "_blank")
+    ).toBe(win);
     expect(assignedUrls).toEqual([
       "http://localhost:3832/app?ac=demoapp",
       "http://localhost:3832/app?ac=other",
       "http://localhost:3832/app?ac=demoapp#home",
+      "http://localhost:3832/app?ac=http-downgrade",
       "http://localhost:3832/app?ac=proto",
+      "http://localhost:3832/app/demoapp/dashboard?ac=demoapp",
     ]);
     expect(fallbackOpens.length).toBe(0);
 
-    // 2. window.open blob:/data:/javascript:/external/empty -> delegates to original window.open
+    // 2. window.open blob:/data:/javascript:/external/non-Oasis-sibling -> delegates to original window.open
     win.open("blob:http://localhost:3832/abc", "_blank");
     win.open("data:text/plain;base64,SGk=", "_blank");
     win.open("javascript:void(0)", "_blank");
     win.open("https://external.example.org/docs", "_blank");
-    win.open("", "_blank");
-    expect(assignedUrls.length).toBe(4);
-    expect(fallbackOpens.length).toBe(5);
+    win.open("https://external.example.org/app/demoapp?ac=demoapp", "_blank");
+    win.open("https://docs.tranzvision.com.cn/guide", "_blank");
+    expect(assignedUrls.length).toBe(6);
+    expect(fallbackOpens.length).toBe(6);
 
-    // 3. <a target="_blank"> click interception
+    // 2b. Deferred window.open('', '_blank') / window.open() / window.open('about:blank', '_blank')
+    const deferred1 = win.open("", "_blank");
+    expect(deferred1).not.toBeNull();
+    expect(fallbackOpens.length).toBe(6);
+    deferred1.location.href = "https://sitsprint18.tranzvision.com.cn/app/demoapp?ac=deferred1";
+    expect(assignedUrls[assignedUrls.length - 1]).toBe(
+      "http://localhost:3832/app/demoapp?ac=deferred1"
+    );
+
+    const deferred2 = win.open();
+    deferred2.location.replace("http://sitsprint19.tranzvision.com.cn/app?ac=deferred2");
+    expect(assignedUrls[assignedUrls.length - 1]).toBe("http://localhost:3832/app?ac=deferred2");
+
+    const deferred3 = win.open("about:blank", "_blank");
+    deferred3.location.assign("https://external.example.org/out");
+    expect(fallbackOpens.length).toBe(7);
+    expect(fallbackOpens[fallbackOpens.length - 1][0]).toBe("https://external.example.org/out");
+
+    // 3. Detached <a target="_blank"> programmatic .click() interception
+    new MockHTMLAnchorElement({
+      href: "https://sitsprint18.tranzvision.com.cn/app/demoapp/dashboard?ac=detached",
+      target: "_blank",
+    }).click();
+    expect(assignedUrls[assignedUrls.length - 1]).toBe(
+      "http://localhost:3832/app/demoapp/dashboard?ac=detached"
+    );
+    expect(fallbackAnchorClicks.length).toBe(0);
+
+    // Detached anchor with download / blob / external / _self falls through to original click()
+    new MockHTMLAnchorElement({
+      href: "https://sitsprint19.tranzvision.com.cn/api/export.xlsx",
+      target: "_blank",
+      download: "export.xlsx",
+    }).click();
+    new MockHTMLAnchorElement({
+      href: "blob:http://localhost:3832/blob-1",
+      target: "_blank",
+    }).click();
+    new MockHTMLAnchorElement({
+      href: "https://external.example.org/help",
+      target: "_blank",
+    }).click();
+    new MockHTMLAnchorElement({
+      href: "/app?ac=self",
+      target: "_self",
+    }).click();
+    expect(fallbackAnchorClicks.length).toBe(4);
+
+    // 4. Connected <a target="_blank"> click event interception
     expect(clickListeners.length).toBe(1);
     const dispatchAnchorClick = (attrs: Record<string, string | null>) => {
       let prevented = false;
@@ -423,6 +505,17 @@ describe("StudioReverseProxy header & HTML rewrites", () => {
     expect(dispatchAnchorClick({ href: "/app?ac=rel", target: "_blank" })).toBe(true);
     expect(assignedUrls[assignedUrls.length - 1]).toBe("http://localhost:3832/app?ac=rel");
 
+    // Sibling Oasis target="_blank" intercepted
+    expect(
+      dispatchAnchorClick({
+        href: "https://sitsprint18.tranzvision.com.cn/app/demoapp?ac=clicksibling",
+        target: "_blank",
+      })
+    ).toBe(true);
+    expect(assignedUrls[assignedUrls.length - 1]).toBe(
+      "http://localhost:3832/app/demoapp?ac=clicksibling"
+    );
+
     // download attribute skipped
     expect(
       dispatchAnchorClick({
@@ -446,7 +539,7 @@ describe("StudioReverseProxy header & HTML rewrites", () => {
     expect(
       dispatchAnchorClick({ href: "/app?ac=same", target: "_self" })
     ).toBe(false);
-    expect(assignedUrls.length).toBe(6);
+    expect(assignedUrls.length).toBe(12);
   });
 
   it("resolves slot navigate URLs for relative paths, matching upstream/proxy origins, external origins and invalid inputs", () => {

@@ -125,6 +125,41 @@ export function buildStudioBridgeScript(options: {
 
   patchDocumentCookie();
 
+  function getRegistrableDomain(hostname) {
+    var h = String(hostname || "")
+      .trim()
+      .toLowerCase()
+      .replace(/\\.$/, "");
+    if (!h || h === "localhost" || /^\\d{1,3}(\\.\\d{1,3}){3}$/.test(h) || h.indexOf(":") !== -1) {
+      return "";
+    }
+    var parts = h.split(".");
+    if (parts.length < 2) return "";
+    var last = parts[parts.length - 1];
+    var secondLast = parts[parts.length - 2];
+    var multiPartSecond = {
+      com: 1,
+      net: 1,
+      org: 1,
+      gov: 1,
+      edu: 1,
+      co: 1,
+      ac: 1,
+    };
+    if (parts.length >= 3 && last.length === 2 && multiPartSecond[secondLast]) {
+      return parts.slice(-3).join(".");
+    }
+    return parts.slice(-2).join(".");
+  }
+
+  function isOasisAppPath(parsed) {
+    var pathname = parsed && parsed.pathname ? String(parsed.pathname) : "";
+    if (/^\\/(app|admin)(\\/|$)/i.test(pathname)) return true;
+    var search = parsed && parsed.search ? String(parsed.search) : "";
+    if (/[?&]ac=[^&]+/i.test(search)) return true;
+    return false;
+  }
+
   function rewriteInFrameUrl(rawUrl, upstreamOrigin) {
     if (rawUrl == null) return null;
     var trimmed = String(rawUrl).trim();
@@ -159,20 +194,88 @@ export function buildStudioBridgeScript(options: {
       .trim()
       .replace(/\\/+$/, "");
     if (upOrigin) {
-      var upLower = upOrigin.toLowerCase();
-      if (parsed.origin.toLowerCase() === upLower) {
-        return currentOrigin + parsed.pathname + parsed.search + parsed.hash;
-      }
-      if (trimmed.indexOf("//") === 0) {
-        try {
-          var upParsed = new URL(upOrigin);
-          if (parsed.host.toLowerCase() === upParsed.host.toLowerCase()) {
-            return currentOrigin + parsed.pathname + parsed.search + parsed.hash;
-          }
-        } catch (e) {}
-      }
+      try {
+        var upParsed = new URL(upOrigin);
+        if (parsed.host.toLowerCase() === upParsed.host.toLowerCase()) {
+          return currentOrigin + parsed.pathname + parsed.search + parsed.hash;
+        }
+        var parsedDomain = getRegistrableDomain(parsed.hostname);
+        var upDomain = getRegistrableDomain(upParsed.hostname);
+        if (parsedDomain && upDomain && parsedDomain === upDomain && isOasisAppPath(parsed)) {
+          return currentOrigin + parsed.pathname + parsed.search + parsed.hash;
+        }
+      } catch (e) {}
     }
     return null;
+  }
+
+  function shouldInterceptAnchor(anchor) {
+    if (!anchor) return false;
+    if (
+      (typeof anchor.hasAttribute === "function" && anchor.hasAttribute("download")) ||
+      Boolean(anchor.download)
+    ) {
+      return false;
+    }
+    var targetAttr =
+      typeof anchor.getAttribute === "function"
+        ? String(anchor.getAttribute("target") || "")
+            .trim()
+            .toLowerCase()
+        : String(anchor.target || "")
+            .trim()
+            .toLowerCase();
+    return targetAttr === "_blank";
+  }
+
+  function createDeferredPopupProxy(origOpen, target, features) {
+    var handleUrl = function (nextUrl) {
+      if (nextUrl == null) return;
+      var str = String(nextUrl).trim();
+      if (!str || str.toLowerCase() === "about:blank") return;
+      var rewritten = rewriteInFrameUrl(str, UPSTREAM_ORIGIN);
+      if (rewritten) {
+        window.location.assign(rewritten);
+        return;
+      }
+      if (origOpen) {
+        origOpen(str, target || "_blank", features);
+      }
+    };
+    var locProxy = {
+      assign: handleUrl,
+      replace: handleUrl,
+    };
+    Object.defineProperty(locProxy, "href", {
+      configurable: true,
+      enumerable: true,
+      get: function () {
+        return window.location.href;
+      },
+      set: function (val) {
+        handleUrl(val);
+      },
+    });
+    var winProxy = {
+      closed: false,
+      opener: window,
+      focus: function () {},
+      blur: function () {},
+      close: function () {
+        winProxy.closed = true;
+      },
+    };
+    Object.defineProperty(winProxy, "location", {
+      configurable: true,
+      enumerable: true,
+      get: function () {
+        return locProxy;
+      },
+      set: function (val) {
+        handleUrl(val);
+      },
+    });
+    return winProxy;
   }
 
   function patchInFrameNavigation() {
@@ -181,8 +284,17 @@ export function buildStudioBridgeScript(options: {
       window.__OASIS_STUDIO_NAV_PATCHED__ = true;
       var origOpen = typeof window.open === "function" ? window.open.bind(window) : null;
       window.open = function (url, target, features) {
-        if (url != null && String(url).trim() !== "") {
-          var rewritten = rewriteInFrameUrl(String(url), UPSTREAM_ORIGIN);
+        var rawStr = url == null ? "" : String(url).trim();
+        var lowerRaw = rawStr.toLowerCase();
+        var targetNorm = String(target == null ? "" : target)
+          .trim()
+          .toLowerCase();
+        if (!rawStr || lowerRaw === "about:blank") {
+          if (!targetNorm || targetNorm === "_blank") {
+            return createDeferredPopupProxy(origOpen, target, features);
+          }
+        } else {
+          var rewritten = rewriteInFrameUrl(rawStr, UPSTREAM_ORIGIN);
           if (rewritten) {
             window.location.assign(rewritten);
             return window;
@@ -193,6 +305,30 @@ export function buildStudioBridgeScript(options: {
         }
         return null;
       };
+
+      if (
+        typeof HTMLAnchorElement !== "undefined" &&
+        HTMLAnchorElement.prototype &&
+        typeof HTMLAnchorElement.prototype.click === "function"
+      ) {
+        var origAnchorClick = HTMLAnchorElement.prototype.click;
+        HTMLAnchorElement.prototype.click = function () {
+          try {
+            if (shouldInterceptAnchor(this)) {
+              var href =
+                typeof this.getAttribute === "function" ? this.getAttribute("href") : this.href;
+              if (href) {
+                var rewritten = rewriteInFrameUrl(href, UPSTREAM_ORIGIN);
+                if (rewritten) {
+                  window.location.assign(rewritten);
+                  return;
+                }
+              }
+            }
+          } catch (e) {}
+          return origAnchorClick.apply(this, arguments);
+        };
+      }
 
       if (typeof document !== "undefined" && typeof document.addEventListener === "function") {
         document.addEventListener(
@@ -219,17 +355,7 @@ export function buildStudioBridgeScript(options: {
                 node = node.parentNode;
               }
             }
-            if (!anchor) return;
-            if (typeof anchor.hasAttribute === "function" && anchor.hasAttribute("download")) {
-              return;
-            }
-            var targetAttr =
-              typeof anchor.getAttribute === "function"
-                ? String(anchor.getAttribute("target") || "")
-                    .trim()
-                    .toLowerCase()
-                : "";
-            if (targetAttr !== "_blank") return;
+            if (!shouldInterceptAnchor(anchor)) return;
             var href = anchor.getAttribute("href");
             if (!href) return;
             var rewritten = rewriteInFrameUrl(href, UPSTREAM_ORIGIN);
