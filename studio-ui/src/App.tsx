@@ -675,35 +675,24 @@ export function App() {
           className="btn"
           onClick={() => setShowSettings((v) => !v)}
         >
-          {showSettings ? "收起设置" : "权限与引擎"}
+          {showSettings ? "收起设置" : "权限设置"}
         </button>
       </header>
 
       {showSettings && (
         <div className="settings-drawer">
           <div className="field-inline" style={{ maxWidth: 320 }}>
-            <label htmlFor="perm-select">权限档位</label>
+            <label htmlFor="perm-select">权限模式</label>
             <select
               id="perm-select"
               className="select"
               value={permissionProfile}
               onChange={(e) => setPermissionProfile(e.target.value as PermissionProfile)}
             >
-              <option value="workspace-write">工作区写入 + MCP 自动放行（默认）</option>
-              <option value="safe">仅 MCP 只读安全模式</option>
-              <option value="full-auto">完全自动放行</option>
+              <option value="workspace-write">默认模式</option>
+              <option value="safe">只读安全模式</option>
+              <option value="full-auto">自动执行</option>
             </select>
-          </div>
-
-          <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-            {engines.map((eng) => (
-              <span
-                key={eng.id}
-                className={`engine-badge ${eng.installed ? "ok" : "missing"}`}
-              >
-                {eng.label || eng.name}: {eng.installed ? eng.version || "已安装" : "未检测到"}
-              </span>
-            ))}
           </div>
         </div>
       )}
@@ -711,11 +700,31 @@ export function App() {
       <main className="workspace-split">
         <section className="chat-pane" style={{ width: leftWidth }}>
           <div className="chat-header">
-            <span className="chat-header-meta">
-              会话: {studioState?.sessionId || "-"} · {currentEngineInfo?.label || engine}
-              {selectedModel ? ` (${selectedModel})` : ""}
-            </span>
-            <button type="button" className="btn" onClick={() => void handleReset()}>
+            <div className="chat-header-engine">
+              <label htmlFor="engine-select" className="chat-header-label">
+                Agent
+              </label>
+              <select
+                id="engine-select"
+                aria-label="选择 Agent 引擎"
+                data-testid="engine-select"
+                className="select chat-engine-select"
+                value={engine}
+                disabled={isRunning}
+                onChange={(e) => handleEngineChange(e.target.value)}
+              >
+                {engines.map((eng) => (
+                  <option key={eng.id} value={eng.id}>
+                    {eng.label || eng.name} {eng.installed ? "✓" : "(未安装)"}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <button
+              type="button"
+              className="btn chat-reset-btn"
+              onClick={() => void handleReset()}
+            >
               新建会话
             </button>
           </div>
@@ -724,9 +733,23 @@ export function App() {
             {messages.length === 0 && (
               <div className="empty-state">
                 <h2>欢迎使用 Oasis Studio</h2>
-                <p>
-                  右侧已通过本地反向代理加载内嵌页面并自动注入 Bridge。直接在下方选择引擎与模型并输入需求，Agent 将通过内置 MCP 实时操作画布与接口。
-                </p>
+                <p>在下方直接描述你想做的页面或调整，右侧画布会实时同步变化。</p>
+                <div className="empty-prompts">
+                  {[
+                    "新建一个空白页面",
+                    "帮我搭一个三行三列的九宫格布局",
+                    "把页面顶部改成简洁的标题栏并加一个操作按钮",
+                  ].map((sample) => (
+                    <button
+                      key={sample}
+                      type="button"
+                      className="empty-prompt-btn"
+                      onClick={() => setPromptInput(sample)}
+                    >
+                      {sample}
+                    </button>
+                  ))}
+                </div>
               </div>
             )}
 
@@ -795,7 +818,7 @@ export function App() {
 
                 {msg.text && <div className="msg-text">{msg.text}</div>}
                 {msg.status === "streaming" && !msg.text && (
-                  <div className="composer-hint">正在思考与调用工具...</div>
+                  <div className="composer-hint">正在处理中...</div>
                 )}
               </div>
             ))}
@@ -829,7 +852,7 @@ export function App() {
           <div className="chat-composer">
             <textarea
               className="composer-input"
-              placeholder="输入需求，按 Enter 发送（Shift+Enter 换行）..."
+              placeholder="描述你想做的页面或调整，按 Enter 发送（Shift+Enter 换行）..."
               value={promptInput}
               onChange={(e) => setPromptInput(e.target.value)}
               onKeyDown={(e) => {
@@ -839,73 +862,53 @@ export function App() {
                 }
               }}
             />
+            {customModelMode && (
+              <input
+                aria-label="自定义模型 ID"
+                data-testid="custom-model-input"
+                className="input custom-model-input"
+                placeholder="输入自定义模型 ID"
+                value={customModelInput}
+                disabled={isRunning}
+                onChange={(e) => setCustomModelInput(e.target.value)}
+              />
+            )}
             <div className="composer-actions">
-              <div className="composer-selectors">
-                <select
-                  aria-label="选择 Agent 引擎"
-                  data-testid="engine-select"
-                  className="select composer-select"
-                  value={engine}
-                  disabled={isRunning}
-                  onChange={(e) => handleEngineChange(e.target.value)}
+              <select
+                aria-label="选择模型"
+                data-testid="model-select"
+                className="select composer-model-select"
+                value={customModelMode ? CUSTOM_MODEL_SENTINEL : selectedModel}
+                disabled={isRunning}
+                onChange={(e) => handleModelSelectChange(e.target.value)}
+              >
+                {currentModelOptions.map((opt) => (
+                  <option key={opt.id} value={opt.id}>
+                    {opt.label}
+                  </option>
+                ))}
+                <option value={CUSTOM_MODEL_SENTINEL}>自定义模型...</option>
+              </select>
+
+              {isRunning ? (
+                <button
+                  type="button"
+                  className="btn btn-danger composer-submit-btn"
+                  onClick={() => void handleStop()}
                 >
-                  {engines.map((eng) => (
-                    <option key={eng.id} value={eng.id}>
-                      {eng.label || eng.name} {eng.installed ? "✓" : "(未安装)"}
-                    </option>
-                  ))}
-                </select>
-
-                <select
-                  aria-label="选择模型"
-                  data-testid="model-select"
-                  className="select composer-model-select"
-                  value={customModelMode ? CUSTOM_MODEL_SENTINEL : selectedModel}
-                  disabled={isRunning}
-                  onChange={(e) => handleModelSelectChange(e.target.value)}
+                  停止
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  className="btn btn-primary composer-submit-btn"
+                  data-testid="send-btn"
+                  disabled={!promptInput.trim()}
+                  onClick={() => void handleSend()}
                 >
-                  {currentModelOptions.map((opt) => (
-                    <option key={opt.id} value={opt.id}>
-                      {opt.label}
-                    </option>
-                  ))}
-                  <option value={CUSTOM_MODEL_SENTINEL}>自定义模型...</option>
-                </select>
-
-                {customModelMode && (
-                  <input
-                    aria-label="自定义模型 ID"
-                    data-testid="custom-model-input"
-                    className="input custom-model-input"
-                    placeholder="输入模型 ID"
-                    value={customModelInput}
-                    disabled={isRunning}
-                    onChange={(e) => setCustomModelInput(e.target.value)}
-                  />
-                )}
-              </div>
-
-              <div style={{ display: "flex", gap: 8 }}>
-                {isRunning ? (
-                  <button
-                    type="button"
-                    className="btn btn-danger"
-                    onClick={() => void handleStop()}
-                  >
-                    停止
-                  </button>
-                ) : (
-                  <button
-                    type="button"
-                    className="btn btn-primary"
-                    data-testid="send-btn"
-                    disabled={!promptInput.trim()}
-                    onClick={() => void handleSend()}
-                  >
-                    发送
-                  </button>
-                )}
-              </div>
+                  发送
+                </button>
+              )}
             </div>
           </div>
         </section>
@@ -934,11 +937,7 @@ export function App() {
               }`}
               data-testid="bridge-status"
             >
-              {activeSlotSnap?.connected
-                ? activeSlotSnap.bridgeReady
-                  ? "已连接 · 画布就绪"
-                  : "已连接 · Bridge 在线"
-                : "等待页面加载"}
+              {activeSlotSnap?.connected ? "画布已连接" : "等待页面加载"}
             </span>
           </div>
 
