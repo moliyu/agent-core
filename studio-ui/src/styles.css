@@ -617,6 +617,30 @@ textarea:focus-visible {
   font-size: 12px;
 }
 
+.preview-nav-btns {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.preview-nav-btn {
+  min-width: 28px;
+  min-height: 28px;
+  padding: 4px 6px;
+  font-size: 14px;
+  line-height: 1;
+}
+
+.preview-url-input {
+  flex: 1;
+  min-width: 0;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: var(--fg-default);
+  background: var(--bg-canvas);
+}
+
 .preview-url {
   flex: 1;
   overflow: hidden;

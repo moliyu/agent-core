@@ -1,10 +1,13 @@
 import http from "node:http";
+import os from "node:os";
+import path from "node:path";
 import vm from "node:vm";
 import zlib from "node:zlib";
 import { describe, it, expect, afterEach } from "vitest";
 import { WebSocket, WebSocketServer } from "ws";
 import { ProxyNetworkMonitor } from "../src/bridge/proxy-network-monitor.js";
 import { buildStudioBridgeScript } from "../src/studio/bridge-script.js";
+import { StudioServer, resolveSlotNavigateUrl } from "../src/studio/server.js";
 import {
   STUDIO_UPSTREAM_PREFIX,
   StudioReverseProxy,
@@ -102,6 +105,15 @@ describe("StudioReverseProxy header & HTML rewrites", () => {
     expect(relOnTunnel).toBe(
       `http://ide.localhost:3801${STUDIO_UPSTREAM_PREFIX}${encoded}/admin/sso?code=1`
     );
+
+    // Nginx behind TLS termination redirecting /admin -> http://same-host/admin/ stays on primary proxy origin
+    const downgradeOut = rewriteLocationHeader(
+      "http://sit.example.com/admin/",
+      "https://sit.example.com",
+      "http://localhost:3833",
+      "https://sit.example.com"
+    );
+    expect(downgradeOut).toBe("http://localhost:3833/admin/");
   });
 
   it("encodes/decodes valid http(s) origins and rejects non-http or malformed tunnel targets", () => {
@@ -300,6 +312,161 @@ describe("StudioReverseProxy header & HTML rewrites", () => {
 
     // Non-configurable cookie descriptor degrades silently without throwing
     expect(() => createSlotEnv("ide", false)).not.toThrow();
+  });
+
+  it("intercepts window.open and <a target=_blank> for relative/same-origin/upstream URLs while skipping download/blob/external links", () => {
+    const assignedUrls: string[] = [];
+    const fallbackOpens: Array<[unknown, unknown]> = [];
+    const clickListeners: Array<(ev: any) => void> = [];
+
+    const win: Record<string, any> = {
+      location: {
+        origin: "http://localhost:3832",
+        hostname: "localhost",
+        host: "localhost:3832",
+        protocol: "http:",
+        href: "http://localhost:3832/admin/#/dashboard",
+        assign(u: string) {
+          assignedUrls.push(u);
+        },
+      },
+      open(u: unknown, target?: unknown) {
+        fallbackOpens.push([u, target]);
+        return { external: true };
+      },
+      addEventListener() {},
+      history: {
+        pushState() {},
+        replaceState() {},
+        back() {},
+      },
+    };
+    const doc = {
+      title: "Admin",
+      addEventListener(type: string, fn: (ev: any) => void) {
+        if (type === "click") clickListeners.push(fn);
+      },
+    };
+
+    const ctx = vm.createContext({
+      window: win,
+      document: doc,
+      history: win.history,
+      URL,
+      WebSocket: function () {
+        throw new Error("skip ws");
+      },
+      setTimeout: () => 0,
+      setInterval: () => 0,
+    });
+    const script = buildStudioBridgeScript({
+      studioPort: 3831,
+      slotId: "app",
+      slotToken: "tok-app",
+      upstreamOrigin: "https://sitsprint19.tranzvision.com.cn",
+    });
+    vm.runInContext(script, ctx);
+
+    // 1. window.open relative / same-origin / upstream / protocol-relative -> in-frame assign, returns window
+    expect(win.open("/app?ac=demoapp", "_blank")).toBe(win);
+    expect(win.open("http://localhost:3832/app?ac=other", "_blank")).toBe(win);
+    expect(win.open("https://sitsprint19.tranzvision.com.cn/app?ac=demoapp#home", "_blank")).toBe(win);
+    expect(win.open("//sitsprint19.tranzvision.com.cn/app?ac=proto", "_blank")).toBe(win);
+    expect(assignedUrls).toEqual([
+      "http://localhost:3832/app?ac=demoapp",
+      "http://localhost:3832/app?ac=other",
+      "http://localhost:3832/app?ac=demoapp#home",
+      "http://localhost:3832/app?ac=proto",
+    ]);
+    expect(fallbackOpens.length).toBe(0);
+
+    // 2. window.open blob:/data:/javascript:/external/empty -> delegates to original window.open
+    win.open("blob:http://localhost:3832/abc", "_blank");
+    win.open("data:text/plain;base64,SGk=", "_blank");
+    win.open("javascript:void(0)", "_blank");
+    win.open("https://external.example.org/docs", "_blank");
+    win.open("", "_blank");
+    expect(assignedUrls.length).toBe(4);
+    expect(fallbackOpens.length).toBe(5);
+
+    // 3. <a target="_blank"> click interception
+    expect(clickListeners.length).toBe(1);
+    const dispatchAnchorClick = (attrs: Record<string, string | null>) => {
+      let prevented = false;
+      const anchor = {
+        tagName: "A",
+        getAttribute: (name: string) => (name in attrs ? attrs[name] : null),
+        hasAttribute: (name: string) => name in attrs && attrs[name] !== null,
+        closest: (sel: string) => (sel === "a[href]" && attrs.href ? anchor : null),
+      };
+      clickListeners[0]({
+        button: 0,
+        defaultPrevented: false,
+        target: anchor,
+        preventDefault() {
+          prevented = true;
+        },
+      });
+      return prevented;
+    };
+
+    // Upstream target="_blank" intercepted
+    expect(
+      dispatchAnchorClick({
+        href: "https://sitsprint19.tranzvision.com.cn/app?ac=clickapp",
+        target: "_blank",
+      })
+    ).toBe(true);
+    expect(assignedUrls[assignedUrls.length - 1]).toBe("http://localhost:3832/app?ac=clickapp");
+
+    // Relative target="_blank" intercepted
+    expect(dispatchAnchorClick({ href: "/app?ac=rel", target: "_blank" })).toBe(true);
+    expect(assignedUrls[assignedUrls.length - 1]).toBe("http://localhost:3832/app?ac=rel");
+
+    // download attribute skipped
+    expect(
+      dispatchAnchorClick({
+        href: "https://sitsprint19.tranzvision.com.cn/api/export.xlsx",
+        target: "_blank",
+        download: "",
+      })
+    ).toBe(false);
+
+    // blob: skipped
+    expect(
+      dispatchAnchorClick({ href: "blob:http://localhost:3832/123", target: "_blank" })
+    ).toBe(false);
+
+    // external origin skipped
+    expect(
+      dispatchAnchorClick({ href: "https://external.example.org/help", target: "_blank" })
+    ).toBe(false);
+
+    // non-_blank skipped
+    expect(
+      dispatchAnchorClick({ href: "/app?ac=same", target: "_self" })
+    ).toBe(false);
+    expect(assignedUrls.length).toBe(6);
+  });
+
+  it("resolves slot navigate URLs for relative paths, matching upstream/proxy origins, external origins and invalid inputs", () => {
+    const target = "https://sitsprint19.tranzvision.com.cn/admin";
+    expect(resolveSlotNavigateUrl("/app?ac=demoapp", target, 3832)).toBe("/app?ac=demoapp");
+    expect(resolveSlotNavigateUrl("admin/#/login", target, 3832)).toBe("/admin/#/login");
+    expect(resolveSlotNavigateUrl("#/dashboard", target, 3832)).toBe("#/dashboard");
+    expect(
+      resolveSlotNavigateUrl("https://sitsprint19.tranzvision.com.cn/app?ac=demoapp#top", target, 3832)
+    ).toBe("/app?ac=demoapp#top");
+    expect(
+      resolveSlotNavigateUrl("http://localhost:3832/admin/#/users", target, 3832)
+    ).toBe("/admin/#/users");
+    const extResolved = resolveSlotNavigateUrl("https://other.example.com/x?a=1", target, 3832);
+    expect(extResolved).toBe(
+      `${STUDIO_UPSTREAM_PREFIX}${encodeUpstreamOrigin("https://other.example.com")}/x?a=1`
+    );
+    expect(resolveSlotNavigateUrl("", target, 3832)).toBeNull();
+    expect(resolveSlotNavigateUrl("javascript:alert(1)", target, 3832)).toBeNull();
+    expect(resolveSlotNavigateUrl("blob:http://localhost:3832/1", target, 3832)).toBeNull();
   });
 });
 
@@ -708,5 +875,124 @@ describe("StudioReverseProxy end-to-end HTTP & WS proxy", () => {
     );
     expect(await tunnelCheck.json()).toEqual({ cookie: "os_uk=app_secret" });
     expect(lastTunnelUpstreamCookie).toBe("os_uk=app_secret");
+
+    // 6. Bridge script embeds current upstreamOrigin and refreshes when setTargetUrl changes
+    const js1 = await (await fetch(`http://127.0.0.1:${appProxyPort}/__studio_bridge__.js`)).text();
+    expect(js1).toContain(`var UPSTREAM_ORIGIN = "http://127.0.0.1:${appUpPort}"`);
+    appProxy.setTargetUrl("https://sitsprint19.tranzvision.com.cn/admin");
+    const js2 = await (await fetch(`http://127.0.0.1:${appProxyPort}/__studio_bridge__.js`)).text();
+    expect(js2).toContain('var UPSTREAM_ORIGIN = "https://sitsprint19.tranzvision.com.cn"');
+  });
+
+  it("handles POST /api/slots/:slotId/navigate for goto, back and reload (both connected bridge and disconnected fallback)", async () => {
+    const envStorePath = path.join(
+      os.tmpdir(),
+      `studio-nav-test-${Date.now()}-${Math.random().toString(16).slice(2)}.json`
+    );
+    const server = new StudioServer({
+      host: "127.0.0.1",
+      port: 0,
+      idePort: 0,
+      appPort: 0,
+      ideUrl: "https://sitsprint19ide.tranzvision.com.cn",
+      appUrl: "https://sitsprint19.tranzvision.com.cn/admin",
+      envStorePath,
+    });
+    const info = await server.start();
+    cleanups.push(() => server.stop());
+
+    const base = `http://127.0.0.1:${info.port}`;
+
+    // Disconnected bridge: goto falls back to iframe, back returns 409, invalid url returns 400
+    const gotoDisc = await fetch(`${base}/api/slots/app/navigate`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        action: "goto",
+        url: "https://sitsprint19.tranzvision.com.cn/app?ac=demoapp",
+      }),
+    });
+    expect(gotoDisc.status).toBe(200);
+    expect(await gotoDisc.json()).toEqual({
+      ok: true,
+      slotId: "app",
+      action: "goto",
+      url: "/app?ac=demoapp",
+      via: "iframe",
+    });
+
+    const backDisc = await fetch(`${base}/api/slots/app/navigate`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action: "back" }),
+    });
+    expect(backDisc.status).toBe(409);
+
+    const badGoto = await fetch(`${base}/api/slots/app/navigate`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action: "goto", url: "javascript:alert(1)" }),
+    });
+    expect(badGoto.status).toBe(400);
+
+    // Connect a mock bridge WS client for slot "app"
+    const appToken = server.getBridgeHub().getSlotToken("app")!;
+    const receivedRpcs: Array<{ method: string; params: any }> = [];
+    const ws = new WebSocket(
+      `ws://127.0.0.1:${info.port}/ws/bridge?slot=app&token=${encodeURIComponent(appToken)}`
+    );
+    cleanups.push(async () => {
+      try {
+        ws.close();
+      } catch {}
+    });
+    await new Promise<void>((resolve, reject) => {
+      ws.once("open", () => resolve());
+      ws.once("error", reject);
+    });
+    ws.on("message", (raw) => {
+      const msg = JSON.parse(String(raw));
+      if (msg.type === "rpc") {
+        receivedRpcs.push({ method: msg.method, params: msg.params });
+        ws.send(JSON.stringify({ type: "rpc_result", id: msg.id, ok: true, value: { ok: true } }));
+      }
+    });
+
+    // Connected bridge: goto, back, reload all route through bridge RPC
+    const gotoConn = await fetch(`${base}/api/slots/app/navigate`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action: "goto", url: "/app?ac=demoapp" }),
+    });
+    expect(gotoConn.status).toBe(200);
+    expect(await gotoConn.json()).toEqual({
+      ok: true,
+      slotId: "app",
+      action: "goto",
+      url: "/app?ac=demoapp",
+      via: "bridge",
+    });
+
+    const backConn = await fetch(`${base}/api/slots/app/navigate`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action: "back" }),
+    });
+    expect(backConn.status).toBe(200);
+    expect(await backConn.json()).toMatchObject({ ok: true, action: "back", via: "bridge" });
+
+    const reloadConn = await fetch(`${base}/api/slots/app/navigate`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action: "reload" }),
+    });
+    expect(reloadConn.status).toBe(200);
+    expect(await reloadConn.json()).toMatchObject({ ok: true, action: "reload", via: "bridge" });
+
+    expect(receivedRpcs).toEqual([
+      { method: "navigate", params: { url: "/app?ac=demoapp" } },
+      { method: "back", params: {} },
+      { method: "reload", params: {} },
+    ]);
   });
 });

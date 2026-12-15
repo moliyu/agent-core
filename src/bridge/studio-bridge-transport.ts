@@ -5,7 +5,7 @@ import { ProxyNetworkMonitor } from "./proxy-network-monitor.js";
 export interface StudioBridgeRpcInvoker {
   callSlot<T = any>(
     slotId: string,
-    method: "eval" | "navigate" | "reload" | "dispatchClick",
+    method: "eval" | "navigate" | "reload" | "back" | "dispatchClick",
     params?: Record<string, unknown>,
     timeoutMs?: number
   ): Promise<T>;

@@ -244,7 +244,7 @@ export class StudioBridgeHub implements StudioBridgeRpcInvoker, BrowserSessionPr
 
   public async callSlot<T = any>(
     slotId: string,
-    method: "eval" | "navigate" | "reload" | "dispatchClick",
+    method: "eval" | "navigate" | "reload" | "back" | "dispatchClick",
     params: Record<string, unknown> = {},
     timeoutMs = 12000
   ): Promise<T> {

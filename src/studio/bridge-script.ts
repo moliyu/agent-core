@@ -7,8 +7,9 @@ export function buildStudioBridgeScript(options: {
   studioPort: number;
   slotId: string;
   slotToken: string;
+  upstreamOrigin?: string;
 }): string {
-  const { studioPort, slotId, slotToken } = options;
+  const { studioPort, slotId, slotToken, upstreamOrigin = "" } = options;
 
   return `(function () {
   if (window.__OASIS_STUDIO_BRIDGE_LOADED__) return;
@@ -17,6 +18,7 @@ export function buildStudioBridgeScript(options: {
   var STUDIO_PORT = ${JSON.stringify(studioPort)};
   var SLOT_ID = ${JSON.stringify(slotId)};
   var SLOT_TOKEN = ${JSON.stringify(slotToken)};
+  var UPSTREAM_ORIGIN = ${JSON.stringify(upstreamOrigin)};
   var COOKIE_PREFIX = "__studio_" + SLOT_ID + "__";
 
   function patchDocumentCookie() {
@@ -122,6 +124,126 @@ export function buildStudioBridgeScript(options: {
   }
 
   patchDocumentCookie();
+
+  function rewriteInFrameUrl(rawUrl, upstreamOrigin) {
+    if (rawUrl == null) return null;
+    var trimmed = String(rawUrl).trim();
+    if (!trimmed) return null;
+    var lower = trimmed.toLowerCase();
+    if (
+      lower.indexOf("blob:") === 0 ||
+      lower.indexOf("data:") === 0 ||
+      lower.indexOf("javascript:") === 0 ||
+      lower.indexOf("mailto:") === 0 ||
+      lower.indexOf("tel:") === 0 ||
+      lower.indexOf("about:") === 0
+    ) {
+      return null;
+    }
+    var currentOrigin =
+      window.location.origin || window.location.protocol + "//" + window.location.host;
+    var currentHref = window.location.href || currentOrigin + "/";
+    var parsed;
+    try {
+      parsed = new URL(trimmed, currentHref);
+    } catch (e) {
+      return null;
+    }
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+      return null;
+    }
+    if (parsed.origin.toLowerCase() === currentOrigin.toLowerCase()) {
+      return parsed.href;
+    }
+    var upOrigin = String(upstreamOrigin || UPSTREAM_ORIGIN || "")
+      .trim()
+      .replace(/\\/+$/, "");
+    if (upOrigin) {
+      var upLower = upOrigin.toLowerCase();
+      if (parsed.origin.toLowerCase() === upLower) {
+        return currentOrigin + parsed.pathname + parsed.search + parsed.hash;
+      }
+      if (trimmed.indexOf("//") === 0) {
+        try {
+          var upParsed = new URL(upOrigin);
+          if (parsed.host.toLowerCase() === upParsed.host.toLowerCase()) {
+            return currentOrigin + parsed.pathname + parsed.search + parsed.hash;
+          }
+        } catch (e) {}
+      }
+    }
+    return null;
+  }
+
+  function patchInFrameNavigation() {
+    try {
+      if (window.__OASIS_STUDIO_NAV_PATCHED__) return;
+      window.__OASIS_STUDIO_NAV_PATCHED__ = true;
+      var origOpen = typeof window.open === "function" ? window.open.bind(window) : null;
+      window.open = function (url, target, features) {
+        if (url != null && String(url).trim() !== "") {
+          var rewritten = rewriteInFrameUrl(String(url), UPSTREAM_ORIGIN);
+          if (rewritten) {
+            window.location.assign(rewritten);
+            return window;
+          }
+        }
+        if (origOpen) {
+          return origOpen(url, target, features);
+        }
+        return null;
+      };
+
+      if (typeof document !== "undefined" && typeof document.addEventListener === "function") {
+        document.addEventListener(
+          "click",
+          function (event) {
+            if (!event || event.defaultPrevented) return;
+            if (event.button && event.button !== 0) return;
+            if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+            var node = event.target;
+            var anchor = null;
+            if (node && typeof node.closest === "function") {
+              anchor = node.closest("a[href]");
+            } else {
+              while (node) {
+                if (
+                  node.tagName &&
+                  String(node.tagName).toUpperCase() === "A" &&
+                  typeof node.getAttribute === "function" &&
+                  node.getAttribute("href")
+                ) {
+                  anchor = node;
+                  break;
+                }
+                node = node.parentNode;
+              }
+            }
+            if (!anchor) return;
+            if (typeof anchor.hasAttribute === "function" && anchor.hasAttribute("download")) {
+              return;
+            }
+            var targetAttr =
+              typeof anchor.getAttribute === "function"
+                ? String(anchor.getAttribute("target") || "")
+                    .trim()
+                    .toLowerCase()
+                : "";
+            if (targetAttr !== "_blank") return;
+            var href = anchor.getAttribute("href");
+            if (!href) return;
+            var rewritten = rewriteInFrameUrl(href, UPSTREAM_ORIGIN);
+            if (!rewritten) return;
+            event.preventDefault();
+            window.location.assign(rewritten);
+          },
+          true
+        );
+      }
+    } catch (e) {}
+  }
+
+  patchInFrameNavigation();
 
   var ws = null;
   var reconnectDelay = 500;
@@ -241,9 +363,15 @@ export function buildStudioBridgeScript(options: {
         value = await runEval(String(params.expression || ""), params.awaitPromise);
       } else if (method === "navigate") {
         if (params.url) {
-          window.location.assign(String(params.url));
+          var navRaw = String(params.url);
+          var navRewritten = rewriteInFrameUrl(navRaw, UPSTREAM_ORIGIN);
+          window.location.assign(navRewritten || navRaw);
         }
         value = { navigated: true };
+      } else if (method === "back") {
+        window.history.back();
+        setTimeout(function () { sendState(false); }, 100);
+        value = { backed: true };
       } else if (method === "reload") {
         window.location.reload();
         value = { reloaded: true };
@@ -318,11 +446,13 @@ export function buildStudioBridgeScript(options: {
     var origReplace = history.replaceState;
     history.pushState = function () {
       var res = origPush.apply(this, arguments);
+      sendState(false);
       setTimeout(function () { sendState(false); }, 50);
       return res;
     };
     history.replaceState = function () {
       var res = origReplace.apply(this, arguments);
+      sendState(false);
       setTimeout(function () { sendState(false); }, 50);
       return res;
     };

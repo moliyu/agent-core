@@ -12,7 +12,11 @@ import { StudioApprovalGate } from "./approval-gate.js";
 import { StudioBridgeHub } from "./bridge-hub.js";
 import { StudioEnvironmentStore } from "./env-store.js";
 import { StudioMcpHttpHandler } from "./mcp-http.js";
-import { StudioReverseProxy } from "./reverse-proxy.js";
+import {
+  STUDIO_UPSTREAM_PREFIX,
+  StudioReverseProxy,
+  encodeUpstreamOrigin,
+} from "./reverse-proxy.js";
 import {
   createDefaultEngineRegistry,
   EngineRegistry,
@@ -88,6 +92,56 @@ const MIME_TYPES: Record<string, string> = {
   ".ico": "image/x-icon",
   ".woff2": "font/woff2",
 };
+
+export function resolveSlotNavigateUrl(
+  rawInput: string,
+  targetUrl: string,
+  proxyPort: number
+): string | null {
+  const trimmed = (rawInput || "").trim();
+  if (!trimmed) return null;
+  const lower = trimmed.toLowerCase();
+  if (
+    lower.startsWith("javascript:") ||
+    lower.startsWith("data:") ||
+    lower.startsWith("blob:")
+  ) {
+    return null;
+  }
+  if (/^https?:\/\//i.test(trimmed)) {
+    let parsed: URL;
+    try {
+      parsed = new URL(trimmed);
+    } catch {
+      return null;
+    }
+    if (targetUrl) {
+      try {
+        const targetOrigin = new URL(targetUrl).origin.toLowerCase();
+        if (parsed.origin.toLowerCase() === targetOrigin) {
+          return `${parsed.pathname}${parsed.search}${parsed.hash}`;
+        }
+      } catch {
+        // ignore invalid targetUrl
+      }
+    }
+    const hostLower = parsed.hostname.toLowerCase();
+    const isLocalHost =
+      hostLower === "localhost" ||
+      hostLower === "127.0.0.1" ||
+      hostLower === "[::1]" ||
+      hostLower.endsWith(".localhost");
+    if (isLocalHost && parsed.port === String(proxyPort)) {
+      return `${parsed.pathname}${parsed.search}${parsed.hash}`;
+    }
+    const encoded = encodeUpstreamOrigin(parsed.origin);
+    return `${STUDIO_UPSTREAM_PREFIX}${encoded}${parsed.pathname}${parsed.search}${parsed.hash}`;
+  }
+  if (trimmed.startsWith("/") || trimmed.startsWith("#")) {
+    return trimmed;
+  }
+  return `/${trimmed}`;
+}
 
 export function isLoopbackHost(host: string): boolean {
   const h = (host || "").trim().toLowerCase();
@@ -755,6 +809,80 @@ export class StudioServer {
         const slotId = slotReloadMatch[1] as StudioSlotId;
         this.broadcastUi({ type: "reload_slot", slotId });
         sendJson(res, 200, { ok: true, slotId });
+        return;
+      }
+
+      const slotNavigateMatch = pathname.match(/^\/api\/slots\/(ide|app)\/navigate$/);
+      if (method === "POST" && slotNavigateMatch) {
+        const slotId = slotNavigateMatch[1] as StudioSlotId;
+        const body = await readJsonBody(req);
+        const action =
+          typeof body.action === "string" && body.action
+            ? body.action
+            : typeof body.url === "string" && body.url.trim()
+              ? "goto"
+              : "reload";
+
+        if (action === "back") {
+          try {
+            await this.bridgeHub.callSlot(slotId, "back", {}, 5000);
+            sendJson(res, 200, { ok: true, slotId, action: "back", via: "bridge" });
+          } catch (err: any) {
+            sendJson(res, 409, {
+              ok: false,
+              slotId,
+              action: "back",
+              error: err?.message || "Bridge 未连接，无法执行后退",
+            });
+          }
+          return;
+        }
+
+        if (action === "reload") {
+          try {
+            await this.bridgeHub.callSlot(slotId, "reload", {}, 5000);
+            sendJson(res, 200, { ok: true, slotId, action: "reload", via: "bridge" });
+          } catch {
+            this.broadcastUi({ type: "reload_slot", slotId });
+            sendJson(res, 200, { ok: true, slotId, action: "reload", via: "iframe" });
+          }
+          return;
+        }
+
+        if (action === "goto") {
+          const targetUrl = slotId === "ide" ? this.ideUrl : this.appUrl;
+          const proxyPort = slotId === "ide" ? this.boundIdePort : this.boundAppPort;
+          const resolvedPath = resolveSlotNavigateUrl(
+            typeof body.url === "string" ? body.url : "",
+            targetUrl,
+            proxyPort
+          );
+          if (!resolvedPath) {
+            sendJson(res, 400, { error: "无效的跳转路径或 URL" });
+            return;
+          }
+          try {
+            await this.bridgeHub.callSlot(slotId, "navigate", { url: resolvedPath }, 5000);
+            sendJson(res, 200, {
+              ok: true,
+              slotId,
+              action: "goto",
+              url: resolvedPath,
+              via: "bridge",
+            });
+          } catch {
+            sendJson(res, 200, {
+              ok: true,
+              slotId,
+              action: "goto",
+              url: resolvedPath,
+              via: "iframe",
+            });
+          }
+          return;
+        }
+
+        sendJson(res, 400, { error: `不支持的导航动作: ${action}` });
         return;
       }
 

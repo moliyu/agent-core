@@ -307,13 +307,26 @@ export function rewriteLocationHeader(
   primaryTargetOrigin?: string
 ): string {
   if (!location) return location;
-  const primaryOrigin = (primaryTargetOrigin || upstreamOrigin).toLowerCase();
+  const primaryRaw = primaryTargetOrigin || upstreamOrigin;
+  let primaryUrl: URL | null = null;
+  try {
+    primaryUrl = new URL(primaryRaw);
+  } catch {
+    primaryUrl = null;
+  }
+  const primaryOrigin = primaryRaw.toLowerCase();
   try {
     const resolved = new URL(location, upstreamOrigin);
     if (resolved.protocol !== "http:" && resolved.protocol !== "https:") {
       return location;
     }
-    if (resolved.origin.toLowerCase() === primaryOrigin) {
+    const isSameHostHttpsDowngrade = Boolean(
+      primaryUrl &&
+        primaryUrl.protocol === "https:" &&
+        resolved.protocol === "http:" &&
+        resolved.host.toLowerCase() === primaryUrl.host.toLowerCase()
+    );
+    if (resolved.origin.toLowerCase() === primaryOrigin || isSameHostHttpsDowngrade) {
       return `${proxyOrigin}${resolved.pathname}${resolved.search}${resolved.hash}`;
     }
     const encoded = encodeUpstreamOrigin(resolved.origin);
@@ -406,20 +419,26 @@ export class StudioReverseProxy {
   private server: http.Server | null = null;
   private targetUrlObj: URL | null = null;
   private boundPort: number;
-  private readonly bridgeScript: string;
+  private bridgeScript = "";
   private readonly cookiePrefix: string;
 
   constructor(private readonly options: StudioReverseProxyOptions) {
     this.boundPort = options.port;
     this.cookiePrefix = getSlotCookiePrefix(options.slotId);
-    this.bridgeScript = buildStudioBridgeScript({
-      studioPort: options.studioPort,
-      slotId: options.slotId,
-      slotToken: options.slotToken,
-    });
     if (options.targetUrl) {
       this.setTargetUrl(options.targetUrl);
+    } else {
+      this.rebuildBridgeScript();
     }
+  }
+
+  private rebuildBridgeScript(): void {
+    this.bridgeScript = buildStudioBridgeScript({
+      studioPort: this.options.studioPort,
+      slotId: this.options.slotId,
+      slotToken: this.options.slotToken,
+      upstreamOrigin: this.targetUrlObj ? this.targetUrlObj.origin : "",
+    });
   }
 
   public get port(): number {
@@ -434,6 +453,7 @@ export class StudioReverseProxy {
     const trimmed = (rawUrl || "").trim();
     if (!trimmed) {
       this.targetUrlObj = null;
+      this.rebuildBridgeScript();
       return;
     }
     const normalized = /^https?:\/\//i.test(trimmed) ? trimmed : `http://${trimmed}`;
@@ -442,6 +462,7 @@ export class StudioReverseProxy {
       throw new Error(`不支持的反代目标协议: ${parsed.protocol}`);
     }
     this.targetUrlObj = parsed;
+    this.rebuildBridgeScript();
   }
 
   public async start(): Promise<number> {
@@ -482,7 +503,7 @@ export class StudioReverseProxy {
   }
 
   private renderPlaceholderPage(): string {
-    const label = this.options.slotId === "ide" ? "Oasis IDE" : "业务 App / 管理端";
+    const label = this.options.slotId === "ide" ? "Oasis IDE" : "业务/管理端";
     return `<!doctype html>
 <html lang="zh-CN">
 <head>
@@ -547,8 +568,8 @@ export class StudioReverseProxy {
     } else if (
       (req.method === "GET" || req.method === "HEAD") &&
       (reqUrl === "/" || reqUrl.startsWith("/?")) &&
-      this.targetUrlObj.pathname &&
-      this.targetUrlObj.pathname !== "/"
+      ((this.targetUrlObj.pathname && this.targetUrlObj.pathname !== "/") ||
+        (reqUrl === "/" && Boolean(this.targetUrlObj.search)))
     ) {
       // 当目标 URL 带子路径（如 https://host/app）时，访问反代根路径自动重定向到目标子路径
       const targetEntryPath = `${this.targetUrlObj.pathname}${this.targetUrlObj.search}${this.targetUrlObj.hash}`;

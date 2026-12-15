@@ -20,6 +20,17 @@ function resolveProxyIframeUrl(_slotId: StudioSlotId, proxyPort: number): string
   return `${proto}//${host}:${proxyPort}/`;
 }
 
+function formatSlotDisplayPath(rawUrl?: string): string {
+  const trimmed = (rawUrl || "").trim();
+  if (!trimmed) return "/";
+  try {
+    const parsed = new URL(trimmed);
+    return `${parsed.pathname || "/"}${parsed.search}${parsed.hash}`;
+  } catch {
+    return trimmed;
+  }
+}
+
 interface EnvFormDraft {
   id: string | null; // null 表示新建
   name: string;
@@ -74,6 +85,13 @@ export function App() {
     ide: 0,
     app: 0,
   });
+  const [slotSrcOverride, setSlotSrcOverride] = useState<Record<StudioSlotId, string | null>>({
+    ide: null,
+    app: null,
+  });
+  const [urlInputValue, setUrlInputValue] = useState("/");
+  const [urlInputFocused, setUrlInputFocused] = useState(false);
+  const skipBlurResetRef = useRef(false);
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
   const activeAssistantIdRef = useRef<string | null>(null);
   const activeTurnMetaRef = useRef<{
@@ -117,8 +135,11 @@ export function App() {
         }
         if (msg.type === "reload_slot") {
           const targetSlot: StudioSlotId = msg.slotId === "app" ? "app" : "ide";
+          setSlotSrcOverride((prev) =>
+            prev[targetSlot] !== null ? { ...prev, [targetSlot]: null } : prev
+          );
           if (targetSlot === "app" && activeSlotRef.current !== "app") {
-            // 当前不在业务 App 视图时卸载旧 App iframe，待用户切回时以最新环境/登录态全新加载
+            // 当前不在业务/管理端视图时卸载旧 iframe，待用户切回时以最新环境/登录态全新加载
             setMountedSlots((prev) => (prev.app ? { ...prev, app: false } : prev));
           } else {
             setMountedSlots((prev) => (prev[targetSlot] ? prev : { ...prev, [targetSlot]: true }));
@@ -425,6 +446,22 @@ export function App() {
     ? resolveProxyIframeUrl("app", studioState.appPort)
     : "about:blank";
 
+  const activeDisplayPath = useMemo(
+    () =>
+      formatSlotDisplayPath(
+        activeSlotSnap?.currentUrl ||
+          activeSlotSnap?.targetUrl ||
+          (activeSlot === "ide" ? ideIframeSrc : appIframeSrc)
+      ),
+    [activeSlotSnap?.currentUrl, activeSlotSnap?.targetUrl, activeSlot, ideIframeSrc, appIframeSrc]
+  );
+
+  useEffect(() => {
+    if (!urlInputFocused) {
+      setUrlInputValue(activeDisplayPath);
+    }
+  }, [activeDisplayPath, activeSlot, urlInputFocused]);
+
   const environments: StudioEnvironment[] = studioState?.environments || [];
   const activeEnvId = studioState?.activeEnvId || "";
 
@@ -577,9 +614,73 @@ export function App() {
     await fetch(`/api/slots/${slotId}/activate`, { method: "POST" });
   };
 
-  const handleReloadSlot = () => {
+  const handleBackSlot = async () => {
+    try {
+      await fetch(`/api/slots/${activeSlot}/navigate`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "back" }),
+      });
+    } catch {
+      // ignore transient network errors
+    }
+  };
+
+  const handleReloadSlot = async () => {
     setMountedSlots((prev) => (prev[activeSlot] ? prev : { ...prev, [activeSlot]: true }));
+    try {
+      const resp = await fetch(`/api/slots/${activeSlot}/navigate`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "reload" }),
+      });
+      if (resp.ok) {
+        const data = await resp.json().catch(() => ({}));
+        if (data?.via === "bridge") {
+          return;
+        }
+      }
+    } catch {
+      // fallback to iframe remount
+    }
     setSlotReloadNonce((prev) => ({ ...prev, [activeSlot]: prev[activeSlot] + 1 }));
+  };
+
+  const handleHomeSlot = () => {
+    setMountedSlots((prev) => (prev[activeSlot] ? prev : { ...prev, [activeSlot]: true }));
+    setSlotSrcOverride((prev) =>
+      prev[activeSlot] !== null ? { ...prev, [activeSlot]: null } : prev
+    );
+    setSlotReloadNonce((prev) => ({ ...prev, [activeSlot]: prev[activeSlot] + 1 }));
+  };
+
+  const handleNavigateUrl = async (rawInput: string) => {
+    const trimmed = rawInput.trim();
+    if (!trimmed) {
+      setUrlInputValue(activeDisplayPath);
+      return;
+    }
+    setMountedSlots((prev) => (prev[activeSlot] ? prev : { ...prev, [activeSlot]: true }));
+    try {
+      const resp = await fetch(`/api/slots/${activeSlot}/navigate`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "goto", url: trimmed }),
+      });
+      if (!resp.ok) return;
+      const data = await resp.json().catch(() => ({}));
+      if (typeof data?.url === "string" && data.url) {
+        setUrlInputValue(data.url);
+      }
+      if (data?.via === "iframe" && typeof data?.url === "string" && data.url) {
+        const base = (activeSlot === "ide" ? ideIframeSrc : appIframeSrc).replace(/\/$/, "");
+        const nextPath = data.url.startsWith("/") ? data.url : `/${data.url}`;
+        setSlotSrcOverride((prev) => ({ ...prev, [activeSlot]: `${base}${nextPath}` }));
+        setSlotReloadNonce((prev) => ({ ...prev, [activeSlot]: prev[activeSlot] + 1 }));
+      }
+    } catch {
+      // ignore transient errors
+    }
   };
 
   const handleSend = async () => {
@@ -673,7 +774,7 @@ export function App() {
             className="radio-btn"
             onClick={() => void handleSwitchSlot("app")}
           >
-            业务 App
+            业务/管理端
           </button>
         </div>
 
@@ -972,14 +1073,70 @@ export function App() {
 
         <section className="preview-pane">
           <div className="preview-bar">
-            <button type="button" className="btn" onClick={handleReloadSlot}>
-              刷新
-            </button>
-            <div className="preview-url">
-              {activeSlotSnap?.currentUrl ||
-                activeSlotSnap?.targetUrl ||
-                (activeSlot === "ide" ? ideIframeSrc : appIframeSrc)}
+            <div className="preview-nav-btns">
+              <button
+                type="button"
+                className="btn preview-nav-btn"
+                title="后退"
+                aria-label="后退"
+                data-testid="preview-back-btn"
+                onClick={() => void handleBackSlot()}
+              >
+                ←
+              </button>
+              <button
+                type="button"
+                className="btn preview-nav-btn"
+                title="刷新"
+                aria-label="刷新"
+                data-testid="preview-reload-btn"
+                onClick={() => void handleReloadSlot()}
+              >
+                ↻
+              </button>
+              <button
+                type="button"
+                className="btn preview-nav-btn"
+                title="回到入口"
+                aria-label="回到入口"
+                data-testid="preview-home-btn"
+                onClick={handleHomeSlot}
+              >
+                ⌂
+              </button>
             </div>
+            <input
+              type="text"
+              className="input preview-url-input"
+              aria-label="当前页面路径"
+              data-testid="preview-url-input"
+              placeholder="输入路径如 /admin 或 /app?ac=demoapp 回车跳转"
+              value={urlInputValue}
+              onFocus={() => setUrlInputFocused(true)}
+              onBlur={() => {
+                setUrlInputFocused(false);
+                if (skipBlurResetRef.current) {
+                  skipBlurResetRef.current = false;
+                } else {
+                  setUrlInputValue(activeDisplayPath);
+                }
+              }}
+              onChange={(e) => setUrlInputValue(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") {
+                  e.preventDefault();
+                  skipBlurResetRef.current = true;
+                  setUrlInputFocused(false);
+                  void handleNavigateUrl(urlInputValue);
+                  e.currentTarget.blur();
+                } else if (e.key === "Escape") {
+                  e.preventDefault();
+                  setUrlInputFocused(false);
+                  setUrlInputValue(activeDisplayPath);
+                  e.currentTarget.blur();
+                }
+              }}
+            />
             <span
               className={`bridge-pill ${
                 activeSlotSnap?.connected ? "connected" : "waiting"
@@ -997,7 +1154,7 @@ export function App() {
                   <iframe
                     key={`ide-${slotReloadNonce.ide}`}
                     ref={ideIframeRef}
-                    src={ideIframeSrc}
+                    src={slotSrcOverride.ide || ideIframeSrc}
                     className={`preview-iframe ${activeSlot !== "ide" ? "hidden" : ""}`}
                     aria-label="Oasis IDE 内嵌视图"
                   />
@@ -1006,9 +1163,9 @@ export function App() {
                   <iframe
                     key={`app-${slotReloadNonce.app}`}
                     ref={appIframeRef}
-                    src={appIframeSrc}
+                    src={slotSrcOverride.app || appIframeSrc}
                     className={`preview-iframe ${activeSlot !== "app" ? "hidden" : ""}`}
-                    aria-label="Oasis App 内嵌视图"
+                    aria-label="Oasis 业务/管理端内嵌视图"
                   />
                 )}
               </>
@@ -1160,12 +1317,12 @@ export function App() {
                 </div>
 
                 <div className="form-field">
-                  <label htmlFor="env-app-url-input">App URL</label>
+                  <label htmlFor="env-app-url-input">业务/管理端入口</label>
                   <input
                     id="env-app-url-input"
                     data-testid="env-app-url-input"
                     className="input"
-                    placeholder="http://127.0.0.1:3000 或 https://sit-app..."
+                    placeholder="可填写 1.0 管理端 /admin 或 2.0 业务 /app?ac=xxx，如 https://sitsprint19.tranzvision.com.cn/admin"
                     value={envDraft.appUrl}
                     onChange={(e) =>
                       setEnvDraft((d) => ({ ...d, appUrl: e.target.value }))
