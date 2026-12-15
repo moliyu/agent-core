@@ -1,6 +1,9 @@
 export type StudioSlotId = "ide" | "app";
 
-export type AgentEngineId = "codex" | "claude-code";
+/**
+ * 可扩展的引擎标识：内置 "codex" | "claude-code" | "agy"，外部也可通过 EngineRegistry 注册新引擎。
+ */
+export type AgentEngineId = string;
 
 export type PermissionProfile = "safe" | "workspace-write" | "full-auto";
 
@@ -15,13 +18,55 @@ export interface StudioSlotSnapshot {
   updatedAt: number;
 }
 
-export interface AgentProbeResult {
-  id: AgentEngineId;
+export interface StudioEnvironment {
+  id: string;
   name: string;
+  ideUrl: string;
+  appUrl: string;
+  description?: string;
+  updatedAt: number;
+}
+
+export interface StudioEnvironmentStoreData {
+  activeEnvId: string | null;
+  environments: StudioEnvironment[];
+}
+
+export interface EngineModelOption {
+  id: string;
+  label: string;
+  description?: string;
+  default?: boolean;
+}
+
+export interface EngineDetectResult {
   installed: boolean;
   version?: string;
   binaryPath?: string;
   error?: string;
+}
+
+export interface AgentProbeResult extends EngineDetectResult {
+  id: AgentEngineId;
+  name: string;
+  label?: string;
+  description?: string;
+  models?: EngineModelOption[];
+  defaultModel?: string;
+  supportsMcp?: boolean;
+  mcpModeDescription?: string;
+}
+
+export interface EngineDescriptor {
+  id: AgentEngineId;
+  label: string;
+  description: string;
+  models: EngineModelOption[];
+  defaultModel: string;
+  supportsMcp: boolean;
+  mcpModeDescription?: string;
+  detect(): Promise<EngineDetectResult>;
+  createRunner(): AgentRunner;
 }
 
 export interface AgentRunRequest {

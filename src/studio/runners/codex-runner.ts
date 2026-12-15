@@ -33,13 +33,16 @@ export function buildCodexArgs(req: AgentRunRequest): string[] {
       req.prompt,
       "--json",
       "--skip-git-repo-check",
-      "-c",
-      `sandbox_mode=${JSON.stringify(sandboxMode)}`,
-      "-c",
-      mcpUrlCfg,
-      "-c",
-      mcpBearerCfg,
     ];
+    if (req.permissionProfile === "safe") {
+      // 只读模式保留 read-only 沙箱
+      args.push("-c", `sandbox_mode=${JSON.stringify(sandboxMode)}`);
+    } else {
+      // codex-cli 0.172+ 中 exec resume 不支持 --approve-for-me，且 approval_policy="never" 会直接拒绝所有需审批的 MCP 工具；
+      // 必须使用 --dangerously-bypass-approvals-and-sandbox 放行后续轮次 MCP 调用（高危删除仍由 StudioApprovalGate 拦截）
+      args.push("--dangerously-bypass-approvals-and-sandbox");
+    }
+    args.push("-c", mcpUrlCfg, "-c", mcpBearerCfg);
     if (req.model) {
       args.push("-m", req.model);
     }
@@ -56,9 +59,9 @@ export function buildCodexArgs(req: AgentRunRequest): string[] {
   if (req.permissionProfile === "safe") {
     args.push("-s", "read-only");
   } else if (req.permissionProfile === "full-auto") {
-    args.push("-s", "danger-full-access");
+    args.push("--dangerously-bypass-approvals-and-sandbox");
   } else {
-    // codex-cli 0.172+ 中 --approve-for-me 内置 workspace-write 沙箱，与 -s 互斥
+    // codex-cli 0.172+ 中 --approve-for-me 内置 workspace-write 沙箱（与 -s 互斥）并自动审批放行 MCP 工具
     args.push("--approve-for-me");
   }
   args.push("-c", mcpUrlCfg, "-c", mcpBearerCfg);

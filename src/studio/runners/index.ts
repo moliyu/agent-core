@@ -1,20 +1,28 @@
 import type { AgentEngineId, AgentProbeResult, AgentRunner } from "../types.js";
+import { AgyRunner } from "./agy-runner.js";
 import { ClaudeCodeRunner } from "./claude-code-runner.js";
 import { CodexRunner } from "./codex-runner.js";
+import { createDefaultEngineRegistry } from "./engine-registry.js";
 
 export * from "./codex-runner.js";
 export * from "./claude-code-runner.js";
+export * from "./agy-runner.js";
+export * from "./engine-registry.js";
 export * from "./process-utils.js";
 
 export function createDefaultRunners(): Record<AgentEngineId, AgentRunner> {
   return {
     codex: new CodexRunner(),
     "claude-code": new ClaudeCodeRunner(),
+    agy: new AgyRunner(),
   };
 }
 
 export async function probeAllRunners(
-  runners: Record<AgentEngineId, AgentRunner>
+  runners?: Record<AgentEngineId, AgentRunner>
 ): Promise<AgentProbeResult[]> {
+  if (!runners) {
+    return createDefaultEngineRegistry().probeAll();
+  }
   return Promise.all(Object.values(runners).map((r) => r.probe()));
 }

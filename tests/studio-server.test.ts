@@ -1,7 +1,13 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { describe, it, expect, afterEach } from "vitest";
 import { WebSocket } from "ws";
 import { StudioApprovalGate } from "../src/studio/approval-gate.js";
+import { StudioEnvironmentStore } from "../src/studio/env-store.js";
+import { EngineRegistry } from "../src/studio/runners/engine-registry.js";
 import { StudioServer, isLoopbackHost } from "../src/studio/server.js";
+import type { AgentRunRequest, AgentRunner, StudioAgentEvent } from "../src/studio/types.js";
 import { parseFlagValue } from "../src/cli/index.js";
 
 describe("StudioApprovalGate & CLI flags", () => {
@@ -49,10 +55,25 @@ describe("StudioApprovalGate & CLI flags", () => {
 
 describe("StudioServer integration", () => {
   const servers: StudioServer[] = [];
+  const tempDirs: string[] = [];
+
+  function makeTempEnvPath(): string {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "studio-env-test-"));
+    tempDirs.push(dir);
+    return path.join(dir, "environments.json");
+  }
 
   afterEach(async () => {
     while (servers.length > 0) {
       await servers.pop()!.stop();
+    }
+    while (tempDirs.length > 0) {
+      const d = tempDirs.pop()!;
+      try {
+        fs.rmSync(d, { recursive: true, force: true });
+      } catch {
+        // ignore
+      }
     }
   });
 
@@ -63,6 +84,7 @@ describe("StudioServer integration", () => {
       idePort: 0,
       appPort: 0,
       ideUrl: "http://127.0.0.1:5173",
+      envStorePath: makeTempEnvPath(),
     });
     servers.push(server);
     const info = await server.start();
@@ -155,6 +177,7 @@ describe("StudioServer integration", () => {
       port: 0,
       idePort: 0,
       appPort: 0,
+      envStorePath: makeTempEnvPath(),
     });
     servers.push(server);
     const info = await server.start();
@@ -164,5 +187,186 @@ describe("StudioServer integration", () => {
     expect(resp.status).toBe(200);
     const body = (await resp.json()) as any;
     expect(body.host).toBe("0.0.0.0");
+  });
+
+  it("persists Apifox-style environments via REST API and hot-switches proxy targets", async () => {
+    const envPath = makeTempEnvPath();
+    const server = new StudioServer({
+      host: "127.0.0.1",
+      port: 0,
+      idePort: 0,
+      appPort: 0,
+      ideUrl: "http://127.0.0.1:5173",
+      envStorePath: envPath,
+    });
+    servers.push(server);
+    const info = await server.start();
+    const base = `http://127.0.0.1:${info.port}`;
+
+    // 启动参数自动同步为默认环境
+    const list1 = (await (await fetch(`${base}/api/environments`)).json()) as any;
+    expect(list1.environments).toHaveLength(1);
+    expect(list1.environments[0].ideUrl).toBe("http://127.0.0.1:5173");
+
+    // 新增 SIT 环境并激活
+    const createResp = await fetch(`${base}/api/environments`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        name: "SIT 环境",
+        ideUrl: "https://sit-ide.example.com",
+        appUrl: "https://sit-app.example.com",
+        description: "联调测试",
+        activate: true,
+      }),
+    });
+    expect(createResp.status).toBe(201);
+    const created = (await createResp.json()) as any;
+    expect(created.activeEnvId).toBe(created.environment.id);
+    expect(created.state.ideUrl).toBe("https://sit-ide.example.com");
+    expect(created.state.appUrl).toBe("https://sit-app.example.com");
+
+    // 更新该环境
+    const updateResp = await fetch(`${base}/api/environments/${created.environment.id}`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        name: "SIT 联调环境",
+        ideUrl: "https://sit2-ide.example.com",
+        appUrl: "https://sit2-app.example.com",
+      }),
+    });
+    expect(updateResp.status).toBe(200);
+    const updated = (await updateResp.json()) as any;
+    expect(updated.state.ideUrl).toBe("https://sit2-ide.example.com");
+
+    // 重新读取落盘文件确认持久化
+    const reloadedStore = new StudioEnvironmentStore({ storagePath: envPath });
+    expect(reloadedStore.getActive()?.name).toBe("SIT 联调环境");
+    expect(reloadedStore.getSnapshot().environments).toHaveLength(2);
+
+    // 切回默认环境并删除 SIT 环境
+    const defaultId = list1.environments[0].id;
+    const actResp = await fetch(`${base}/api/environments/${defaultId}/activate`, {
+      method: "POST",
+    });
+    expect(actResp.status).toBe(200);
+    const actData = (await actResp.json()) as any;
+    expect(actData.state.ideUrl).toBe("http://127.0.0.1:5173");
+
+    const delResp = await fetch(`${base}/api/environments/${created.environment.id}`, {
+      method: "DELETE",
+    });
+    expect(delResp.status).toBe(200);
+    const delData = (await delResp.json()) as any;
+    expect(delData.environments).toHaveLength(1);
+  });
+
+  it("exposes registry engines/models via /api/engines and forwards selected engine + model on /api/chat/send", async () => {
+    const received: AgentRunRequest[] = [];
+    const mockRunner: AgentRunner = {
+      id: "agy",
+      displayName: "Agy",
+      probe: async () => ({ id: "agy", name: "Agy", installed: true, version: "1.5.30" }),
+      runTurn: async (req: AgentRunRequest, onEvent: (ev: StudioAgentEvent) => void) => {
+        received.push(req);
+        onEvent({
+          type: "session_init",
+          sessionId: req.sessionId,
+          engineSessionId: "agy-conv-1",
+          engine: "agy",
+          model: req.model,
+        });
+        onEvent({ type: "text_delta", sessionId: req.sessionId, text: "hello" });
+        onEvent({
+          type: "turn_complete",
+          sessionId: req.sessionId,
+          status: "ok",
+          durationMs: 12,
+          engineSessionId: "agy-conv-1",
+        });
+        return { engineSessionId: "agy-conv-1" };
+      },
+    };
+    const registry = new EngineRegistry();
+    registry.register({
+      id: "agy",
+      label: "Agy",
+      description: "Antigravity CLI",
+      models: [
+        { id: "gemini-4-neon-medium", label: "Gemini 4 Neon (Medium)", default: true },
+        { id: "gemini-4-carbon-high", label: "Gemini 4 Carbon (High)" },
+      ],
+      defaultModel: "gemini-4-neon-medium",
+      supportsMcp: true,
+      detect: async () => ({ installed: true, version: "1.5.30" }),
+      createRunner: () => mockRunner,
+    });
+
+    const server = new StudioServer({
+      host: "127.0.0.1",
+      port: 0,
+      idePort: 0,
+      appPort: 0,
+      envStorePath: makeTempEnvPath(),
+      engineRegistry: registry,
+    });
+    servers.push(server);
+    const info = await server.start();
+    const base = `http://127.0.0.1:${info.port}`;
+
+    const engResp = (await (await fetch(`${base}/api/engines?refresh=1`)).json()) as any;
+    expect(engResp.engines).toHaveLength(1);
+    expect(engResp.engines[0].id).toBe("agy");
+    expect(engResp.engines[0].models.map((m: any) => m.id)).toContain("gemini-4-carbon-high");
+
+    const sendResp = await fetch(`${base}/api/chat/send`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        prompt: "测试模型透传",
+        engine: "agy",
+        model: "gemini-4-carbon-high",
+        permissionProfile: "workspace-write",
+      }),
+    });
+    expect(sendResp.status).toBe(202);
+    const sendData = (await sendResp.json()) as any;
+    expect(sendData.engine).toBe("agy");
+    expect(sendData.model).toBe("gemini-4-carbon-high");
+
+    // 等待异步 runTurn 完成
+    await new Promise((r) => setTimeout(r, 80));
+    expect(received).toHaveLength(1);
+    expect(received[0].model).toBe("gemini-4-carbon-high");
+  });
+
+  it("waits for cold-start IDE WebSocket bridge connection via waitForSlotConnected", async () => {
+    const server = new StudioServer({
+      host: "127.0.0.1",
+      port: 0,
+      idePort: 0,
+      appPort: 0,
+      envStorePath: makeTempEnvPath(),
+    });
+    servers.push(server);
+    const info = await server.start();
+
+    const hub = server.getBridgeHub();
+    const waitPromise = hub.waitForSlotConnected("ide", 3000);
+
+    // 延迟 80ms 模拟 iframe 冷启动建立 WebSocket 连接
+    setTimeout(() => {
+      const ideToken = hub.getSlotToken("ide")!;
+      const ws = new WebSocket(
+        `ws://127.0.0.1:${info.port}/ws/bridge?slot=ide&token=${ideToken}`
+      );
+      ws.once("open", () => {
+        setTimeout(() => ws.close(), 100);
+      });
+    }, 80);
+
+    const connected = await waitPromise;
+    expect(connected).toBe(true);
   });
 });

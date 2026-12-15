@@ -9,9 +9,13 @@ import { setActiveBrowserSessionProvider } from "../bridge/page-transport.js";
 import { WorkspaceContext } from "../workspace/context.js";
 import { StudioApprovalGate } from "./approval-gate.js";
 import { StudioBridgeHub } from "./bridge-hub.js";
+import { StudioEnvironmentStore } from "./env-store.js";
 import { StudioMcpHttpHandler } from "./mcp-http.js";
 import { StudioReverseProxy } from "./reverse-proxy.js";
-import { createDefaultRunners, probeAllRunners } from "./runners/index.js";
+import {
+  createDefaultEngineRegistry,
+  EngineRegistry,
+} from "./runners/index.js";
 import type {
   AgentEngineId,
   AgentProbeResult,
@@ -33,6 +37,8 @@ export interface StudioServerOptions {
   appUrl?: string;
   workspaceDir?: string;
   staticUiDir?: string;
+  envStorePath?: string;
+  engineRegistry?: EngineRegistry;
   runners?: Record<AgentEngineId, AgentRunner>;
 }
 
@@ -129,7 +135,8 @@ export class StudioServer {
   private readonly workspaceDir: string;
   private readonly staticUiDir: string;
   private readonly mcpToken: string;
-  private readonly runners: Record<AgentEngineId, AgentRunner>;
+  private readonly engineRegistry: EngineRegistry;
+  private readonly envStore: StudioEnvironmentStore;
 
   private httpServer: http.Server | null = null;
   private wss: WebSocketServer | null = null;
@@ -157,12 +164,48 @@ export class StudioServer {
     this.host = (options.host || "127.0.0.1").trim();
     const workspace = WorkspaceContext.findAndLoad(options.workspaceDir);
     this.workspaceDir = options.workspaceDir || workspace.rootDir;
-    this.ideUrl = options.ideUrl ?? workspace.config.editor.url ?? "";
-    this.appUrl = options.appUrl ?? workspace.config.preview?.url ?? "";
+    const startupIdeUrl = options.ideUrl ?? workspace.config.editor.url ?? "";
+    const startupAppUrl = options.appUrl ?? workspace.config.preview?.url ?? "";
+    this.envStore = new StudioEnvironmentStore({
+      storagePath: options.envStorePath,
+      startupIdeUrl: startupIdeUrl || undefined,
+      startupAppUrl: startupAppUrl || undefined,
+    });
+    const activeEnv = this.envStore.getActive();
+    this.ideUrl = activeEnv?.ideUrl ?? startupIdeUrl;
+    this.appUrl = activeEnv?.appUrl ?? startupAppUrl;
     this.staticUiDir =
       options.staticUiDir || path.resolve(__dirname, "..", "studio-ui");
     this.mcpToken = crypto.randomBytes(24).toString("hex");
-    this.runners = options.runners || createDefaultRunners();
+
+    if (options.engineRegistry) {
+      this.engineRegistry = options.engineRegistry;
+    } else if (options.runners) {
+      const reg = new EngineRegistry();
+      for (const [id, runner] of Object.entries(options.runners)) {
+        reg.register({
+          id,
+          label: runner.displayName,
+          description: runner.displayName,
+          models: [],
+          defaultModel: "",
+          supportsMcp: true,
+          detect: async () => {
+            const p = await runner.probe();
+            return {
+              installed: p.installed,
+              version: p.version,
+              binaryPath: p.binaryPath,
+              error: p.error,
+            };
+          },
+          createRunner: () => runner,
+        });
+      }
+      this.engineRegistry = reg;
+    } else {
+      this.engineRegistry = createDefaultEngineRegistry();
+    }
 
     this.approvalGate = new StudioApprovalGate((ev) => {
       this.broadcastUi({ type: "agent_event", event: ev });
@@ -338,6 +381,18 @@ export class StudioServer {
   }
 
   public getStatePayload() {
+    const envSnap = this.envStore.getSnapshot();
+    const fallbackEngines: AgentProbeResult[] = this.engineRegistry.list().map((d) => ({
+      id: d.id,
+      name: d.label,
+      label: d.label,
+      description: d.description,
+      models: d.models,
+      defaultModel: d.defaultModel,
+      supportsMcp: d.supportsMcp,
+      mcpModeDescription: d.mcpModeDescription,
+      installed: false,
+    }));
     return {
       host: this.host,
       port: this.boundPort,
@@ -345,22 +400,32 @@ export class StudioServer {
       appPort: this.boundAppPort,
       ideUrl: this.ideUrl,
       appUrl: this.appUrl,
+      activeEnvId: envSnap.activeEnvId,
+      environments: envSnap.environments,
       activeSlot: this.activeSlot,
       workspaceDir: this.workspaceDir,
       sessionId: this.sessionId,
       running: Boolean(this.activeTurn),
       slots: this.bridgeHub.getSnapshots(),
-      engines: this.cachedEngines || [],
+      engines: this.cachedEngines || fallbackEngines,
       pendingApprovals: this.approvalGate.listPending(),
     };
   }
 
   public async probeEngines(force = false): Promise<AgentProbeResult[]> {
     if (!force && this.cachedEngines) return this.cachedEngines;
-    const res = await probeAllRunners(this.runners);
+    const res = await this.engineRegistry.probeAll();
     this.cachedEngines = res;
     this.broadcastState();
     return res;
+  }
+
+  public getEnvironmentStore(): StudioEnvironmentStore {
+    return this.envStore;
+  }
+
+  public getEngineRegistry(): EngineRegistry {
+    return this.engineRegistry;
   }
 
   public async updateSlotTarget(slotId: StudioSlotId, url: string): Promise<void> {
@@ -375,6 +440,29 @@ export class StudioServer {
       this.bridgeHub.setSlotTargetUrl("app", trimmed);
     }
     this.broadcastUi({ type: "reload_slot", slotId });
+    this.broadcastState();
+  }
+
+  private async applyEnvironmentTargets(ideUrl: string, appUrl: string): Promise<void> {
+    const nextIde = (ideUrl || "").trim();
+    const nextApp = (appUrl || "").trim();
+    const ideChanged = nextIde !== this.ideUrl;
+    const appChanged = nextApp !== this.appUrl;
+
+    this.ideUrl = nextIde;
+    this.ideProxy?.setTargetUrl(nextIde);
+    this.bridgeHub.setSlotTargetUrl("ide", nextIde);
+
+    this.appUrl = nextApp;
+    this.appProxy?.setTargetUrl(nextApp);
+    this.bridgeHub.setSlotTargetUrl("app", nextApp);
+
+    if (ideChanged) {
+      this.broadcastUi({ type: "reload_slot", slotId: "ide" });
+    }
+    if (appChanged) {
+      this.broadcastUi({ type: "reload_slot", slotId: "app" });
+    }
     this.broadcastState();
   }
 
@@ -499,6 +587,111 @@ export class StudioServer {
         return;
       }
 
+      if (method === "GET" && pathname === "/api/environments") {
+        sendJson(res, 200, this.envStore.getSnapshot());
+        return;
+      }
+
+      if (method === "POST" && pathname === "/api/environments") {
+        const body = await readJsonBody(req);
+        try {
+          const activate = Boolean(body.activate);
+          const created = this.envStore.create(
+            {
+              name: body.name,
+              ideUrl: body.ideUrl,
+              appUrl: body.appUrl,
+              description: body.description,
+            },
+            { activate }
+          );
+          if (activate || this.envStore.getSnapshot().activeEnvId === created.id) {
+            await this.applyEnvironmentTargets(created.ideUrl, created.appUrl);
+          } else {
+            this.broadcastState();
+          }
+          sendJson(res, 201, {
+            environment: created,
+            ...this.envStore.getSnapshot(),
+            state: this.getStatePayload(),
+          });
+        } catch (err: any) {
+          sendJson(res, 400, { error: err?.message || String(err) });
+        }
+        return;
+      }
+
+      const envActivateMatch = pathname.match(/^\/api\/environments\/([^/]+)\/activate$/);
+      if (method === "POST" && envActivateMatch) {
+        const envId = decodeURIComponent(envActivateMatch[1]);
+        const activated = this.envStore.activate(envId);
+        if (!activated) {
+          sendJson(res, 404, { error: `未找到环境: ${envId}` });
+          return;
+        }
+        await this.applyEnvironmentTargets(activated.ideUrl, activated.appUrl);
+        sendJson(res, 200, {
+          ok: true,
+          environment: activated,
+          ...this.envStore.getSnapshot(),
+          state: this.getStatePayload(),
+        });
+        return;
+      }
+
+      const envItemMatch = pathname.match(/^\/api\/environments\/([^/]+)$/);
+      if (envItemMatch) {
+        const envId = decodeURIComponent(envItemMatch[1]);
+        if (method === "PUT") {
+          const body = await readJsonBody(req);
+          try {
+            const updated = this.envStore.update(envId, {
+              name: body.name,
+              ideUrl: body.ideUrl,
+              appUrl: body.appUrl,
+              description: body.description,
+            });
+            if (!updated) {
+              sendJson(res, 404, { error: `未找到环境: ${envId}` });
+              return;
+            }
+            if (this.envStore.getSnapshot().activeEnvId === updated.id) {
+              await this.applyEnvironmentTargets(updated.ideUrl, updated.appUrl);
+            } else {
+              this.broadcastState();
+            }
+            sendJson(res, 200, {
+              environment: updated,
+              ...this.envStore.getSnapshot(),
+              state: this.getStatePayload(),
+            });
+          } catch (err: any) {
+            sendJson(res, 400, { error: err?.message || String(err) });
+          }
+          return;
+        }
+        if (method === "DELETE") {
+          const prevActive = this.envStore.getSnapshot().activeEnvId;
+          const removed = this.envStore.remove(envId);
+          if (!removed) {
+            sendJson(res, 404, { error: `未找到环境: ${envId}` });
+            return;
+          }
+          const nextActive = this.envStore.getActive();
+          if (prevActive === envId && nextActive) {
+            await this.applyEnvironmentTargets(nextActive.ideUrl, nextActive.appUrl);
+          } else {
+            this.broadcastState();
+          }
+          sendJson(res, 200, {
+            ok: true,
+            ...this.envStore.getSnapshot(),
+            state: this.getStatePayload(),
+          });
+          return;
+        }
+      }
+
       if (method === "POST" && pathname === "/api/config") {
         const body = await readJsonBody(req);
         if (typeof body.ideUrl === "string") {
@@ -507,6 +700,14 @@ export class StudioServer {
         if (typeof body.appUrl === "string") {
           await this.updateSlotTarget("app", body.appUrl);
         }
+        const active = this.envStore.getActive();
+        if (active) {
+          this.envStore.update(active.id, {
+            ideUrl: this.ideUrl,
+            appUrl: this.appUrl,
+          });
+        }
+        this.broadcastState();
         sendJson(res, 200, { ok: true, state: this.getStatePayload() });
         return;
       }
@@ -579,13 +780,16 @@ export class StudioServer {
           return;
         }
 
-        const engine: AgentEngineId =
-          body.engine === "claude-code" ? "claude-code" : "codex";
-        const runner = this.runners[engine];
+        const requestedEngine: AgentEngineId =
+          typeof body.engine === "string" && body.engine.trim()
+            ? body.engine.trim()
+            : this.engineRegistry.list()[0]?.id || "codex";
+        const runner = this.engineRegistry.getRunner(requestedEngine);
         if (!runner) {
-          sendJson(res, 400, { error: `不支持的引擎: ${engine}` });
+          sendJson(res, 400, { error: `不支持的引擎: ${requestedEngine}` });
           return;
         }
+        const engine = requestedEngine;
 
         const permissionProfile: PermissionProfile =
           body.permissionProfile === "safe" || body.permissionProfile === "full-auto"
@@ -650,7 +854,7 @@ export class StudioServer {
             this.broadcastState();
           });
 
-        sendJson(res, 202, { accepted: true, sessionId, engine });
+        sendJson(res, 202, { accepted: true, sessionId, engine, model });
         return;
       }
 

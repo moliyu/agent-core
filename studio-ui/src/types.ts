@@ -1,5 +1,5 @@
 export type StudioSlotId = "ide" | "app";
-export type AgentEngineId = "codex" | "claude-code";
+export type AgentEngineId = string;
 export type PermissionProfile = "safe" | "workspace-write" | "full-auto";
 
 export interface StudioSlotSnapshot {
@@ -13,13 +13,35 @@ export interface StudioSlotSnapshot {
   updatedAt: number;
 }
 
+export interface StudioEnvironment {
+  id: string;
+  name: string;
+  ideUrl: string;
+  appUrl: string;
+  description?: string;
+  updatedAt: number;
+}
+
+export interface EngineModelOption {
+  id: string;
+  label: string;
+  description?: string;
+  default?: boolean;
+}
+
 export interface AgentProbeResult {
   id: AgentEngineId;
   name: string;
+  label?: string;
+  description?: string;
   installed: boolean;
   version?: string;
   binaryPath?: string;
   error?: string;
+  models?: EngineModelOption[];
+  defaultModel?: string;
+  supportsMcp?: boolean;
+  mcpModeDescription?: string;
 }
 
 export interface PendingApprovalItem {
@@ -38,6 +60,8 @@ export interface StudioStatePayload {
   appPort: number;
   ideUrl: string;
   appUrl: string;
+  activeEnvId: string | null;
+  environments: StudioEnvironment[];
   activeSlot: StudioSlotId;
   workspaceDir: string;
   sessionId: string;
@@ -65,4 +89,7 @@ export interface ChatTurnMessage {
   tools?: ToolCallItem[];
   status?: "streaming" | "done" | "aborted" | "error";
   durationMs?: number;
+  engine?: string;
+  engineLabel?: string;
+  model?: string;
 }

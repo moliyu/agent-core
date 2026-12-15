@@ -1,12 +1,16 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import type {
   AgentEngineId,
+  AgentProbeResult,
   ChatTurnMessage,
   PendingApprovalItem,
   PermissionProfile,
+  StudioEnvironment,
   StudioSlotId,
   StudioStatePayload,
 } from "./types";
+
+const CUSTOM_MODEL_SENTINEL = "__custom__";
 
 function resolveProxyIframeUrl(slotId: StudioSlotId, proxyPort: number): string {
   const host = window.location.hostname || "localhost";
@@ -17,15 +21,35 @@ function resolveProxyIframeUrl(slotId: StudioSlotId, proxyPort: number): string 
   return `${proto}//${host}:${proxyPort}/`;
 }
 
+interface EnvFormDraft {
+  id: string | null; // null 表示新建
+  name: string;
+  ideUrl: string;
+  appUrl: string;
+  description: string;
+}
+
 export function App() {
   const [studioState, setStudioState] = useState<StudioStatePayload | null>(null);
-  const [ideUrlInput, setIdeUrlInput] = useState("");
-  const [appUrlInput, setAppUrlInput] = useState("");
-  const [showEnvBar, setShowEnvBar] = useState(true);
   const [showSettings, setShowSettings] = useState(false);
 
+  // Apifox 风格环境管理 Modal
+  const [showEnvModal, setShowEnvModal] = useState(false);
+  const [envDraft, setEnvDraft] = useState<EnvFormDraft>({
+    id: null,
+    name: "",
+    ideUrl: "",
+    appUrl: "",
+    description: "",
+  });
+  const [envModalError, setEnvModalError] = useState("");
+  const [envSaving, setEnvSaving] = useState(false);
+
+  // 引擎与真实模型选择（按引擎记忆模型）
   const [engine, setEngine] = useState<AgentEngineId>("codex");
-  const [model, setModel] = useState("");
+  const [modelByEngine, setModelByEngine] = useState<Record<string, string>>({});
+  const [customModelMode, setCustomModelMode] = useState(false);
+  const [customModelInput, setCustomModelInput] = useState("");
   const [permissionProfile, setPermissionProfile] =
     useState<PermissionProfile>("workspace-write");
 
@@ -34,14 +58,18 @@ export function App() {
   const [promptInput, setPromptInput] = useState("");
   const [sending, setSending] = useState(false);
 
-  const [leftWidth, setLeftWidth] = useState(420);
+  const [leftWidth, setLeftWidth] = useState(430);
   const [dragging, setDragging] = useState(false);
 
   const ideIframeRef = useRef<HTMLIFrameElement | null>(null);
   const appIframeRef = useRef<HTMLIFrameElement | null>(null);
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
   const activeAssistantIdRef = useRef<string | null>(null);
-  const initializedUrlsRef = useRef(false);
+  const activeTurnMetaRef = useRef<{
+    engine: string;
+    engineLabel: string;
+    model?: string;
+  }>({ engine: "codex", engineLabel: "Codex" });
 
   // 拉取初始状态 + 建立 /ws/ui 实时流
   useEffect(() => {
@@ -52,11 +80,6 @@ export function App() {
     const applyState = (next: StudioStatePayload) => {
       setStudioState(next);
       setApprovals(next.pendingApprovals || []);
-      if (!initializedUrlsRef.current) {
-        initializedUrlsRef.current = true;
-        setIdeUrlInput(next.ideUrl || "");
-        setAppUrlInput(next.appUrl || "");
-      }
     };
 
     fetch("/api/state")
@@ -110,6 +133,18 @@ export function App() {
     };
   }, []);
 
+  // 按 Escape 关闭环境管理弹窗
+  useEffect(() => {
+    if (!showEnvModal) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setShowEnvModal(false);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [showEnvModal]);
+
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [messages, approvals]);
@@ -130,6 +165,58 @@ export function App() {
     };
   }, [dragging]);
 
+  const engines: AgentProbeResult[] = studioState?.engines || [];
+  const currentEngineInfo = useMemo(
+    () => engines.find((e) => e.id === engine) || engines[0],
+    [engines, engine]
+  );
+
+  // 初始化每个引擎的默认模型
+  useEffect(() => {
+    if (engines.length === 0) return;
+    setModelByEngine((prev) => {
+      let changed = false;
+      const next = { ...prev };
+      for (const eng of engines) {
+        if (next[eng.id] === undefined && eng.defaultModel) {
+          next[eng.id] = eng.defaultModel;
+          changed = true;
+        }
+      }
+      return changed ? next : prev;
+    });
+  }, [engines]);
+
+  const currentModelOptions = currentEngineInfo?.models || [];
+  const selectedModel = customModelMode
+    ? customModelInput.trim()
+    : modelByEngine[engine] ?? currentEngineInfo?.defaultModel ?? "";
+
+  const handleEngineChange = (nextEngineId: string) => {
+    setEngine(nextEngineId);
+    const nextInfo = engines.find((e) => e.id === nextEngineId);
+    const saved = modelByEngine[nextEngineId] ?? nextInfo?.defaultModel ?? "";
+    const inPreset = (nextInfo?.models || []).some((m) => m.id === saved);
+    if (saved && !inPreset && (nextInfo?.models || []).length > 0) {
+      setCustomModelMode(true);
+      setCustomModelInput(saved);
+    } else {
+      setCustomModelMode(false);
+      setCustomModelInput("");
+    }
+  };
+
+  const handleModelSelectChange = (val: string) => {
+    if (val === CUSTOM_MODEL_SENTINEL) {
+      setCustomModelMode(true);
+      setCustomModelInput(modelByEngine[engine] || "");
+      return;
+    }
+    setCustomModelMode(false);
+    setCustomModelInput("");
+    setModelByEngine((prev) => ({ ...prev, [engine]: val }));
+  };
+
   const ensureAssistantMsg = (prev: ChatTurnMessage[]): [ChatTurnMessage[], string] => {
     if (activeAssistantIdRef.current) {
       const exists = prev.some((m) => m.id === activeAssistantIdRef.current);
@@ -137,13 +224,43 @@ export function App() {
     }
     const id = `asst-${Date.now()}-${Math.random().toString(16).slice(2, 6)}`;
     activeAssistantIdRef.current = id;
+    const meta = activeTurnMetaRef.current;
     return [
-      [...prev, { id, role: "assistant", text: "", thinking: "", tools: [], status: "streaming" }],
+      [
+        ...prev,
+        {
+          id,
+          role: "assistant",
+          text: "",
+          thinking: "",
+          tools: [],
+          status: "streaming",
+          engine: meta.engine,
+          engineLabel: meta.engineLabel,
+          model: meta.model,
+        },
+      ],
       id,
     ];
   };
 
   const handleAgentEvent = (ev: any) => {
+    if (ev.type === "session_init") {
+      if (typeof ev.model === "string" && ev.model) {
+        activeTurnMetaRef.current = {
+          ...activeTurnMetaRef.current,
+          model: ev.model,
+        };
+        const targetId = activeAssistantIdRef.current;
+        if (targetId) {
+          setMessages((prev) =>
+            prev.map((m) => (m.id === targetId ? { ...m, model: ev.model } : m))
+          );
+        }
+      }
+      return;
+    }
+
     if (ev.type === "approval_required") {
       setApprovals((prev) => [
         ...prev.filter((a) => a.approvalId !== ev.approvalId),
@@ -271,13 +388,152 @@ export function App() {
     ? resolveProxyIframeUrl("app", studioState.appPort)
     : "about:blank";
 
-  const handleSaveEnv = async (e: React.FormEvent) => {
-    e.preventDefault();
-    await fetch("/api/config", {
+  const environments: StudioEnvironment[] = studioState?.environments || [];
+  const activeEnvId = studioState?.activeEnvId || "";
+
+  // 打开环境管理弹窗
+  const openEnvModal = () => {
+    setEnvModalError("");
+    const active = environments.find((e) => e.id === activeEnvId) || environments[0];
+    if (active) {
+      setEnvDraft({
+        id: active.id,
+        name: active.name,
+        ideUrl: active.ideUrl,
+        appUrl: active.appUrl,
+        description: active.description || "",
+      });
+    } else {
+      setEnvDraft({
+        id: null,
+        name: "本地开发环境",
+        ideUrl: studioState?.ideUrl || "http://127.0.0.1:5173",
+        appUrl: studioState?.appUrl || "",
+        description: "",
+      });
+    }
+    setShowEnvModal(true);
+  };
+
+  const handleActivateEnv = async (envId: string) => {
+    if (!envId) return;
+    await fetch(`/api/environments/${encodeURIComponent(envId)}/activate`, {
+      method: "POST",
+    });
+  };
+
+  const handleSaveEnvDraft = async (activateAfterSave: boolean) => {
+    const name = envDraft.name.trim();
+    if (!name) {
+      setEnvModalError("请填写环境名称");
+      return;
+    }
+    setEnvModalError("");
+    setEnvSaving(true);
+    try {
+      if (envDraft.id) {
+        const resp = await fetch(`/api/environments/${encodeURIComponent(envDraft.id)}`, {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            name,
+            ideUrl: envDraft.ideUrl.trim(),
+            appUrl: envDraft.appUrl.trim(),
+            description: envDraft.description.trim(),
+          }),
+        });
+        if (!resp.ok) {
+          const err = await resp.json().catch(() => ({ error: "保存失败" }));
+          setEnvModalError(err.error || "保存失败");
+          return;
+        }
+        if (activateAfterSave && envDraft.id !== activeEnvId) {
+          await handleActivateEnv(envDraft.id);
+        }
+      } else {
+        const resp = await fetch("/api/environments", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            name,
+            ideUrl: envDraft.ideUrl.trim(),
+            appUrl: envDraft.appUrl.trim(),
+            description: envDraft.description.trim(),
+            activate: activateAfterSave,
+          }),
+        });
+        if (!resp.ok) {
+          const err = await resp.json().catch(() => ({ error: "新增失败" }));
+          setEnvModalError(err.error || "新增失败");
+          return;
+        }
+        const data = await resp.json();
+        if (data.environment) {
+          setEnvDraft({
+            id: data.environment.id,
+            name: data.environment.name,
+            ideUrl: data.environment.ideUrl,
+            appUrl: data.environment.appUrl,
+            description: data.environment.description || "",
+          });
+        }
+      }
+      if (activateAfterSave) {
+        setShowEnvModal(false);
+      }
+    } finally {
+      setEnvSaving(false);
+    }
+  };
+
+  const handleDuplicateEnv = async (env: StudioEnvironment) => {
+    const resp = await fetch("/api/environments", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ ideUrl: ideUrlInput.trim(), appUrl: appUrlInput.trim() }),
+      body: JSON.stringify({
+        name: `${env.name} 副本`,
+        ideUrl: env.ideUrl,
+        appUrl: env.appUrl,
+        description: env.description || "",
+        activate: false,
+      }),
     });
+    if (resp.ok) {
+      const data = await resp.json();
+      if (data.environment) {
+        setEnvDraft({
+          id: data.environment.id,
+          name: data.environment.name,
+          ideUrl: data.environment.ideUrl,
+          appUrl: data.environment.appUrl,
+          description: data.environment.description || "",
+        });
+      }
+    }
+  };
+
+  const handleDeleteEnv = async (envId: string) => {
+    const resp = await fetch(`/api/environments/${encodeURIComponent(envId)}`, {
+      method: "DELETE",
+    });
+    if (resp.ok) {
+      const data = await resp.json();
+      const remaining: StudioEnvironment[] = data.environments || [];
+      if (envDraft.id === envId) {
+        const next = remaining[0];
+        if (next) {
+          setEnvDraft({
+            id: next.id,
+            name: next.name,
+            ideUrl: next.ideUrl,
+            appUrl: next.appUrl,
+            description: next.description || "",
+          });
+        } else {
+          setEnvDraft({ id: null, name: "", ideUrl: "", appUrl: "", description: "" });
+        }
+      }
+    }
   };
 
   const handleSwitchSlot = async (slotId: StudioSlotId) => {
@@ -292,6 +548,17 @@ export function App() {
   const handleSend = async () => {
     const text = promptInput.trim();
     if (!text || sending || studioState?.running) return;
+    const effectiveModel = selectedModel.trim() || undefined;
+    if (customModelMode && effectiveModel) {
+      setModelByEngine((prev) => ({ ...prev, [engine]: effectiveModel }));
+    }
+    const engLabel = currentEngineInfo?.label || currentEngineInfo?.name || engine;
+    activeTurnMetaRef.current = {
+      engine,
+      engineLabel: engLabel,
+      model: effectiveModel,
+    };
+
     setPromptInput("");
     setSending(true);
     activeAssistantIdRef.current = null;
@@ -306,7 +573,7 @@ export function App() {
       body: JSON.stringify({
         prompt: text,
         engine,
-        model: model.trim() || undefined,
+        model: effectiveModel,
         permissionProfile,
       }),
     });
@@ -373,87 +640,47 @@ export function App() {
           </button>
         </div>
 
-        <button
-          type="button"
-          className="btn"
-          onClick={() => setShowEnvBar((v) => !v)}
-        >
-          {showEnvBar ? "收起环境栏" : "环境配置"}
-        </button>
-
-        <div className="topbar-spacer" />
-
-        <div className="radiogroup" role="radiogroup" aria-label="Agent 引擎选择">
+        <div className="env-switcher">
+          <select
+            aria-label="切换环境"
+            data-testid="env-select"
+            className="select env-select"
+            value={activeEnvId}
+            onChange={(e) => void handleActivateEnv(e.target.value)}
+          >
+            {environments.length === 0 ? (
+              <option value="">未配置环境</option>
+            ) : (
+              environments.map((env) => (
+                <option key={env.id} value={env.id}>
+                  {env.name}
+                </option>
+              ))
+            )}
+          </select>
           <button
             type="button"
-            role="radio"
-            aria-checked={engine === "codex"}
-            className="radio-btn"
-            onClick={() => setEngine("codex")}
+            className="btn"
+            data-testid="manage-env-btn"
+            onClick={openEnvModal}
           >
-            Codex
-          </button>
-          <button
-            type="button"
-            role="radio"
-            aria-checked={engine === "claude-code"}
-            className="radio-btn"
-            onClick={() => setEngine("claude-code")}
-          >
-            Claude Code
+            管理环境
           </button>
         </div>
+
+        <div className="topbar-spacer" />
 
         <button
           type="button"
           className="btn"
           onClick={() => setShowSettings((v) => !v)}
         >
-          引擎设置
+          {showSettings ? "收起设置" : "权限与引擎"}
         </button>
       </header>
 
-      {showEnvBar && (
-        <form className="env-bar" onSubmit={(e) => void handleSaveEnv(e)}>
-          <div className="field-inline">
-            <label htmlFor="ide-url-input">IDE URL</label>
-            <input
-              id="ide-url-input"
-              className="input"
-              placeholder="http://127.0.0.1:5173 或 https://sit-ide..."
-              value={ideUrlInput}
-              onChange={(e) => setIdeUrlInput(e.target.value)}
-            />
-          </div>
-          <div className="field-inline">
-            <label htmlFor="app-url-input">App URL</label>
-            <input
-              id="app-url-input"
-              className="input"
-              placeholder="http://127.0.0.1:3000 或 https://sit-app..."
-              value={appUrlInput}
-              onChange={(e) => setAppUrlInput(e.target.value)}
-            />
-          </div>
-          <button type="submit" className="btn btn-primary">
-            应用并加载
-          </button>
-        </form>
-      )}
-
       {showSettings && (
         <div className="settings-drawer">
-          <div className="field-inline" style={{ maxWidth: 260 }}>
-            <label htmlFor="model-input">模型覆盖</label>
-            <input
-              id="model-input"
-              className="input"
-              placeholder="留空使用 CLI 默认模型"
-              value={model}
-              onChange={(e) => setModel(e.target.value)}
-            />
-          </div>
-
           <div className="field-inline" style={{ maxWidth: 320 }}>
             <label htmlFor="perm-select">权限档位</label>
             <select
@@ -469,12 +696,12 @@ export function App() {
           </div>
 
           <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-            {(studioState?.engines || []).map((eng) => (
+            {engines.map((eng) => (
               <span
                 key={eng.id}
                 className={`engine-badge ${eng.installed ? "ok" : "missing"}`}
               >
-                {eng.name}: {eng.installed ? eng.version || "已安装" : "未检测到"}
+                {eng.label || eng.name}: {eng.installed ? eng.version || "已安装" : "未检测到"}
               </span>
             ))}
           </div>
@@ -484,8 +711,9 @@ export function App() {
       <main className="workspace-split">
         <section className="chat-pane" style={{ width: leftWidth }}>
           <div className="chat-header">
-            <span>
-              会话: {studioState?.sessionId || "-"} · 引擎: {engine}
+            <span className="chat-header-meta">
+              会话: {studioState?.sessionId || "-"} · {currentEngineInfo?.label || engine}
+              {selectedModel ? ` (${selectedModel})` : ""}
             </span>
             <button type="button" className="btn" onClick={() => void handleReset()}>
               新建会话
@@ -497,7 +725,7 @@ export function App() {
               <div className="empty-state">
                 <h2>欢迎使用 Oasis Studio</h2>
                 <p>
-                  右侧已通过本地反向代理加载内嵌页面并自动注入 Bridge。直接在此输入需求，Agent 将通过内置 MCP 实时操作画布与接口。
+                  右侧已通过本地反向代理加载内嵌页面并自动注入 Bridge。直接在下方选择引擎与模型并输入需求，Agent 将通过内置 MCP 实时操作画布与接口。
                 </p>
               </div>
             )}
@@ -514,14 +742,17 @@ export function App() {
                 }`}
               >
                 <div className="msg-role">
-                  <span>
-                    {msg.role === "user"
-                      ? "你"
-                      : msg.role === "error"
-                        ? "错误"
-                        : engine === "codex"
-                          ? "Codex"
-                          : "Claude Code"}
+                  <span className="msg-role-left">
+                    <span>
+                      {msg.role === "user"
+                        ? "你"
+                        : msg.role === "error"
+                          ? "错误"
+                          : msg.engineLabel || msg.engine || "Agent"}
+                    </span>
+                    {msg.role === "assistant" && msg.model && (
+                      <span className="msg-meta-tag">{msg.model}</span>
+                    )}
                   </span>
                   {msg.durationMs !== undefined && (
                     <span>{(msg.durationMs / 1000).toFixed(1)}s</span>
@@ -609,11 +840,51 @@ export function App() {
               }}
             />
             <div className="composer-actions">
-              <span className="composer-hint">
-                {permissionProfile === "safe"
-                  ? "安全模式（只读 + MCP）"
-                  : "默认模式（工作区写入 + MCP 放行）"}
-              </span>
+              <div className="composer-selectors">
+                <select
+                  aria-label="选择 Agent 引擎"
+                  data-testid="engine-select"
+                  className="select composer-select"
+                  value={engine}
+                  disabled={isRunning}
+                  onChange={(e) => handleEngineChange(e.target.value)}
+                >
+                  {engines.map((eng) => (
+                    <option key={eng.id} value={eng.id}>
+                      {eng.label || eng.name} {eng.installed ? "✓" : "(未安装)"}
+                    </option>
+                  ))}
+                </select>
+
+                <select
+                  aria-label="选择模型"
+                  data-testid="model-select"
+                  className="select composer-model-select"
+                  value={customModelMode ? CUSTOM_MODEL_SENTINEL : selectedModel}
+                  disabled={isRunning}
+                  onChange={(e) => handleModelSelectChange(e.target.value)}
+                >
+                  {currentModelOptions.map((opt) => (
+                    <option key={opt.id} value={opt.id}>
+                      {opt.label}
+                    </option>
+                  ))}
+                  <option value={CUSTOM_MODEL_SENTINEL}>自定义模型...</option>
+                </select>
+
+                {customModelMode && (
+                  <input
+                    aria-label="自定义模型 ID"
+                    data-testid="custom-model-input"
+                    className="input custom-model-input"
+                    placeholder="输入模型 ID"
+                    value={customModelInput}
+                    disabled={isRunning}
+                    onChange={(e) => setCustomModelInput(e.target.value)}
+                  />
+                )}
+              </div>
+
               <div style={{ display: "flex", gap: 8 }}>
                 {isRunning ? (
                   <button
@@ -627,6 +898,7 @@ export function App() {
                   <button
                     type="button"
                     className="btn btn-primary"
+                    data-testid="send-btn"
                     disabled={!promptInput.trim()}
                     onClick={() => void handleSend()}
                   >
@@ -677,19 +949,222 @@ export function App() {
                   ref={ideIframeRef}
                   src={ideIframeSrc}
                   className={`preview-iframe ${activeSlot !== "ide" ? "hidden" : ""}`}
-                  title="Oasis IDE 内嵌视图"
+                  aria-label="Oasis IDE 内嵌视图"
                 />
                 <iframe
                   ref={appIframeRef}
                   src={appIframeSrc}
                   className={`preview-iframe ${activeSlot !== "app" ? "hidden" : ""}`}
-                  title="Oasis App 内嵌视图"
+                  aria-label="Oasis App 内嵌视图"
                 />
               </>
             )}
           </div>
         </section>
       </main>
+
+      {showEnvModal && (
+        <div
+          className="modal-backdrop"
+          role="presentation"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setShowEnvModal(false);
+          }}
+        >
+          <div
+            className="modal-dialog"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="env-modal-title"
+            data-testid="env-modal"
+          >
+            <div className="modal-header">
+              <h2 id="env-modal-title" className="modal-title">
+                环境管理
+              </h2>
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={() => setShowEnvModal(false)}
+              >
+                关闭
+              </button>
+            </div>
+
+            <div className="env-modal-body">
+              <aside className="env-list-pane">
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  data-testid="env-new-btn"
+                  onClick={() => {
+                    setEnvModalError("");
+                    setEnvDraft({
+                      id: null,
+                      name: "",
+                      ideUrl: "",
+                      appUrl: "",
+                      description: "",
+                    });
+                  }}
+                >
+                  + 新增环境
+                </button>
+
+                <div className="env-list-items">
+                  {environments.map((env) => {
+                    const isActive = env.id === activeEnvId;
+                    const isSelected = envDraft.id === env.id;
+                    return (
+                      <div
+                        key={env.id}
+                        className={`env-list-item ${isSelected ? "selected" : ""}`}
+                        onClick={() => {
+                          setEnvModalError("");
+                          setEnvDraft({
+                            id: env.id,
+                            name: env.name,
+                            ideUrl: env.ideUrl,
+                            appUrl: env.appUrl,
+                            description: env.description || "",
+                          });
+                        }}
+                      >
+                        <div className="env-item-top">
+                          <span className="env-item-name">{env.name}</span>
+                          {isActive && <span className="env-active-tag">当前</span>}
+                        </div>
+                        <div className="env-item-actions">
+                          {!isActive && (
+                            <button
+                              type="button"
+                              className="btn btn-sm"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                void handleActivateEnv(env.id);
+                              }}
+                            >
+                              设为当前
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            className="btn btn-sm"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              void handleDuplicateEnv(env);
+                            }}
+                          >
+                            复制
+                          </button>
+                          <button
+                            type="button"
+                            className="btn btn-sm btn-danger"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              void handleDeleteEnv(env.id);
+                            }}
+                          >
+                            删除
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </aside>
+
+              <div className="env-form-pane">
+                {envModalError && <div className="form-error">{envModalError}</div>}
+
+                <div className="form-field">
+                  <label htmlFor="env-name-input">环境名称</label>
+                  <input
+                    id="env-name-input"
+                    data-testid="env-name-input"
+                    className="input"
+                    placeholder="例如：本地开发 / SIT 测试环境 / 生产只读"
+                    value={envDraft.name}
+                    onChange={(e) =>
+                      setEnvDraft((d) => ({ ...d, name: e.target.value }))
+                    }
+                  />
+                </div>
+
+                <div className="form-field">
+                  <label htmlFor="env-ide-url-input">IDE URL</label>
+                  <input
+                    id="env-ide-url-input"
+                    data-testid="env-ide-url-input"
+                    className="input"
+                    placeholder="http://127.0.0.1:5173 或 https://sit-ide..."
+                    value={envDraft.ideUrl}
+                    onChange={(e) =>
+                      setEnvDraft((d) => ({ ...d, ideUrl: e.target.value }))
+                    }
+                  />
+                </div>
+
+                <div className="form-field">
+                  <label htmlFor="env-app-url-input">App URL</label>
+                  <input
+                    id="env-app-url-input"
+                    data-testid="env-app-url-input"
+                    className="input"
+                    placeholder="http://127.0.0.1:3000 或 https://sit-app..."
+                    value={envDraft.appUrl}
+                    onChange={(e) =>
+                      setEnvDraft((d) => ({ ...d, appUrl: e.target.value }))
+                    }
+                  />
+                </div>
+
+                <div className="form-field">
+                  <label htmlFor="env-desc-input">备注（可选）</label>
+                  <input
+                    id="env-desc-input"
+                    data-testid="env-desc-input"
+                    className="input"
+                    placeholder="例如：SIT 联调专用"
+                    value={envDraft.description}
+                    onChange={(e) =>
+                      setEnvDraft((d) => ({ ...d, description: e.target.value }))
+                    }
+                  />
+                </div>
+              </div>
+            </div>
+
+            <div className="modal-footer">
+              <button
+                type="button"
+                className="btn"
+                onClick={() => setShowEnvModal(false)}
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                className="btn"
+                disabled={envSaving}
+                data-testid="env-save-btn"
+                onClick={() => void handleSaveEnvDraft(false)}
+              >
+                仅保存
+              </button>
+              <button
+                type="button"
+                className="btn btn-primary"
+                disabled={envSaving}
+                data-testid="env-save-activate-btn"
+                onClick={() => void handleSaveEnvDraft(true)}
+              >
+                保存并激活
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

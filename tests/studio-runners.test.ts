@@ -10,7 +10,17 @@ import {
   createClaudeParseState,
   parseClaudeStreamJsonLine,
 } from "../src/studio/runners/claude-code-runner.js";
-import type { AgentRunRequest } from "../src/studio/types.js";
+import {
+  buildAgyArgs,
+  createAgyParseState,
+  createAgySessionSettings,
+  parseAgyStreamJsonLine,
+} from "../src/studio/runners/agy-runner.js";
+import {
+  createDefaultEngineRegistry,
+  EngineRegistry,
+} from "../src/studio/runners/engine-registry.js";
+import type { AgentRunRequest, AgentRunner } from "../src/studio/types.js";
 
 function makeReq(overrides: Partial<AgentRunRequest> = {}): AgentRunRequest {
   return {
@@ -25,14 +35,15 @@ function makeReq(overrides: Partial<AgentRunRequest> = {}): AgentRunRequest {
 }
 
 describe("CodexRunner args & NDJSON parser", () => {
-  it("builds initial codex exec args with dynamic MCP config and sandbox profile", () => {
-    const args = buildCodexArgs(makeReq({ model: "o4-mini" }));
+  it("builds initial codex exec args with dynamic MCP config and non-interactive approval policy", () => {
+    const args = buildCodexArgs(makeReq({ model: "gpt-5.3-codex" }));
     expect(args[0]).toBe("exec");
     expect(args).toContain("--json");
     expect(args).toContain("--approve-for-me");
+    expect(args).not.toContain('approval_policy="never"');
     expect(args).not.toContain("-s");
     expect(args).toContain("-m");
-    expect(args).toContain("o4-mini");
+    expect(args).toContain("gpt-5.3-codex");
     expect(args).toContain('mcp_servers.oasis-studio.url="http://127.0.0.1:3800/mcp"');
     expect(args).toContain('mcp_servers.oasis-studio.bearer_token_env_var="OASIS_STUDIO_MCP_TOKEN"');
     expect(args[args.length - 1]).toBe("检查当前画布组件");
@@ -41,15 +52,34 @@ describe("CodexRunner args & NDJSON parser", () => {
     expect(safeInitial).toContain("-s");
     expect(safeInitial).toContain("read-only");
     expect(safeInitial).not.toContain("--approve-for-me");
+
+    const fullAutoInitial = buildCodexArgs(makeReq({ permissionProfile: "full-auto" }));
+    expect(fullAutoInitial).toContain("--dangerously-bypass-approvals-and-sandbox");
   });
 
-  it("builds resume args and safe read-only sandbox", () => {
-    const args = buildCodexArgs(
+  it("builds resume args with bypass approval flag, MCP config, and model passthrough", () => {
+    const resumeDefault = buildCodexArgs(
+      makeReq({ engineSessionId: "thread-abc", model: "gpt-5.3-codex" })
+    );
+    expect(resumeDefault.slice(0, 4)).toEqual(["exec", "resume", "thread-abc", "检查当前画布组件"]);
+    expect(resumeDefault).toContain("--dangerously-bypass-approvals-and-sandbox");
+    expect(resumeDefault).not.toContain('approval_policy="never"');
+    expect(resumeDefault).toContain('mcp_servers.oasis-studio.url="http://127.0.0.1:3800/mcp"');
+    expect(resumeDefault).toContain('mcp_servers.oasis-studio.bearer_token_env_var="OASIS_STUDIO_MCP_TOKEN"');
+    expect(resumeDefault).toContain("-m");
+    expect(resumeDefault).toContain("gpt-5.3-codex");
+    expect(resumeDefault).not.toContain("--approve-for-me");
+
+    const resumeSafe = buildCodexArgs(
       makeReq({ engineSessionId: "thread-abc", permissionProfile: "safe" })
     );
-    expect(args.slice(0, 4)).toEqual(["exec", "resume", "thread-abc", "检查当前画布组件"]);
-    expect(args).toContain('sandbox_mode="read-only"');
-    expect(args).not.toContain("--approve-for-me");
+    expect(resumeSafe).toContain('sandbox_mode="read-only"');
+
+    const resumeFullAuto = buildCodexArgs(
+      makeReq({ engineSessionId: "thread-abc", permissionProfile: "full-auto" })
+    );
+    expect(resumeFullAuto).toContain("--dangerously-bypass-approvals-and-sandbox");
+    expect(resumeFullAuto).toContain('mcp_servers.oasis-studio.url="http://127.0.0.1:3800/mcp"');
   });
 
   it("parses codex JSONL events into normalized StudioAgentEvent stream", () => {
@@ -218,5 +248,170 @@ describe("ClaudeCodeRunner args & stream-json parser", () => {
       durationMs: 820,
       engineSessionId: "cl-42",
     });
+  });
+});
+
+describe("AgyRunner args & stream-json parser", () => {
+  it("builds session settings and CLI args for initial turn, resume, model, and profiles", () => {
+    const req = makeReq({ model: "gemini-4-neon-medium" });
+    const settings = createAgySessionSettings(req) as any;
+    expect(settings.agentMode).toBe("accept-edits");
+    expect(settings.mcpServers).toBeUndefined();
+
+    const args = buildAgyArgs(req, "/tmp/agy-settings.json");
+    expect(args).toContain("-p");
+    expect(args).toContain("检查当前画布组件");
+    expect(args).toContain("--output-format");
+    expect(args).toContain("stream-json");
+    expect(args).toContain("--settings");
+    expect(args).toContain("/tmp/agy-settings.json");
+    expect(args).toContain("--mode");
+    expect(args).toContain("accept-edits");
+    expect(args).toContain("--model");
+    expect(args).toContain("gemini-4-neon-medium");
+
+    const resumeArgs = buildAgyArgs(
+      makeReq({
+        engineSessionId: "conv-agy-1",
+        permissionProfile: "full-auto",
+        model: "gemini-4-carbon-high",
+      }),
+      "/tmp/agy-settings.json"
+    );
+    expect(resumeArgs).toContain("--conversation");
+    expect(resumeArgs).toContain("conv-agy-1");
+    expect(resumeArgs).toContain("--dangerously-skip-permissions");
+    expect(resumeArgs).toContain("gemini-4-carbon-high");
+  });
+
+  it("parses agy stream-json NDJSON into normalized StudioAgentEvent stream", () => {
+    const state = createAgyParseState("sess-agy");
+
+    const initEv = parseAgyStreamJsonLine(
+      JSON.stringify({
+        event: "init",
+        conversation_id: "conv-123",
+        init: { model: "gemini-4-neon-low", cwd: "/tmp" },
+      }),
+      state
+    );
+    expect(initEv[0]).toMatchObject({
+      type: "session_init",
+      engine: "agy",
+      engineSessionId: "conv-123",
+      model: "gemini-4-neon-low",
+    });
+
+    const stepEv = parseAgyStreamJsonLine(
+      JSON.stringify({
+        event: "step_update",
+        step_update: {
+          conversation_id: "conv-123",
+          step_index: 1,
+          state: "DONE",
+          step_type: "agent_response",
+          thinking_delta: "先分析需求",
+          text_delta: "已完成",
+        },
+      }),
+      state
+    );
+    expect(stepEv).toEqual([
+      { type: "thinking_delta", sessionId: "sess-agy", text: "先分析需求" },
+      { type: "text_delta", sessionId: "sess-agy", text: "已完成" },
+    ]);
+
+    const toolEv = parseAgyStreamJsonLine(
+      JSON.stringify({
+        event: "step_update",
+        step_update: {
+          conversation_id: "conv-123",
+          step_index: 2,
+          state: "DONE",
+          step_type: "tool_call",
+          tool_call_id: "tc-1",
+          tool_name: "inspect_ui_tree",
+          arguments: { depth: 1 },
+          output: { count: 2 },
+          duration_seconds: 0.42,
+        },
+      }),
+      state
+    );
+    expect(toolEv[0]).toMatchObject({
+      type: "tool_start",
+      callId: "tc-1",
+      toolName: "inspect_ui_tree",
+    });
+    expect(toolEv[1]).toMatchObject({
+      type: "tool_result",
+      callId: "tc-1",
+      ok: true,
+      durationMs: 420,
+    });
+
+    const resultEv = parseAgyStreamJsonLine(
+      JSON.stringify({
+        event: "result",
+        result: {
+          conversation_id: "conv-123",
+          status: "SUCCESS",
+          response: "已完成",
+          duration_seconds: 1.5,
+          usage: { input_tokens: 100, output_tokens: 12 },
+        },
+      }),
+      state
+    );
+    expect(resultEv).toHaveLength(1);
+    expect(resultEv[0]).toMatchObject({
+      type: "turn_complete",
+      status: "ok",
+      durationMs: 1500,
+      engineSessionId: "conv-123",
+    });
+  });
+});
+
+describe("EngineRegistry extensibility", () => {
+  it("registers codex, claude-code, and agy by default and allows zero-invasive plugin registration", async () => {
+    const reg = createDefaultEngineRegistry();
+    expect(reg.list().map((d) => d.id)).toEqual(["codex", "claude-code", "agy"]);
+    expect(reg.get("agy")?.models.length).toBeGreaterThan(0);
+
+    const customReg = new EngineRegistry();
+    let createdCount = 0;
+    const fakeRunner: AgentRunner = {
+      id: "opencode",
+      displayName: "OpenCode",
+      probe: async () => ({ id: "opencode", name: "OpenCode", installed: true, version: "1.0.0" }),
+      runTurn: async () => ({ engineSessionId: "oc-1" }),
+    };
+    customReg.register({
+      id: "opencode",
+      label: "OpenCode",
+      description: "Custom OpenCode engine",
+      models: [{ id: "qwen-coder-3", label: "Qwen Coder 3", default: true }],
+      defaultModel: "qwen-coder-3",
+      supportsMcp: true,
+      detect: async () => ({ installed: true, version: "1.0.0" }),
+      createRunner: () => {
+        createdCount++;
+        return fakeRunner;
+      },
+    });
+
+    const probed = await customReg.probeAll();
+    expect(probed).toHaveLength(1);
+    expect(probed[0]).toMatchObject({
+      id: "opencode",
+      label: "OpenCode",
+      installed: true,
+      version: "1.0.0",
+      defaultModel: "qwen-coder-3",
+    });
+    expect(customReg.getRunner("opencode")).toBe(fakeRunner);
+    expect(customReg.getRunner("opencode")).toBe(fakeRunner);
+    expect(createdCount).toBe(1);
   });
 });

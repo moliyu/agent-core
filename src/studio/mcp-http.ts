@@ -156,17 +156,23 @@ export class StudioMcpHttpHandler {
           _excludeTargetIds?: string[],
           overrideEditorUrl?: string
         ): Promise<PageBridge> => {
+          this.options.bridgeHub.activateSlot("ide");
           if (overrideEditorUrl) {
             await this.options.bridgeHub.openTab(overrideEditorUrl, { slot: "ide" });
+            // 切换环境 URL 会触发 iframe 重载，留出短暂窗口等待新 studio-bridge.js 握手
+            await new Promise((r) => setTimeout(r, 300));
           }
+          await this.options.bridgeHub.waitForSlotConnected("ide", 12000);
           return this.options.bridgeHub.createPageBridge("ide");
         };
 
         const getOrInitEditor = async (): Promise<OasisEditorBridge> => {
+          this.options.bridgeHub.activateSlot("ide");
+          await this.options.bridgeHub.waitForSlotConnected("ide", 8000);
           const pageBridge = this.options.bridgeHub.createPageBridge("ide");
           const editor = new OasisEditorBridge(pageBridge);
           try {
-            await editor.waitForReady(3500);
+            await editor.waitForReady(5000);
             return editor;
           } catch {
             if (
@@ -212,6 +218,7 @@ export class StudioMcpHttpHandler {
               validatedArgs?.targetId,
               validatedArgs?.urlMatch
             );
+            await this.options.bridgeHub.waitForSlotConnected(slotId, 8000);
             const pageBridge = this.options.bridgeHub.createPageBridge(slotId);
             result = await tool.execute(new OasisEditorBridge(pageBridge), validatedArgs, {
               workspace,

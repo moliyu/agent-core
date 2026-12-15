@@ -1,4 +1,5 @@
 export * from "./types.js";
+export * from "./env-store.js";
 export * from "./bridge-script.js";
 export * from "./bridge-hub.js";
 export * from "./approval-gate.js";

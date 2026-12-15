@@ -44,6 +44,7 @@ export class StudioBridgeHub implements StudioBridgeRpcInvoker, BrowserSessionPr
   public readonly kind = "studio" as const;
   private slots = new Map<StudioSlotId, SlotRecord>();
   private pending = new Map<string, PendingRpc>();
+  private connectWaiters = new Map<StudioSlotId, Set<() => void>>();
   private rpcSeq = 0;
 
   constructor(private readonly callbacks: StudioBridgeHubCallbacks = {}) {}
@@ -159,6 +160,54 @@ export class StudioBridgeHub implements StudioBridgeRpcInvoker, BrowserSessionPr
     });
 
     this.notifyStateChange();
+    const waiters = this.connectWaiters.get(slotId);
+    if (waiters && waiters.size > 0) {
+      this.connectWaiters.delete(slotId);
+      for (const resolve of waiters) {
+        try {
+          resolve();
+        } catch {
+          // ignore
+        }
+      }
+    }
+  }
+
+  /**
+   * 等待指定槽位的内嵌页面建立 studio-bridge.js WebSocket 连接（兼容冷启动或刚切环境时的 iframe 重载）。
+   */
+  public async waitForSlotConnected(
+    slotId: StudioSlotId,
+    timeoutMs = 12000
+  ): Promise<boolean> {
+    const slot = this.slots.get(slotId);
+    if (!slot) return false;
+    if (slot.ws && slot.ws.readyState === 1 && slot.connected) {
+      return true;
+    }
+    return new Promise<boolean>((resolve) => {
+      let settled = false;
+      const done = (ok: boolean) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        const set = this.connectWaiters.get(slotId);
+        if (set) {
+          set.delete(onConnect);
+          if (set.size === 0) this.connectWaiters.delete(slotId);
+        }
+        resolve(ok);
+      };
+      const onConnect = () => done(true);
+      const timer = setTimeout(() => done(false), Math.max(200, timeoutMs));
+      timer.unref?.();
+      let set = this.connectWaiters.get(slotId);
+      if (!set) {
+        set = new Set();
+        this.connectWaiters.set(slotId, set);
+      }
+      set.add(onConnect);
+    });
   }
 
   public getSlotInfo(
