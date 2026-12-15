@@ -53,6 +53,27 @@ export interface PendingApprovalItem {
   createdAt: number;
 }
 
+export interface StudioSessionSummary {
+  id: string;
+  title: string;
+  engine: AgentEngineId;
+  model?: string;
+  messageCount: number;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface StudioSessionRecord {
+  id: string;
+  title: string;
+  engine: AgentEngineId;
+  model?: string;
+  engineSessionId?: string;
+  createdAt: number;
+  updatedAt: number;
+  messages: ChatTurnMessage[];
+}
+
 export interface StudioStatePayload {
   host: string;
   port: number;
@@ -65,6 +86,7 @@ export interface StudioStatePayload {
   activeSlot: StudioSlotId;
   workspaceDir: string;
   sessionId: string;
+  sessions?: StudioSessionSummary[];
   running: boolean;
   slots: StudioSlotSnapshot[];
   engines: AgentProbeResult[];

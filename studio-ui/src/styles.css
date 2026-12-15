@@ -254,6 +254,7 @@ textarea:focus-visible {
 }
 
 .chat-header {
+  position: relative;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -285,14 +286,145 @@ textarea:focus-visible {
 .chat-engine-select {
   flex: 1;
   min-width: 0;
-  max-width: 220px;
+  max-width: 190px;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
+.chat-header-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.chat-history-btn,
 .chat-reset-btn {
   flex-shrink: 0;
   white-space: nowrap;
+  padding: 4px 8px;
+}
+
+.session-popover {
+  position: absolute;
+  top: calc(100% + 4px);
+  right: 12px;
+  width: 300px;
+  max-width: calc(100% - 24px);
+  max-height: 360px;
+  overflow-y: auto;
+  padding: 8px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-default);
+  background: var(--bg-subtle);
+  box-shadow: var(--shadow-overlay);
+  z-index: 40;
+}
+
+.session-empty {
+  padding: 12px 8px;
+  text-align: center;
+  color: var(--fg-muted);
+  font-size: 12px;
+}
+
+.session-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.session-item {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  padding: 2px;
+}
+
+.session-item:hover {
+  background: var(--bg-hover);
+  border-color: var(--border-default);
+}
+
+.session-item.active {
+  background: rgba(31, 111, 235, 0.14);
+  border-color: rgba(88, 166, 255, 0.45);
+}
+
+.session-item-main {
+  flex: 1;
+  min-width: 0;
+  min-height: 36px;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: center;
+  gap: 2px;
+  padding: 4px 8px;
+  border: none;
+  background: transparent;
+  color: var(--fg-default);
+  text-align: left;
+  cursor: pointer;
+  border-radius: 4px;
+}
+
+.session-item-title-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  min-width: 0;
+}
+
+.session-item-title {
+  flex: 1;
+  min-width: 0;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--fg-default);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.session-active-badge {
+  flex-shrink: 0;
+  padding: 0 6px;
+  border-radius: 999px;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--accent-fg);
+  background: rgba(88, 166, 255, 0.14);
+  border: 1px solid rgba(88, 166, 255, 0.4);
+}
+
+.session-item-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12px;
+  color: var(--fg-muted);
+}
+
+.session-delete-btn {
+  flex-shrink: 0;
+  min-width: 24px;
+  min-height: 24px;
+  padding: 0 6px;
+  border-color: transparent;
+  background: transparent;
+  color: var(--fg-muted);
+  font-size: 14px;
+  line-height: 1;
+}
+
+.session-delete-btn:hover:not(:disabled) {
+  background: var(--danger-subtle);
+  border-color: var(--danger-fg);
+  color: var(--danger-fg);
 }
 
 .chat-messages {

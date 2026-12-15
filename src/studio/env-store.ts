@@ -19,8 +19,16 @@ export interface StudioEnvironmentStoreOptions {
   startupAppUrl?: string;
 }
 
+export function resolveStudioHomeDir(): string {
+  const fromEnv = typeof process.env.OASIS_STUDIO_HOME === "string" ? process.env.OASIS_STUDIO_HOME.trim() : "";
+  if (fromEnv) {
+    return path.resolve(fromEnv);
+  }
+  return path.join(os.homedir(), ".oasis-studio");
+}
+
 export function resolveDefaultEnvironmentStorePath(): string {
-  return path.join(os.homedir(), ".oasis-studio", "environments.json");
+  return path.join(resolveStudioHomeDir(), "environments.json");
 }
 
 function normalizeUrl(url: unknown): string {

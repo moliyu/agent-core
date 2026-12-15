@@ -10,7 +10,11 @@ import { setActiveBrowserSessionProvider } from "../bridge/page-transport.js";
 import { WorkspaceContext } from "../workspace/context.js";
 import { StudioApprovalGate } from "./approval-gate.js";
 import { StudioBridgeHub } from "./bridge-hub.js";
-import { StudioEnvironmentStore } from "./env-store.js";
+import {
+  buildStudioContextSnapshot,
+  prependStudioContext,
+} from "./context-snapshot.js";
+import { StudioEnvironmentStore, resolveStudioHomeDir } from "./env-store.js";
 import { StudioMcpHttpHandler } from "./mcp-http.js";
 import {
   STUDIO_UPSTREAM_PREFIX,
@@ -21,12 +25,15 @@ import {
   createDefaultEngineRegistry,
   EngineRegistry,
 } from "./runners/index.js";
+import { StudioSessionStore } from "./session-store.js";
 import type {
   AgentEngineId,
   AgentProbeResult,
   AgentRunner,
   PermissionProfile,
+  PersistedChatMessage,
   StudioAgentEvent,
+  StudioSessionRecord,
   StudioSlotId,
 } from "./types.js";
 
@@ -43,6 +50,7 @@ export interface StudioServerOptions {
   workspaceDir?: string;
   staticUiDir?: string;
   envStorePath?: string;
+  sessionsDir?: string;
   engineRegistry?: EngineRegistry;
   runners?: Record<AgentEngineId, AgentRunner>;
 }
@@ -59,10 +67,11 @@ export interface StudioStartResult {
   mcpToken: string;
   workspaceDir: string;
   envStorePath: string;
+  sessionsDir: string;
 }
 
 export function resolveDefaultStudioWorkspaceDir(): string {
-  return path.join(os.homedir(), ".oasis-studio", "workspace");
+  return path.join(resolveStudioHomeDir(), "workspace");
 }
 
 export function resolveStudioWorkspaceDir(
@@ -209,6 +218,7 @@ export class StudioServer {
   private readonly mcpToken: string;
   private readonly engineRegistry: EngineRegistry;
   private readonly envStore: StudioEnvironmentStore;
+  private readonly sessionStore: StudioSessionStore;
 
   private httpServer: http.Server | null = null;
   private wss: WebSocketServer | null = null;
@@ -278,6 +288,20 @@ export class StudioServer {
       this.engineRegistry = reg;
     } else {
       this.engineRegistry = createDefaultEngineRegistry();
+    }
+
+    const defaultEngine = this.engineRegistry.list()[0]?.id || "codex";
+    this.sessionStore = new StudioSessionStore({
+      sessionsDir: options.sessionsDir,
+      defaultEngine,
+    });
+    const recentSession = this.sessionStore.getMostRecentSession();
+    if (recentSession) {
+      this.sessionId = recentSession.id;
+      this.restoreEngineSessionsFromRecord(recentSession);
+    } else {
+      const initialSession = this.sessionStore.createSession({ engine: defaultEngine });
+      this.sessionId = initialSession.id;
     }
 
     this.approvalGate = new StudioApprovalGate((ev) => {
@@ -429,7 +453,37 @@ export class StudioServer {
       mcpToken: this.mcpToken,
       workspaceDir: this.workspaceDir,
       envStorePath: this.envStore.storagePath,
+      sessionsDir: this.sessionStore.sessionsDir,
     };
+  }
+
+  private restoreEngineSessionsFromRecord(record: StudioSessionRecord): void {
+    this.engineSessionIds.clear();
+    if (record.engineSessionIds) {
+      for (const [eng, sid] of Object.entries(record.engineSessionIds)) {
+        if (sid) this.engineSessionIds.set(eng, sid);
+      }
+    }
+    if (record.engineSessionId && !this.engineSessionIds.has(record.engine)) {
+      this.engineSessionIds.set(record.engine, record.engineSessionId);
+    }
+  }
+
+  private createAndActivateNewSession(engine?: AgentEngineId, model?: string): StudioSessionRecord {
+    if (this.activeTurn) {
+      this.activeTurn.abortController.abort();
+      this.activeTurn = null;
+    }
+    this.approvalGate.abortAll("已新建会话");
+    const defaultEngine = engine?.trim() || this.engineRegistry.list()[0]?.id || "codex";
+    const created = this.sessionStore.createSession({
+      engine: defaultEngine,
+      model: model?.trim() || undefined,
+    });
+    this.sessionId = created.id;
+    this.engineSessionIds.clear();
+    this.broadcastState();
+    return created;
   }
 
   private syncProxyTokens(ideToken: string, appToken: string): void {
@@ -480,11 +534,16 @@ export class StudioServer {
       activeSlot: this.activeSlot,
       workspaceDir: this.workspaceDir,
       sessionId: this.sessionId,
+      sessions: this.sessionStore.listSummaries(),
       running: Boolean(this.activeTurn),
       slots: this.bridgeHub.getSnapshots(),
       engines: this.cachedEngines || fallbackEngines,
       pendingApprovals: this.approvalGate.listPending(),
     };
+  }
+
+  public getSessionStore(): StudioSessionStore {
+    return this.sessionStore;
   }
 
   public async probeEngines(force = false): Promise<AgentProbeResult[]> {
@@ -904,6 +963,87 @@ export class StudioServer {
         return;
       }
 
+      if (method === "GET" && pathname === "/api/sessions") {
+        sendJson(res, 200, {
+          activeSessionId: this.sessionId,
+          sessions: this.sessionStore.listSummaries(),
+        });
+        return;
+      }
+
+      if (method === "POST" && pathname === "/api/sessions/new") {
+        const body = await readJsonBody(req).catch(() => ({}));
+        const created = this.createAndActivateNewSession(
+          typeof body.engine === "string" ? body.engine : undefined,
+          typeof body.model === "string" ? body.model : undefined
+        );
+        sendJson(res, 201, {
+          ok: true,
+          sessionId: created.id,
+          session: created,
+          activeSessionId: this.sessionId,
+          sessions: this.sessionStore.listSummaries(),
+        });
+        return;
+      }
+
+      const sessionItemMatch = pathname.match(/^\/api\/sessions\/([^/]+)$/);
+      if (sessionItemMatch) {
+        const targetId = decodeURIComponent(sessionItemMatch[1]);
+        if (method === "GET") {
+          const session = this.sessionStore.getSession(targetId);
+          if (!session) {
+            sendJson(res, 404, { error: `未找到会话: ${targetId}` });
+            return;
+          }
+          if (!this.activeTurn) {
+            this.sessionId = session.id;
+            this.restoreEngineSessionsFromRecord(session);
+            this.broadcastState();
+          }
+          sendJson(res, 200, {
+            session,
+            activeSessionId: this.sessionId,
+            sessions: this.sessionStore.listSummaries(),
+          });
+          return;
+        }
+        if (method === "DELETE") {
+          if (this.activeTurn?.sessionId === targetId) {
+            this.activeTurn.abortController.abort();
+            this.activeTurn = null;
+            this.approvalGate.abortAll("当前会话已删除");
+          }
+          const deleted = this.sessionStore.deleteSession(targetId);
+          if (!deleted) {
+            sendJson(res, 404, { error: `未找到会话: ${targetId}` });
+            return;
+          }
+          if (this.sessionId === targetId) {
+            const next = this.sessionStore.getMostRecentSession();
+            if (next) {
+              this.sessionId = next.id;
+              this.restoreEngineSessionsFromRecord(next);
+            } else {
+              const fallback = this.sessionStore.createSession({
+                engine: this.engineRegistry.list()[0]?.id || "codex",
+              });
+              this.sessionId = fallback.id;
+              this.engineSessionIds.clear();
+            }
+          }
+          this.broadcastState();
+          sendJson(res, 200, {
+            ok: true,
+            deletedId: targetId,
+            activeSessionId: this.sessionId,
+            activeSession: this.sessionStore.getSession(this.sessionId),
+            sessions: this.sessionStore.listSummaries(),
+          });
+          return;
+        }
+      }
+
       if (method === "POST" && pathname === "/api/chat/stop") {
         if (this.activeTurn) {
           this.activeTurn.abortController.abort();
@@ -914,15 +1054,13 @@ export class StudioServer {
       }
 
       if (method === "POST" && pathname === "/api/chat/reset") {
-        if (this.activeTurn) {
-          this.activeTurn.abortController.abort();
-          this.activeTurn = null;
-        }
-        this.approvalGate.abortAll("已新建会话");
-        this.sessionId = `sess-${crypto.randomBytes(6).toString("hex")}`;
-        this.engineSessionIds.clear();
-        this.broadcastState();
-        sendJson(res, 200, { ok: true, sessionId: this.sessionId });
+        const created = this.createAndActivateNewSession();
+        sendJson(res, 200, {
+          ok: true,
+          sessionId: created.id,
+          session: created,
+          sessions: this.sessionStore.listSummaries(),
+        });
         return;
       }
 
@@ -948,6 +1086,8 @@ export class StudioServer {
           return;
         }
         const engine = requestedEngine;
+        const engineDescriptor = this.engineRegistry.get(engine);
+        const engineLabel = engineDescriptor?.label || runner.displayName || engine;
 
         const permissionProfile: PermissionProfile =
           body.permissionProfile === "safe" || body.permissionProfile === "full-auto"
@@ -960,21 +1100,63 @@ export class StudioServer {
           typeof body.sessionId === "string" && body.sessionId.trim()
             ? body.sessionId.trim()
             : this.sessionId;
+        const switchingSession = sessionId !== this.sessionId;
         this.sessionId = sessionId;
+        const sessionRecord = this.sessionStore.ensureSession(sessionId, { engine, model });
+        if (switchingSession) {
+          this.restoreEngineSessionsFromRecord(sessionRecord);
+        }
+        this.sessionStore.updateSessionMeta(sessionId, { engine, model });
+        // 持久化仅保存用户原始提问，绝不混入 <studio_context>
+        this.sessionStore.appendMessage(sessionId, {
+          id: `user-${Date.now()}-${crypto.randomBytes(3).toString("hex")}`,
+          role: "user",
+          text: prompt,
+          createdAt: Date.now(),
+        });
 
         const abortController = new AbortController();
         this.activeTurn = { sessionId, abortController };
         this.broadcastState();
 
         const mcpUrl = `http://127.0.0.1:${this.boundPort}/mcp`;
-        const engineSessionId = this.engineSessionIds.get(engine);
+        const engineSessionId =
+          this.engineSessionIds.get(engine) ||
+          sessionRecord.engineSessionIds?.[engine] ||
+          (sessionRecord.engine === engine ? sessionRecord.engineSessionId : undefined);
+        const slotAtSend = this.activeSlot;
 
-        void runner
-          .runTurn(
+        let assistantMsg: PersistedChatMessage | null = null;
+        const ensureAssistantRecord = (): PersistedChatMessage => {
+          if (!assistantMsg) {
+            assistantMsg = {
+              id: `asst-${Date.now()}-${crypto.randomBytes(3).toString("hex")}`,
+              role: "assistant",
+              text: "",
+              thinking: "",
+              tools: [],
+              status: "streaming",
+              engine,
+              engineLabel,
+              model,
+              createdAt: Date.now(),
+            };
+          }
+          return assistantMsg;
+        };
+
+        void (async () => {
+          const contextBlock = await buildStudioContextSnapshot({
+            activeSlot: slotAtSend,
+            bridgeHub: this.bridgeHub,
+          }).catch(() => "");
+          const runnerPrompt = prependStudioContext(prompt, contextBlock);
+
+          return await runner.runTurn(
             {
               sessionId,
               engineSessionId,
-              prompt,
+              prompt: runnerPrompt,
               cwd: this.workspaceDir,
               model,
               mcpEndpoint: { url: mcpUrl, token: this.mcpToken },
@@ -982,30 +1164,105 @@ export class StudioServer {
               signal: abortController.signal,
             },
             (ev: StudioAgentEvent) => {
-              if (ev.type === "session_init" && ev.engineSessionId) {
-                this.engineSessionIds.set(engine, ev.engineSessionId);
+              if (ev.type === "session_init") {
+                if (ev.engineSessionId) {
+                  this.engineSessionIds.set(engine, ev.engineSessionId);
+                }
+                this.sessionStore.updateSessionMeta(sessionId, {
+                  engine,
+                  model: ev.model || model,
+                  engineSessionId: ev.engineSessionId,
+                });
+                if (ev.model && assistantMsg) {
+                  assistantMsg.model = ev.model;
+                }
+              } else if (ev.type === "thinking_delta") {
+                const rec = ensureAssistantRecord();
+                rec.thinking = (rec.thinking || "") + String(ev.text || "");
+              } else if (ev.type === "text_delta") {
+                const rec = ensureAssistantRecord();
+                rec.text += String(ev.text || "");
+              } else if (ev.type === "tool_start") {
+                const rec = ensureAssistantRecord();
+                if (!rec.tools) rec.tools = [];
+                if (!rec.tools.some((t) => t.callId === ev.callId)) {
+                  rec.tools.push({
+                    callId: ev.callId,
+                    toolName: ev.toolName,
+                    args: ev.args,
+                    status: "running",
+                    startedAt: ev.startedAt || Date.now(),
+                  });
+                }
+              } else if (ev.type === "tool_result") {
+                const rec = ensureAssistantRecord();
+                if (!rec.tools) rec.tools = [];
+                const targetTool = rec.tools.find((t) => t.callId === ev.callId);
+                if (targetTool) {
+                  targetTool.status = ev.ok ? "ok" : "error";
+                  targetTool.durationMs = ev.durationMs;
+                  targetTool.summary = ev.summary;
+                }
+                this.sessionStore.upsertMessage(sessionId, rec);
+              } else if (ev.type === "error") {
+                this.sessionStore.appendMessage(sessionId, {
+                  id: `err-${Date.now()}-${crypto.randomBytes(3).toString("hex")}`,
+                  role: "error",
+                  text: String(ev.message || "执行出错"),
+                  createdAt: Date.now(),
+                });
+              } else if (ev.type === "turn_complete") {
+                if (ev.engineSessionId) {
+                  this.engineSessionIds.set(engine, ev.engineSessionId);
+                  this.sessionStore.updateSessionMeta(sessionId, {
+                    engine,
+                    engineSessionId: ev.engineSessionId,
+                  });
+                }
+                if (assistantMsg) {
+                  assistantMsg.status = ev.status === "ok" ? "done" : ev.status;
+                  assistantMsg.durationMs = ev.durationMs;
+                  this.sessionStore.upsertMessage(sessionId, assistantMsg);
+                }
               }
+
               this.broadcastUi({ type: "agent_event", event: ev });
             }
-          )
+          );
+        })()
           .then((resTurn) => {
             if (resTurn?.engineSessionId) {
               this.engineSessionIds.set(engine, resTurn.engineSessionId);
+              this.sessionStore.updateSessionMeta(sessionId, {
+                engine,
+                engineSessionId: resTurn.engineSessionId,
+              });
             }
           })
           .catch((err) => {
+            const errMsg = err?.message || String(err);
+            this.sessionStore.appendMessage(sessionId, {
+              id: `err-${Date.now()}-${crypto.randomBytes(3).toString("hex")}`,
+              role: "error",
+              text: errMsg,
+              createdAt: Date.now(),
+            });
             this.broadcastUi({
               type: "agent_event",
               event: {
                 type: "error",
                 sessionId,
                 code: "runner_exception",
-                message: err?.message || String(err),
+                message: errMsg,
                 recoverable: true,
               },
             });
           })
           .finally(() => {
+            if (assistantMsg && assistantMsg.status === "streaming") {
+              assistantMsg.status = abortController.signal.aborted ? "aborted" : "done";
+              this.sessionStore.upsertMessage(sessionId, assistantMsg);
+            }
             if (this.activeTurn?.abortController === abortController) {
               this.activeTurn = null;
             }

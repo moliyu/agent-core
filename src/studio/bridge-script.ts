@@ -523,6 +523,84 @@ export function buildStudioBridgeScript(options: {
     }
   }
 
+  var pendingConsoleErrors = [];
+
+  function formatConsoleArg(arg) {
+    if (arg == null) return String(arg);
+    if (typeof arg === "string") return arg;
+    if (arg instanceof Error) return arg.message || String(arg);
+    try {
+      return JSON.stringify(arg);
+    } catch (e) {
+      return String(arg);
+    }
+  }
+
+  function pushConsoleError(message, source) {
+    var msgText = String(message || "").replace(/\\s+/g, " ").trim();
+    if (!msgText) return;
+    if (msgText.length > 300) msgText = msgText.slice(0, 297) + "...";
+    var payload = {
+      type: "console_error",
+      slotId: SLOT_ID,
+      message: msgText,
+      source: source ? String(source).slice(0, 120) : undefined,
+      ts: Date.now(),
+    };
+    if (ws && ws.readyState === 1) {
+      try {
+        ws.send(JSON.stringify(payload));
+        return;
+      } catch (e) {}
+    }
+    pendingConsoleErrors.push(payload);
+    if (pendingConsoleErrors.length > 20) {
+      pendingConsoleErrors.shift();
+    }
+  }
+
+  function flushPendingConsoleErrors() {
+    if (!ws || ws.readyState !== 1 || pendingConsoleErrors.length === 0) return;
+    var items = pendingConsoleErrors.splice(0, pendingConsoleErrors.length);
+    for (var i = 0; i < items.length; i++) {
+      try {
+        ws.send(JSON.stringify(items[i]));
+      } catch (e) {}
+    }
+  }
+
+  function hookConsoleErrors() {
+    try {
+      if (typeof console !== "undefined" && typeof console.error === "function") {
+        var origError = console.error;
+        console.error = function () {
+          try {
+            var parts = [];
+            for (var i = 0; i < arguments.length; i++) {
+              parts.push(formatConsoleArg(arguments[i]));
+            }
+            pushConsoleError(parts.join(" "), "console.error");
+          } catch (e) {}
+          return origError.apply(console, arguments);
+        };
+      }
+      window.addEventListener("error", function (ev) {
+        try {
+          var text = (ev && ev.message) || "Uncaught error";
+          var src = ev && ev.filename ? ev.filename + (ev.lineno ? ":" + ev.lineno : "") : "window.error";
+          pushConsoleError(text, src);
+        } catch (e) {}
+      });
+      window.addEventListener("unhandledrejection", function (ev) {
+        try {
+          var reason = ev && ev.reason;
+          var text = reason instanceof Error ? reason.message || String(reason) : formatConsoleArg(reason);
+          pushConsoleError(text || "Unhandled promise rejection", "unhandledrejection");
+        } catch (e) {}
+      });
+    } catch (e) {}
+  }
+
   function connect() {
     try {
       ws = new WebSocket(resolveHubUrl());
@@ -535,6 +613,7 @@ export function buildStudioBridgeScript(options: {
       reconnectDelay = 500;
       lastStateJson = "";
       sendState(true);
+      flushPendingConsoleErrors();
     };
 
     ws.onmessage = function (ev) {
@@ -586,6 +665,7 @@ export function buildStudioBridgeScript(options: {
     window.addEventListener("hashchange", function () { sendState(false); });
   }
 
+  hookConsoleErrors();
   hookHistory();
   connect();
   setInterval(function () { sendState(false); }, 1500);

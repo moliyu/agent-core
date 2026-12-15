@@ -17,6 +17,14 @@ interface PendingRpc {
   slotId: string;
 }
 
+export interface StudioConsoleErrorEntry {
+  message: string;
+  source?: string;
+  ts: number;
+}
+
+const MAX_CONSOLE_ERRORS_PER_SLOT = 20;
+
 interface SlotRecord {
   slotId: StudioSlotId;
   token: string;
@@ -29,6 +37,7 @@ interface SlotRecord {
   bridgeReady: boolean;
   updatedAt: number;
   networkMonitor: ProxyNetworkMonitor;
+  consoleErrors: StudioConsoleErrorEntry[];
 }
 
 export interface StudioBridgeHubCallbacks {
@@ -64,6 +73,7 @@ export class StudioBridgeHub implements StudioBridgeRpcInvoker, BrowserSessionPr
       bridgeReady: existing?.bridgeReady ?? false,
       updatedAt: Date.now(),
       networkMonitor: existing?.networkMonitor ?? new ProxyNetworkMonitor(),
+      consoleErrors: existing?.consoleErrors ?? [],
     };
     this.slots.set(slotId, record);
     return token;
@@ -79,6 +89,33 @@ export class StudioBridgeHub implements StudioBridgeRpcInvoker, BrowserSessionPr
       throw new Error(`未注册的 Studio 槽位: ${slotId}`);
     }
     return slot.networkMonitor;
+  }
+
+  public recordConsoleError(
+    slotId: StudioSlotId,
+    entry: { message: string; source?: string; ts?: number }
+  ): void {
+    const slot = this.slots.get(slotId);
+    if (!slot) return;
+    const message = String(entry.message || "").replace(/\s+/g, " ").trim();
+    if (!message) return;
+    slot.consoleErrors.push({
+      message: message.length > 300 ? `${message.slice(0, 297)}...` : message,
+      source: entry.source ? String(entry.source).slice(0, 120) : undefined,
+      ts: typeof entry.ts === "number" ? entry.ts : Date.now(),
+    });
+    if (slot.consoleErrors.length > MAX_CONSOLE_ERRORS_PER_SLOT) {
+      slot.consoleErrors.splice(0, slot.consoleErrors.length - MAX_CONSOLE_ERRORS_PER_SLOT);
+    }
+  }
+
+  public getRecentConsoleErrors(
+    slotId: StudioSlotId,
+    limit = 3
+  ): StudioConsoleErrorEntry[] {
+    const slot = this.slots.get(slotId);
+    if (!slot || limit <= 0) return [];
+    return slot.consoleErrors.slice(-limit).map((e) => ({ ...e }));
   }
 
   public setSlotTargetUrl(slotId: StudioSlotId, targetUrl: string): void {
@@ -129,6 +166,15 @@ export class StudioBridgeHub implements StudioBridgeRpcInvoker, BrowserSessionPr
         slot.bridgeReady = Boolean(msg.bridgeReady);
         slot.updatedAt = Date.now();
         this.notifyStateChange();
+        return;
+      }
+
+      if (msg?.type === "console_error" && typeof msg.message === "string") {
+        this.recordConsoleError(slotId, {
+          message: msg.message,
+          source: typeof msg.source === "string" ? msg.source : undefined,
+          ts: typeof msg.ts === "number" ? msg.ts : Date.now(),
+        });
         return;
       }
 

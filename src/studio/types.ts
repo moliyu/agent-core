@@ -177,3 +177,49 @@ export interface PendingApprovalItem {
   payload?: unknown;
   createdAt: number;
 }
+
+export interface PersistedToolCall {
+  callId: string;
+  toolName: string;
+  args?: unknown;
+  status: "running" | "ok" | "error";
+  startedAt: number;
+  durationMs?: number;
+  summary?: string;
+}
+
+export interface PersistedChatMessage {
+  id: string;
+  role: "user" | "assistant" | "error";
+  text: string;
+  thinking?: string;
+  tools?: PersistedToolCall[];
+  status?: "streaming" | "done" | "aborted" | "error";
+  durationMs?: number;
+  engine?: string;
+  engineLabel?: string;
+  model?: string;
+  createdAt?: number;
+}
+
+export interface StudioSessionRecord {
+  id: string;
+  title: string;
+  engine: AgentEngineId;
+  model?: string;
+  engineSessionId?: string;
+  engineSessionIds?: Record<string, string>;
+  createdAt: number;
+  updatedAt: number;
+  messages: PersistedChatMessage[];
+}
+
+export interface StudioSessionSummary {
+  id: string;
+  title: string;
+  engine: AgentEngineId;
+  model?: string;
+  messageCount: number;
+  createdAt: number;
+  updatedAt: number;
+}

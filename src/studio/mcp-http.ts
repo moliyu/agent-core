@@ -32,15 +32,36 @@ export interface StudioMcpHttpOptions {
   }) => void;
 }
 
+/**
+ * 仅适用于外部 CDP Chrome 模式的浏览器管理类工具集合：
+ * 在 Studio 内嵌工作台模式下从 tools/list 中隐藏，且被意外调用时返回明确提示。
+ * 标准 CLI `agent-core mcp` (src/mcp/server.ts) 不受此列表影响。
+ */
+export const STUDIO_BLOCKED_CDP_TOOLS = new Set<string>([
+  "launch_browser",
+  "connect_browser",
+  "close_browser",
+  "list_tabs",
+  "open_tab",
+  "switch_tab",
+  "close_tab",
+  "login_oasis",
+  "ensure_ide_ready",
+]);
+
+export function getStudioVisibleTools<T extends { name: string }>(tools: readonly T[]): T[] {
+  return tools.filter((t) => !STUDIO_BLOCKED_CDP_TOOLS.has(t.name));
+}
+
 const STUDIO_MCP_INSTRUCTIONS = [
   "你是运行在 Oasis Studio 内嵌工作台中的低代码可视化页面编排助手。",
-  "所有浏览器操作均通过 Studio 内嵌视图与 studio-bridge.js 执行，无需启动外部 Chrome。",
-  "切换右侧 IDE/App 视图可调用 launch_browser；查看代理抓包调用 inspect_network；高危删除（confirm: true）会触发前端确认卡片等待用户确认。",
+  "所有浏览器操作均通过 Studio 内嵌视图与 studio-bridge.js 执行，无需也不要启动外部 Chrome。",
+  "右侧已直连 IDE 画布与业务/管理端视图，可直接调用 open_blank_canvas、open_page、inspect_ui_tree、inspect_page、interact_page、inspect_network 等工具操作或排查；高危删除（confirm: true）会触发前端确认卡片等待用户确认。",
 ].join("\n");
 
 /**
  * 内置 Streamable HTTP MCP 服务端：挂载在 Studio Server 的 /mcp 端点，
- * 携带独立 Bearer mcpToken 鉴权，直接将 26 个 Oasis 工具路由到 StudioBridgeHub。
+ * 携带独立 Bearer mcpToken 鉴权，直接将 Studio 可用的 Oasis 工具路由到 StudioBridgeHub。
  */
 export class StudioMcpHttpHandler {
   private sessions = new Map<
@@ -93,11 +114,11 @@ export class StudioMcpHttpHandler {
       }
     );
 
-    const allTools = [...allOasisTools];
+    const visibleTools = getStudioVisibleTools(allOasisTools);
 
     server.setRequestHandler(ListToolsRequestSchema, async () => {
       return {
-        tools: allTools.map((t) => {
+        tools: visibleTools.map((t) => {
           const jsonSchema = z.toJSONSchema(t.parameters, { target: "openapi-3.0" }) as any;
           return {
             name: t.name,
@@ -114,7 +135,18 @@ export class StudioMcpHttpHandler {
 
     server.setRequestHandler(CallToolRequestSchema, async (request) => {
       const { name, arguments: rawArgs } = request.params;
-      const tool = allTools.find((t) => t.name === name);
+      if (STUDIO_BLOCKED_CDP_TOOLS.has(name)) {
+        return {
+          isError: true,
+          content: [
+            {
+              type: "text",
+              text: `工具 [${name}] 仅适用于外部 CDP Chrome 模式，在 Oasis Studio 内嵌工作台中已禁用。右侧已直连内嵌 IDE 画布与业务/管理端页面，无需启动外部浏览器或管理 Chrome 标签页，请直接调用 open_blank_canvas、open_page、inspect_ui_tree、inspect_page、interact_page、inspect_network 等工具。`,
+            },
+          ],
+        };
+      }
+      const tool = visibleTools.find((t) => t.name === name);
       if (!tool) {
         return {
           isError: true,

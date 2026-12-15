@@ -6,11 +6,31 @@ import type {
   PendingApprovalItem,
   PermissionProfile,
   StudioEnvironment,
+  StudioSessionRecord,
+  StudioSessionSummary,
   StudioSlotId,
   StudioStatePayload,
 } from "./types";
 
 const CUSTOM_MODEL_SENTINEL = "__custom__";
+
+function formatSessionTime(ts: number): string {
+  if (!ts) return "-";
+  const diffMs = Date.now() - ts;
+  if (diffMs < 60_000) return "刚刚";
+  if (diffMs < 3_600_000) return `${Math.floor(diffMs / 60_000)}分钟前`;
+  const d = new Date(ts);
+  const now = new Date();
+  const pad = (n: number) => String(n).padStart(2, "0");
+  if (
+    d.getFullYear() === now.getFullYear() &&
+    d.getMonth() === now.getMonth() &&
+    d.getDate() === now.getDate()
+  ) {
+    return `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  }
+  return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
 
 function resolveProxyIframeUrl(_slotId: StudioSlotId, proxyPort: number): string {
   const host = window.location.hostname || "localhost";
@@ -68,6 +88,9 @@ export function App() {
   const [approvals, setApprovals] = useState<PendingApprovalItem[]>([]);
   const [promptInput, setPromptInput] = useState("");
   const [sending, setSending] = useState(false);
+  const [showSessionMenu, setShowSessionMenu] = useState(false);
+  const sessionMenuRef = useRef<HTMLDivElement | null>(null);
+  const loadedSessionIdRef = useRef<string | null>(null);
 
   const [leftWidth, setLeftWidth] = useState(430);
   const [dragging, setDragging] = useState(false);
@@ -180,6 +203,52 @@ export function App() {
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [showEnvModal]);
+
+  // 历史会话浮层：按 Escape 或点击外部关闭
+  useEffect(() => {
+    if (!showSessionMenu) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setShowSessionMenu(false);
+    };
+    const onClickOutside = (e: MouseEvent) => {
+      if (sessionMenuRef.current && !sessionMenuRef.current.contains(e.target as Node)) {
+        setShowSessionMenu(false);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    window.addEventListener("mousedown", onClickOutside);
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      window.removeEventListener("mousedown", onClickOutside);
+    };
+  }, [showSessionMenu]);
+
+  // 启动/刷新后自动从后端还原当前会话的历史消息
+  useEffect(() => {
+    const sid = studioState?.sessionId;
+    if (!sid || loadedSessionIdRef.current === sid) return;
+    loadedSessionIdRef.current = sid;
+    let cancelled = false;
+    fetch(`/api/sessions/${encodeURIComponent(sid)}`)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data: { session?: StudioSessionRecord } | null) => {
+        if (cancelled || !data?.session) return;
+        setMessages(Array.isArray(data.session.messages) ? data.session.messages : []);
+        if (data.session.engine) {
+          setEngine(data.session.engine);
+          if (data.session.model) {
+            setModelByEngine((prev) => ({
+              ...prev,
+              [data.session!.engine]: data.session!.model!,
+            }));
+          }
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [studioState?.sessionId]);
 
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
@@ -710,6 +779,7 @@ export function App() {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         prompt: text,
+        sessionId: studioState?.sessionId,
         engine,
         model: effectiveModel,
         permissionProfile,
@@ -730,10 +800,65 @@ export function App() {
   };
 
   const handleReset = async () => {
-    await fetch("/api/chat/reset", { method: "POST" });
+    const effectiveModel = selectedModel.trim() || undefined;
+    const resp = await fetch("/api/sessions/new", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ engine, model: effectiveModel }),
+    });
+    const data = resp.ok ? await resp.json().catch(() => null) : null;
+    if (data?.sessionId) {
+      loadedSessionIdRef.current = data.sessionId;
+    }
     activeAssistantIdRef.current = null;
     setMessages([]);
     setSending(false);
+    setShowSessionMenu(false);
+  };
+
+  const handleSelectSession = async (targetId: string) => {
+    if (!targetId) return;
+    setShowSessionMenu(false);
+    if (targetId === studioState?.sessionId) return;
+    const resp = await fetch(`/api/sessions/${encodeURIComponent(targetId)}`);
+    if (!resp.ok) return;
+    const data = (await resp.json().catch(() => null)) as {
+      session?: StudioSessionRecord;
+    } | null;
+    if (!data?.session) return;
+    loadedSessionIdRef.current = data.session.id;
+    activeAssistantIdRef.current = null;
+    setMessages(Array.isArray(data.session.messages) ? data.session.messages : []);
+    if (data.session.engine) {
+      setEngine(data.session.engine);
+      if (data.session.model) {
+        setModelByEngine((prev) => ({
+          ...prev,
+          [data.session!.engine]: data.session!.model!,
+        }));
+      }
+    }
+  };
+
+  const handleDeleteSession = async (targetId: string) => {
+    if (!targetId) return;
+    const resp = await fetch(`/api/sessions/${encodeURIComponent(targetId)}`, {
+      method: "DELETE",
+    });
+    if (!resp.ok) return;
+    const data = (await resp.json().catch(() => null)) as {
+      activeSession?: StudioSessionRecord;
+      activeSessionId?: string;
+    } | null;
+    if (data?.activeSession && data.activeSession.id !== loadedSessionIdRef.current) {
+      loadedSessionIdRef.current = data.activeSession.id;
+      activeAssistantIdRef.current = null;
+      setMessages(Array.isArray(data.activeSession.messages) ? data.activeSession.messages : []);
+    } else if (targetId === studioState?.sessionId && data?.activeSession) {
+      loadedSessionIdRef.current = data.activeSession.id;
+      activeAssistantIdRef.current = null;
+      setMessages(Array.isArray(data.activeSession.messages) ? data.activeSession.messages : []);
+    }
   };
 
   const handleApproval = async (approvalId: string, approved: boolean) => {
@@ -748,6 +873,8 @@ export function App() {
   };
 
   const isRunning = sending || Boolean(studioState?.running);
+  const sessions: StudioSessionSummary[] = studioState?.sessions || [];
+  const activeSessionId = studioState?.sessionId || "";
 
   return (
     <div className="studio-shell">
@@ -837,7 +964,7 @@ export function App() {
 
       <main className="workspace-split">
         <section className="chat-pane" style={{ width: leftWidth }}>
-          <div className="chat-header">
+          <div className="chat-header" ref={sessionMenuRef}>
             <div className="chat-header-engine">
               <label htmlFor="engine-select" className="chat-header-label">
                 Agent
@@ -858,13 +985,82 @@ export function App() {
                 ))}
               </select>
             </div>
-            <button
-              type="button"
-              className="btn chat-reset-btn"
-              onClick={() => void handleReset()}
-            >
-              新建会话
-            </button>
+            <div className="chat-header-actions">
+              <button
+                type="button"
+                className="btn chat-history-btn"
+                data-testid="session-history-btn"
+                aria-haspopup="dialog"
+                aria-expanded={showSessionMenu}
+                disabled={isRunning}
+                onClick={() => setShowSessionMenu((v) => !v)}
+              >
+                历史{sessions.length > 0 ? ` (${sessions.length})` : ""}
+              </button>
+              <button
+                type="button"
+                className="btn chat-reset-btn"
+                data-testid="new-session-btn"
+                onClick={() => void handleReset()}
+              >
+                新会话
+              </button>
+            </div>
+
+            {showSessionMenu && (
+              <div
+                className="session-popover"
+                role="dialog"
+                aria-label="历史会话列表"
+                data-testid="session-history-popover"
+              >
+                {sessions.length === 0 ? (
+                  <div className="session-empty">暂无历史会话</div>
+                ) : (
+                  <div className="session-list">
+                    {sessions.map((s) => {
+                      const isActive = s.id === activeSessionId;
+                      return (
+                        <div
+                          key={s.id}
+                          className={`session-item ${isActive ? "active" : ""}`}
+                          data-testid="session-item"
+                          data-session-id={s.id}
+                        >
+                          <button
+                            type="button"
+                            className="session-item-main"
+                            onClick={() => void handleSelectSession(s.id)}
+                          >
+                            <span className="session-item-title-row">
+                              <span className="session-item-title">{s.title || "新会话"}</span>
+                              {isActive && <span className="session-active-badge">当前</span>}
+                            </span>
+                            <span className="session-item-meta">
+                              <span>{s.messageCount} 条</span>
+                              <span>·</span>
+                              <span>{formatSessionTime(s.updatedAt)}</span>
+                            </span>
+                          </button>
+                          <button
+                            type="button"
+                            className="btn btn-sm session-delete-btn"
+                            aria-label={`删除会话 ${s.title || "新会话"}`}
+                            data-testid="session-delete-btn"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              void handleDeleteSession(s.id);
+                            }}
+                          >
+                            ×
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            )}
           </div>
 
           <div className="chat-messages">

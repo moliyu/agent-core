@@ -83,6 +83,12 @@ describe("StudioServer integration", () => {
     return path.join(dir, "environments.json");
   }
 
+  function makeTempSessionsDir(): string {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "studio-sessions-test-"));
+    tempDirs.push(dir);
+    return dir;
+  }
+
   afterEach(async () => {
     while (servers.length > 0) {
       await servers.pop()!.stop();
@@ -97,7 +103,7 @@ describe("StudioServer integration", () => {
     }
   });
 
-  it("starts on 127.0.0.1, enforces /mcp Bearer auth, lists all 26 MCP tools, and handles WS bridge RPC", async () => {
+  it("starts on 127.0.0.1, enforces /mcp Bearer auth, lists Studio-filtered MCP tools, and handles WS bridge RPC", async () => {
     const server = new StudioServer({
       host: "127.0.0.1",
       port: 0,
@@ -105,6 +111,7 @@ describe("StudioServer integration", () => {
       appPort: 0,
       ideUrl: "http://127.0.0.1:5173",
       envStorePath: makeTempEnvPath(),
+      sessionsDir: makeTempSessionsDir(),
     });
     servers.push(server);
     const info = await server.start();
@@ -168,7 +175,8 @@ describe("StudioServer integration", () => {
             .trim()
         )
       : JSON.parse(listText);
-    expect(jsonPayload.result.tools.length).toBe(26);
+    expect(jsonPayload.result.tools.length).toBe(25);
+    expect(jsonPayload.result.tools.some((t: any) => t.name === "launch_browser")).toBe(false);
 
     // 4. WebSocket /ws/bridge RPC round-trip
     const ideToken = server.getBridgeHub().getSlotToken("ide")!;
@@ -198,6 +206,7 @@ describe("StudioServer integration", () => {
       idePort: 0,
       appPort: 0,
       envStorePath: makeTempEnvPath(),
+      sessionsDir: makeTempSessionsDir(),
     });
     servers.push(server);
     const info = await server.start();
@@ -218,6 +227,7 @@ describe("StudioServer integration", () => {
       appPort: 0,
       ideUrl: "http://127.0.0.1:5173",
       envStorePath: envPath,
+      sessionsDir: makeTempSessionsDir(),
     });
     servers.push(server);
     const info = await server.start();
@@ -338,6 +348,7 @@ describe("StudioServer integration", () => {
       idePort: 0,
       appPort: 0,
       envStorePath: makeTempEnvPath(),
+      sessionsDir: makeTempSessionsDir(),
       engineRegistry: registry,
     });
     servers.push(server);
@@ -392,6 +403,7 @@ describe("StudioServer integration", () => {
       idePort: 0,
       appPort: 0,
       envStorePath: makeTempEnvPath(),
+      sessionsDir: makeTempSessionsDir(),
     });
     servers.push(server);
     const info = await server.start();
@@ -422,6 +434,7 @@ describe("StudioServer integration", () => {
       idePort: 0,
       appPort: 0,
       envStorePath: envPath1,
+      sessionsDir: makeTempSessionsDir(),
     });
     servers.push(defaultServer);
     const info1 = await defaultServer.start();
@@ -443,6 +456,7 @@ describe("StudioServer integration", () => {
       appPort: 0,
       workspaceDir: customWs,
       envStorePath: makeTempEnvPath(),
+      sessionsDir: makeTempSessionsDir(),
     });
     servers.push(customServer);
     const info2 = await customServer.start();
