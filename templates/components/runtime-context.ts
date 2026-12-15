@@ -209,6 +209,8 @@ export interface GridPlusContext {
   datasetId: string;
   dataset: unknown[];
   sort: unknown[];
+  /** 当前生效的筛选模式 */
+  filterType?: "inline" | "advance" | "quick" | "config";
   searchParams: Record<string, unknown>;
   chooseData: Array<Record<string, unknown>>;
   page: { page: number; limit: number; total: number };

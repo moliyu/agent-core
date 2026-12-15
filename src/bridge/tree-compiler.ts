@@ -584,6 +584,41 @@ export function compileDeclarativeTree(
           }
         }
       }
+
+      if (normalizedProps.quickFilterFields !== undefined) {
+        warnings.push(
+          `${label}.props.quickFilterFields 应配置在 customerProperty.quickFilterFields 下，而非顶层属性`
+        );
+      }
+
+      const customerProp = normalizedProps.customerProperty;
+      if (
+        customerProp &&
+        typeof customerProp === "object" &&
+        !Array.isArray(customerProp) &&
+        (customerProp as Record<string, unknown>).quickFilterFields !== undefined
+      ) {
+        const qf = (customerProp as Record<string, unknown>).quickFilterFields;
+        if (!Array.isArray(qf)) {
+          errors.push(
+            `${label}.props.customerProperty.quickFilterFields 必须为 GridPlusFilter[] 数组（不支持变量表达式）`
+          );
+        } else {
+          qf.forEach((item, idx) => {
+            if (
+              !item ||
+              typeof item !== "object" ||
+              Array.isArray(item) ||
+              typeof (item as Record<string, unknown>).fieldName !== "string" ||
+              !(item as Record<string, unknown>).fieldName?.toString().trim()
+            ) {
+              errors.push(
+                `${label}.props.customerProperty.quickFilterFields[${idx}]: 缺少非空字符串 fieldName`
+              );
+            }
+          });
+        }
+      }
     }
 
     if (node.type === "Form") {

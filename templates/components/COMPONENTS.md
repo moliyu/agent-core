@@ -258,6 +258,12 @@ Oasis 中 `Container` 的 `flexRatio` 默认值为 `1`（相当于 CSS `flex: 1 
 3. **事件格式区分**：
    - `columns[].events` 与 `inlineEditing.events` 是**数组**：`[{ trigger, code }]`；
    - `globalOperationConfig.buttons[].event`、`rowOperationConfig.buttons[].event` 与 `customerProperty.events` 是**包装对象**：`{ id, events: [{ trigger, code }] }`；内置 `add`/`update`/`delete` 无自定义逻辑时直接省略 `event`。
+4. **快捷筛选（`customerProperty.quickFilterFields`）**：
+   - 位于 `customerProperty` 分组，独立于 `enableInlineGlobalFilter`（未开启高级搜索也可生效），类型为 `GridPlusFilter[]`（不支持变量表达式）；
+   - 单文本字段（`controlType: "string"` 且非 `IN`/`NOT_IN`）原位 `<Input>` 直输，多字段或单非文本字段弹 Popover 浮层；与高级搜索完全解耦、互不回显、以最后一次搜索为准。
+5. **统一导出字段选择（零配置自动生效）**：
+   - 配置 `globalOperationConfig.buttons` 中 `operationType: "export"` 即可生效，无额外编辑器导出属性；
+   - 非本地导出（查询后 / 已勾选 / 审核导出）支持勾选与拖拽排序全量可用 BE 字段（表格列默认勾选排前 + 非表格 BE 字段含 `Calculated`/`MReference`、排除二进制类型默认不勾选排后）；当前页本地导出仅展示表格列；审核导出弹窗为紧凑双栏布局。
 
 ### 5.3 `Dialog` / `Drawer` 弹窗与抽屉设计态规范
 * **标题与底部按钮字段**：`Dialog` 标题使用 `headTitle`（不是 `title`）；底部按钮使用 `footer: true` + `footerContent: [...]`（提交表单用 `buttonBehavior: "submit"` + `formAlias`，关闭弹窗用 `buttonBehavior: "cancel"` + `isCloseDialog: true`）。`Drawer` 则使用 `title` 及自动生成的 `DrawerExtra` / `DrawerFooter` Linked Node。

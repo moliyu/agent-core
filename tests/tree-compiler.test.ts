@@ -71,6 +71,28 @@ describe("Built-in Component Catalog & Batch get_component_def", () => {
     expect(globals.code).toContain("list:");
     expect(globals.code).toContain("remove: () => void;");
   });
+
+  it("exposes GridPlus customerProperty.quickFilterFields and export field selection in compact/full contracts", async () => {
+    const compactGrid = getComponentContract("GridPlus", { detail: "compact" });
+    const fullGrid = getComponentContract("GridPlus", { detail: "full" });
+    expect(compactGrid.found).toBe(true);
+    expect(compactGrid.code).toContain("quickFilterFields?: GridPlusFilter[];");
+    expect(compactGrid.code).toContain("enableInlineGlobalFilter");
+    expect(compactGrid.code).toContain("Popover");
+    expect(fullGrid.found).toBe(true);
+    expect(fullGrid.code).toContain("Calculated");
+    expect(fullGrid.code).toContain("MReference");
+    expect(fullGrid.code).toContain("双栏");
+
+    const defRes = await getComponentDefTool.execute(null as any, {
+      componentTypes: ["GridPlus"],
+    });
+    expect(defRes.definitions.GridPlus).toContain("quickFilterFields?: GridPlusFilter[];");
+
+    const runtimeCtx = getComponentContract("runtime-context", { detail: "full" });
+    expect(runtimeCtx.found).toBe(true);
+    expect(runtimeCtx.code).toContain('filterType?: "inline" | "advance" | "quick" | "config";');
+  });
 });
 
 describe("Deterministic Props Compiler & Tree Validator", () => {
@@ -641,5 +663,99 @@ describe("apply_ui_tree & Slim batch_edit_ui_tree", () => {
     );
     expect(invalidRootCode.ok).toBe(false);
     expect(invalidRootCode.errors.some((e) => e.includes("rootProps.events[0].code 语法错误"))).toBe(true);
+  });
+
+  it("validates GridPlus customerProperty.quickFilterFields structure and warns on top-level placement", () => {
+    const validQuickFilter = compileDeclarativeTree(
+      [
+        {
+          type: "GridPlus",
+          props: {
+            alias: "orderGrid",
+            metaData: { beName: "Order" },
+            columns: [{ fieldName: "OrderNo", displayName: "订单号" }],
+            customerProperty: {
+              enableInlineGlobalFilter: false,
+              quickFilterFields: [
+                {
+                  fieldName: "OrderNo",
+                  controlType: "string",
+                  defaultOperator: "LIKE",
+                  operators: ["LIKE", "EQ"],
+                },
+              ],
+            },
+          },
+        },
+      ],
+      { rootProps: { bmName: "OrderBM" } }
+    );
+    expect(validQuickFilter.ok).toBe(true);
+    expect(validQuickFilter.errors).toEqual([]);
+    expect(validQuickFilter.warnings).toEqual([]);
+    expect(
+      ((validQuickFilter.compiledNodes[0] as any).props.customerProperty.quickFilterFields as any[])[0].fieldName
+    ).toBe("OrderNo");
+
+    const topLevelMisplaced = compileDeclarativeTree(
+      [
+        {
+          type: "GridPlus",
+          props: {
+            alias: "orderGrid",
+            metaData: { beName: "Order" },
+            columns: [{ fieldName: "OrderNo", displayName: "订单号" }],
+            quickFilterFields: [{ fieldName: "OrderNo", controlType: "string" }],
+          },
+        },
+      ],
+      { rootProps: { bmName: "OrderBM" } }
+    );
+    expect(topLevelMisplaced.ok).toBe(true);
+    expect(
+      topLevelMisplaced.warnings.some((w) => w.includes("customerProperty.quickFilterFields"))
+    ).toBe(true);
+
+    const invalidNotArray = compileDeclarativeTree(
+      [
+        {
+          type: "GridPlus",
+          props: {
+            alias: "orderGrid",
+            metaData: { beName: "Order" },
+            columns: [{ fieldName: "OrderNo", displayName: "订单号" }],
+            customerProperty: {
+              quickFilterFields: { _type: "JSExpression", value: "return [];" },
+            },
+          },
+        },
+      ],
+      { rootProps: { bmName: "OrderBM" } }
+    );
+    expect(invalidNotArray.ok).toBe(false);
+    expect(
+      invalidNotArray.errors.some((e) => e.includes("customerProperty.quickFilterFields") && e.includes("数组"))
+    ).toBe(true);
+
+    const missingFieldName = compileDeclarativeTree(
+      [
+        {
+          type: "GridPlus",
+          props: {
+            alias: "orderGrid",
+            metaData: { beName: "Order" },
+            columns: [{ fieldName: "OrderNo", displayName: "订单号" }],
+            customerProperty: {
+              quickFilterFields: [{ controlType: "string" }],
+            },
+          },
+        },
+      ],
+      { rootProps: { bmName: "OrderBM" } }
+    );
+    expect(missingFieldName.ok).toBe(false);
+    expect(
+      missingFieldName.errors.some((e) => e.includes("quickFilterFields[0]") && e.includes("fieldName"))
+    ).toBe(true);
   });
 });

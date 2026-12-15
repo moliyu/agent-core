@@ -4,7 +4,13 @@
   "commit": "d11e7b288763c49da029a651f2de4cd14ddf6ee9",
   "shortCommit": "d11e7b28",
   "syncedAt": "2026-12-11",
-  "coveredVersions": ["2.20.0 (sprint16)", "2.21.0 (sprint17)", "2.22.0 (sprint18)", "sit-sprint19 HEAD (2026-12-11)"],
+  "coveredVersions": [
+    "2.20.0 (sprint16)",
+    "2.21.0 (sprint17)",
+    "2.22.0 (sprint18)",
+    "sit-sprint19 HEAD (2026-12-11)",
+    "feat/gridplus-quick-filter (3a491812, 2026-12-15)"
+  ],
   "componentCount": 139,
   "skippedComponents": ["FlexContainer", "GridContainer", "GridContainerItem"],
   "notes": "下次增量同步组件契约时，在 ui-components-common 中直接执行 git log d11e7b28..origin/sit-sprint19 查看新增改动。"

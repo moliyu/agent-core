@@ -211,7 +211,10 @@ export interface GridPlusColumnDataset {
   }>;
 }
 
-/** 高级/行内筛选字段配置（`defaultOperator` 必须包含在 `operators` 中） */
+/**
+ * 高级/行内/快捷筛选字段配置（`defaultOperator` 必须包含在 `operators` 中）。
+ * 同时用于 `GridPlusProps.filter` 与 `GridPlusCustomerProperty.quickFilterFields`。
+ */
 export interface GridPlusFilter {
   fieldName: ExpressionValue<string>;
   controlType: ExpressionValue<GridPlusControlType>;
@@ -320,7 +323,15 @@ export interface GridPlusTreeConfig {
 
 /** 表格扩展行为配置 */
 export interface GridPlusCustomerProperty {
+  /** 是否启用行内搜索与高级全局搜索，默认: false（与 `quickFilterFields` 相互独立） */
   enableInlineGlobalFilter?: ExpressionValue<boolean>;
+  /**
+   * 快捷筛选字段配置（独立于 `enableInlineGlobalFilter`，即使未开启高级搜索也可单独配置生效，不支持变量表达式，默认 `[]`）。
+   * - 元素结构复用 `GridPlusFilter`（由 BE 元数据推断，至少包含 `fieldName`/`controlType`/`defaultOperator`/`operators` 等；若同一字段在 `filter` 中有微调，运行时优先继承 `filter` 配置）。
+   * - 运行态交互：仅配置 1 个文本字段（`controlType: "string"` 且操作符非 `IN`/`NOT_IN`）时原位渲染 `<Input>` 直输；多字段或单非文本字段时弹出 Popover 浮层。
+   * - 语义解耦：与高级搜索完全独立、互不回显，以最后一次触发的搜索为准（查询模式 `filterType: "quick"`）。
+   */
+  quickFilterFields?: GridPlusFilter[];
   isRowSelection?: ExpressionValue<boolean>;
   isCrossPageSelection?: ExpressionValue<boolean>;
   /** 跨页多选稳定唯一字段，默认: "Id" */
@@ -391,7 +402,7 @@ export interface GridPlusFormDialogProperty {
  *    - `isFinishGuide` 必须为 `true`（否则 IDE 中只渲染向导占位）；
  *    - 运行时必须有确定的 `metaData.beName`（为空时只渲染 `<Placeholder content="表格" />`）。
  * 2. **Page Context 能力**：
- *    - 非空 `alias` 会发布 `context[alias]`，包含 `viewMode`（当前展示模式 `"table" | "card"`）、`data`、`summary`、`datasetId`、`dataset`、`sort`、`filterType`、`searchParams`、`chooseData`、`selectData`、`page`、`parentId`；
+ *    - 非空 `alias` 会发布 `context[alias]`，包含 `viewMode`（当前展示模式 `"table" | "card"`）、`data`、`summary`、`datasetId`、`dataset`、`sort`、`filterType`（`"inline" | "advance" | "quick" | "config"`）、`searchParams`、`chooseData`、`selectData`、`page`、`parentId`；
  *    - 可调用方法：`refreshGrid()`、`setQueryParams(...)`、`setGridSort(...)`、`setPageNo(...)`、`setPageLimit(...)`、`switchDatasets(...)`、`getChooseGridData()`、`setChooseGridData(...)`、`jumpToDetail(...)` 等。
  * 3. **事件格式区分（高频易错）**：
  *    - 列点击 `columns[].events` 和行内编辑 `inlineEditing.events` 是**数组**：`[{ trigger, code }]`；
@@ -405,7 +416,14 @@ export interface GridPlusFormDialogProperty {
  *         `{ _type: "JSExpression", value: "return context.<gridAlias>?.selectData?.Id || '';", defaultValue: "" }`
  *         （点「新建」时 `selectData.Id` 自动置空走 `addObj`，点「编辑」时自动写入当前行 `Id` 触发 `searchObj` 回填并走 `updateObj`）；
  *      4. `Form.events` 必须配置 `[{ trigger: "afterToSubmit", code: "context.<gridAlias>?.refreshGrid?.();" }]`，提交成功后立即刷新列表。
- * 5. **编辑器托管字段**：`quickSettings`、`formProperty` 由编辑器初始化写入，Agent 不应主动构造。
+ * 5. **快捷筛选（`customerProperty.quickFilterFields`）**：
+ *    - 位于 `customerProperty` 分组，与 `enableInlineGlobalFilter` 完全独立（无需开启高级搜索即可生效），不支持 `JSExpression` 包装；
+ *    - 仅 1 个普通文本字段（`controlType: "string"` 且非 `IN`/`NOT_IN`）时直接原位 `<Input>` 直输，多字段或单非文本字段时弹 Popover 浮层；
+ *    - 与高级搜索完全解耦、互不回显，以最后一次搜索为准；若某字段同时配置在 `filter` 中，运行时优先继承 `filter` 的微调配置。
+ * 6. **统一导出字段选择（零编辑器配置）**：
+ *    - 仅需在 `globalOperationConfig.buttons` 中开启 `operationType: "export"`，无需配置额外导出属性即可自动生效；
+ *    - 非本地导出（查询后 / 已勾选 / 审核导出）自动展示全量可用 BE 字段（表格列默认勾选排前 + 非表格 BE 字段含 `Calculated`/`MReference`、排除二进制类型、默认不勾选排后），支持勾选、拖拽排序与偏好记忆；当前页本地导出仅展示表格列；审核导出自动采用紧凑双栏布局。
+ * 7. **编辑器托管字段**：`quickSettings`、`formProperty` 由编辑器初始化写入，Agent 不应主动构造。
  */
 export interface GridPlusProps {
   /** 编辑器节点内部标识，保留原有值即可 */
@@ -442,7 +460,7 @@ export interface GridPlusProps {
   summary?: GridPlusSummary;
   /** 树形表格配置 */
   tree?: GridPlusTreeConfig;
-  /** 行选择、行内搜索、行样式与扩展事件 */
+  /** 行选择、行内/高级搜索、快捷筛选、行样式与扩展事件 */
   customerProperty?: GridPlusCustomerProperty;
   /** 分页配置 */
   pagination?: GridPlusPagination;
