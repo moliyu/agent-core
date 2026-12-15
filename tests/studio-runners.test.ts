@@ -1,3 +1,6 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { describe, it, expect } from "vitest";
 import {
   buildCodexArgs,
@@ -23,8 +26,13 @@ import {
   parsePiJsonLine,
 } from "../src/studio/runners/pi-runner.js";
 import {
+  createCachedModelLister,
   createDefaultEngineRegistry,
   EngineRegistry,
+  loadClaudeModelsFromConfig,
+  loadCodexModelsFromConfig,
+  parseAgyModelsOutput,
+  parsePiModelsOutput,
 } from "../src/studio/runners/engine-registry.js";
 import type { AgentRunRequest, AgentRunner } from "../src/studio/types.js";
 
@@ -259,7 +267,7 @@ describe("ClaudeCodeRunner args & stream-json parser", () => {
 
 describe("AgyRunner args & stream-json parser", () => {
   it("builds session settings and CLI args for initial turn, resume, model, and profiles", () => {
-    const req = makeReq({ model: "gemini-4-neon-medium" });
+    const req = makeReq({ model: "mock-agy-medium" });
     const settings = createAgySessionSettings(req) as any;
     expect(settings.agentMode).toBe("accept-edits");
     expect(settings.mcpServers).toBeUndefined();
@@ -274,20 +282,20 @@ describe("AgyRunner args & stream-json parser", () => {
     expect(args).toContain("--mode");
     expect(args).toContain("accept-edits");
     expect(args).toContain("--model");
-    expect(args).toContain("gemini-4-neon-medium");
+    expect(args).toContain("mock-agy-medium");
 
     const resumeArgs = buildAgyArgs(
       makeReq({
         engineSessionId: "conv-agy-1",
         permissionProfile: "full-auto",
-        model: "gemini-4-carbon-high",
+        model: "mock-agy-high",
       }),
       "/tmp/agy-settings.json"
     );
     expect(resumeArgs).toContain("--conversation");
     expect(resumeArgs).toContain("conv-agy-1");
     expect(resumeArgs).toContain("--dangerously-skip-permissions");
-    expect(resumeArgs).toContain("gemini-4-carbon-high");
+    expect(resumeArgs).toContain("mock-agy-high");
   });
 
   it("parses agy stream-json NDJSON into normalized StudioAgentEvent stream", () => {
@@ -297,7 +305,7 @@ describe("AgyRunner args & stream-json parser", () => {
       JSON.stringify({
         event: "init",
         conversation_id: "conv-123",
-        init: { model: "gemini-4-neon-low", cwd: "/tmp" },
+        init: { model: "mock-agy-low", cwd: "/tmp" },
       }),
       state
     );
@@ -305,7 +313,7 @@ describe("AgyRunner args & stream-json parser", () => {
       type: "session_init",
       engine: "agy",
       engineSessionId: "conv-123",
-      model: "gemini-4-neon-low",
+      model: "mock-agy-low",
     });
 
     const stepEv = parseAgyStreamJsonLine(
@@ -387,14 +395,14 @@ describe("PiRunner args & JSONL parser", () => {
     expect(extSrc).toContain("OASIS_STUDIO_MCP_TOKEN");
 
     const initialArgs = buildPiArgs(
-      makeReq({ model: "google-ai-ultra/gemini-4-neon" }),
+      makeReq({ model: "provider-alpha/model-fast" }),
       "/tmp/pi-mcp.mjs"
     );
     expect(initialArgs.slice(0, 3)).toEqual(["-p", "--mode", "json"]);
     expect(initialArgs).toContain("-e");
     expect(initialArgs).toContain("/tmp/pi-mcp.mjs");
     expect(initialArgs).toContain("--model");
-    expect(initialArgs).toContain("google-ai-ultra/gemini-4-neon");
+    expect(initialArgs).toContain("provider-alpha/model-fast");
     expect(initialArgs).not.toContain("--session-id");
     expect(initialArgs).not.toContain("--tools");
     expect(initialArgs.slice(-2)).toEqual(["--", "检查当前画布组件"]);
@@ -403,7 +411,7 @@ describe("PiRunner args & JSONL parser", () => {
       makeReq({
         permissionProfile: "safe",
         engineSessionId: "pi-sess-42",
-        model: "magpie/codex/gpt-6.2-sol",
+        model: "provider-beta/coding/model-pro",
       }),
       "/tmp/pi-mcp.mjs"
     );
@@ -412,7 +420,7 @@ describe("PiRunner args & JSONL parser", () => {
     expect(safeResumeArgs).toContain("--session-id");
     expect(safeResumeArgs).toContain("pi-sess-42");
     expect(safeResumeArgs).toContain("--model");
-    expect(safeResumeArgs).toContain("magpie/codex/gpt-6.2-sol");
+    expect(safeResumeArgs).toContain("provider-beta/coding/model-pro");
   });
 
   it("parses Pi JSONL events into normalized StudioAgentEvent stream", () => {
@@ -423,7 +431,7 @@ describe("PiRunner args & JSONL parser", () => {
         type: "session",
         version: 3,
         id: "pi-uuid-99",
-        cwd: "/Users/zzy/.oasis-studio/workspace",
+        cwd: "/tmp/oasis-studio/workspace",
       }),
       state
     );
@@ -440,7 +448,7 @@ describe("PiRunner args & JSONL parser", () => {
     const s2 = parsePiJsonLine(
       JSON.stringify({
         type: "message_start",
-        message: { role: "assistant", provider: "magpie", model: "codex/gpt-6.2-sol" },
+        message: { role: "assistant", provider: "provider-beta", model: "coding/model-pro" },
       }),
       state
     );
@@ -448,7 +456,7 @@ describe("PiRunner args & JSONL parser", () => {
       type: "session_init",
       engine: "pi",
       engineSessionId: "pi-uuid-99",
-      model: "magpie/codex/gpt-6.2-sol",
+      model: "provider-beta/coding/model-pro",
     });
 
     const thinkEv = parsePiJsonLine(
@@ -574,5 +582,235 @@ describe("EngineRegistry extensibility", () => {
     expect(customReg.getRunner("opencode")).toBe(fakeRunner);
     expect(customReg.getRunner("opencode")).toBe(fakeRunner);
     expect(createdCount).toBe(1);
+  });
+
+  it("supports dynamic listModels() with force refresh and graceful fallback on failure", async () => {
+    let callCount = 0;
+    const reg = new EngineRegistry();
+    reg.register({
+      id: "dynamic-cli",
+      label: "Dynamic CLI",
+      description: "Dynamic model test",
+      models: [{ id: "", label: "CLI 默认模型", default: true }],
+      defaultModel: "",
+      supportsMcp: true,
+      detect: async () => ({ installed: true, version: "2.0.0" }),
+      listModels: createCachedModelLister(async () => {
+        callCount++;
+        return {
+          models: [
+            { id: "", label: "CLI 默认模型", default: true },
+            { id: `mock-v${callCount}`, label: `Mock Model v${callCount}` },
+          ],
+          defaultModel: "",
+        };
+      }, 60_000),
+      createRunner: () => ({
+        id: "dynamic-cli",
+        displayName: "Dynamic CLI",
+        probe: async () => ({ id: "dynamic-cli", name: "Dynamic CLI", installed: true }),
+        runTurn: async () => ({}),
+      }),
+    });
+
+    reg.register({
+      id: "failing-cli",
+      label: "Failing CLI",
+      description: "Fallback test",
+      models: [{ id: "", label: "CLI 默认模型", default: true }],
+      defaultModel: "",
+      supportsMcp: true,
+      detect: async () => ({ installed: true, version: "1.0.0" }),
+      listModels: async () => {
+        throw new Error("timeout");
+      },
+      createRunner: () => ({
+        id: "failing-cli",
+        displayName: "Failing CLI",
+        probe: async () => ({ id: "failing-cli", name: "Failing CLI", installed: true }),
+        runTurn: async () => ({}),
+      }),
+    });
+
+    const p1 = await reg.probeAll();
+    expect(p1[0].models?.map((m) => m.id)).toEqual(["", "mock-v1"]);
+    expect(p1[1].models?.map((m) => m.id)).toEqual([""]);
+    expect(callCount).toBe(1);
+
+    // 缓存命中不重复探测
+    const p2 = await reg.probeAll();
+    expect(p2[0].models?.map((m) => m.id)).toEqual(["", "mock-v1"]);
+    expect(callCount).toBe(1);
+
+    // force: true 穿透缓存
+    const p3 = await reg.probeAll({ force: true });
+    expect(p3[0].models?.map((m) => m.id)).toEqual(["", "mock-v2"]);
+    expect(callCount).toBe(2);
+  });
+});
+
+describe("Dynamic model discovery parsers & config loaders", () => {
+  it("parseAgyModelsOutput strips ANSI/spinners, parses both tab-separated and space-aligned rows, and deduplicates", () => {
+    const raw = [
+      "\r⠋ Fetching available models...\r⠙ Fetching available models...\r\x1b[32malpha-pro-high\x1b[0m       Alpha Pro (High)",
+      "alpha-pro-medium\tAlpha Pro (Medium)",
+      "beta-lite            Beta Lite",
+      "alpha-pro-medium     Alpha Pro (Medium Duplicate)",
+      "Error: something unrelated",
+      "",
+    ].join("\n");
+
+    const parsed = parseAgyModelsOutput(raw);
+    expect(parsed).toEqual([
+      { id: "alpha-pro-high", label: "Alpha Pro (High)" },
+      { id: "alpha-pro-medium", label: "Alpha Pro (Medium)" },
+      { id: "beta-lite", label: "Beta Lite" },
+    ]);
+  });
+
+  it("parsePiModelsOutput parses provider/model table and annotates configured default", () => {
+    const raw = [
+      "provider         model                 context  max-out  thinking  images",
+      "acme-cloud       coder-mini            256K     64K      no        no",
+      "acme-cloud       coder-max             1.0M     128K     yes       yes",
+      "relay-hub        vendor/reasoner-v2    500K     128K     yes       yes",
+    ].join("\n");
+
+    const parsed = parsePiModelsOutput(raw, {
+      defaultProvider: "relay-hub",
+      defaultModel: "vendor/reasoner-v2",
+    });
+
+    expect(parsed).toHaveLength(3);
+    expect(parsed[0]).toEqual({
+      id: "acme-cloud/coder-mini",
+      label: "acme-cloud/coder-mini",
+      description: "上下文 256K · 最大输出 64K",
+    });
+    expect(parsed[1]).toEqual({
+      id: "acme-cloud/coder-max",
+      label: "acme-cloud/coder-max",
+      description: "上下文 1.0M · 最大输出 128K · 支持思考",
+    });
+    expect(parsed[2]).toEqual({
+      id: "relay-hub/vendor/reasoner-v2",
+      label: "relay-hub/vendor/reasoner-v2 (当前默认)",
+      description: "上下文 500K · 最大输出 128K · 支持思考",
+    });
+  });
+
+  it("loadCodexModelsFromConfig filters hidden/non-API models, sorts by priority, and reads config.toml default", () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "codex-models-test-"));
+    try {
+      fs.writeFileSync(
+        path.join(tmpDir, "config.toml"),
+        [
+          "# top-level default",
+          'model = "mock-codex-fast"',
+          "",
+          "[profiles.alt]",
+          'model = "should-ignore-profile-model"',
+        ].join("\n"),
+        "utf-8"
+      );
+      fs.writeFileSync(
+        path.join(tmpDir, "models_cache.json"),
+        JSON.stringify({
+          models: [
+            {
+              slug: "mock-codex-legacy",
+              display_name: "Mock Codex Legacy",
+              visibility: "hide",
+              supported_in_api: true,
+              priority: 1,
+            },
+            {
+              slug: "mock-codex-offline",
+              display_name: "Mock Codex Offline",
+              visibility: "list",
+              supported_in_api: false,
+              priority: 2,
+            },
+            {
+              slug: "mock-codex-fast",
+              display_name: "Mock Codex Fast",
+              description: "Balanced coding model",
+              visibility: "list",
+              supported_in_api: true,
+              priority: 20,
+            },
+            {
+              slug: "mock-codex-flagship",
+              display_name: "Mock Codex Flagship",
+              description: "Highest capability model",
+              visibility: "list",
+              supported_in_api: true,
+              priority: 10,
+            },
+          ],
+        }),
+        "utf-8"
+      );
+
+      const loaded = loadCodexModelsFromConfig({ codexDir: tmpDir });
+      expect(loaded.defaultModel).toBe("");
+      expect(loaded.configuredDefault).toBe("mock-codex-fast");
+      expect(loaded.models.map((m) => m.id)).toEqual([
+        "",
+        "mock-codex-flagship",
+        "mock-codex-fast",
+      ]);
+      expect(loaded.models[0].label).toBe("CLI 默认模型 (mock-codex-fast)");
+      expect(loaded.models[2].label).toBe("Mock Codex Fast (当前默认)");
+
+      // 目录不存在时仅返回 CLI 默认模型
+      const emptyLoaded = loadCodexModelsFromConfig({
+        codexDir: path.join(tmpDir, "non-existent"),
+      });
+      expect(emptyLoaded.models).toHaveLength(1);
+      expect(emptyLoaded.models[0].id).toBe("");
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it("loadClaudeModelsFromConfig reads settings.json model and merges public aliases", () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "claude-models-test-"));
+    try {
+      // 无 settings.json 时返回默认项 + 3 个公开别名
+      const baseLoaded = loadClaudeModelsFromConfig({ claudeDir: tmpDir });
+      expect(baseLoaded.defaultModel).toBe("");
+      expect(baseLoaded.configuredDefault).toBeUndefined();
+      expect(baseLoaded.models.map((m) => m.id)).toEqual(["", "sonnet", "opus", "haiku"]);
+
+      // settings.json 指向公开别名
+      fs.writeFileSync(
+        path.join(tmpDir, "settings.json"),
+        JSON.stringify({ model: "opus" }),
+        "utf-8"
+      );
+      const aliasLoaded = loadClaudeModelsFromConfig({ claudeDir: tmpDir });
+      expect(aliasLoaded.configuredDefault).toBe("opus");
+      expect(aliasLoaded.models[0].label).toBe("CLI 默认模型 (opus)");
+      expect(aliasLoaded.models.find((m) => m.id === "opus")?.label).toContain("(当前默认)");
+
+      // settings.json 指向自定义完整模型 ID
+      fs.writeFileSync(
+        path.join(tmpDir, "settings.json"),
+        JSON.stringify({ model: "mock-claude-custom" }),
+        "utf-8"
+      );
+      const customLoaded = loadClaudeModelsFromConfig({ claudeDir: tmpDir });
+      expect(customLoaded.models.map((m) => m.id)).toEqual([
+        "",
+        "mock-claude-custom",
+        "sonnet",
+        "opus",
+        "haiku",
+      ]);
+      expect(customLoaded.models[1].label).toBe("mock-claude-custom (当前默认)");
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
   });
 });

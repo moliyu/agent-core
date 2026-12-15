@@ -10,6 +10,7 @@ export * from "./claude-code-runner.js";
 export * from "./agy-runner.js";
 export * from "./pi-runner.js";
 export * from "./engine-registry.js";
+export * from "./model-discovery.js";
 export * from "./process-utils.js";
 
 export function createDefaultRunners(): Record<AgentEngineId, AgentRunner> {

@@ -308,18 +308,27 @@ describe("StudioServer integration", () => {
         return { engineSessionId: "agy-conv-1" };
       },
     };
+    let probeRound = 0;
     const registry = new EngineRegistry();
     registry.register({
       id: "agy",
       label: "Agy",
       description: "Antigravity CLI",
-      models: [
-        { id: "gemini-4-neon-medium", label: "Gemini 4 Neon (Medium)", default: true },
-        { id: "gemini-4-carbon-high", label: "Gemini 4 Carbon (High)" },
-      ],
-      defaultModel: "gemini-4-neon-medium",
+      models: [{ id: "", label: "CLI 默认模型", default: true }],
+      defaultModel: "",
       supportsMcp: true,
       detect: async () => ({ installed: true, version: "1.5.30" }),
+      listModels: async () => {
+        probeRound++;
+        return {
+          models: [
+            { id: "", label: "CLI 默认模型", default: true },
+            { id: "mock-model-a", label: "Mock Model A" },
+            { id: `mock-model-r${probeRound}`, label: `Mock Model R${probeRound}` },
+          ],
+          defaultModel: "",
+        };
+      },
       createRunner: () => mockRunner,
     });
 
@@ -338,7 +347,22 @@ describe("StudioServer integration", () => {
     const engResp = (await (await fetch(`${base}/api/engines?refresh=1`)).json()) as any;
     expect(engResp.engines).toHaveLength(1);
     expect(engResp.engines[0].id).toBe("agy");
-    expect(engResp.engines[0].models.map((m: any) => m.id)).toContain("gemini-4-carbon-high");
+    expect(engResp.engines[0].models.map((m: any) => m.id)).toContain("mock-model-a");
+
+    // POST /api/engines/refresh 强制重新探测
+    const refreshResp = await fetch(`${base}/api/engines/refresh`, { method: "POST" });
+    expect(refreshResp.status).toBe(200);
+    const refreshData = (await refreshResp.json()) as any;
+    expect(refreshData.ok).toBe(true);
+    expect(refreshData.engines[0].models.map((m: any) => m.id)).toContain(
+      `mock-model-r${probeRound}`
+    );
+
+    // GET /api/state?refresh=1 强制重新探测并返回最新 state
+    const stateRefreshResp = (await (await fetch(`${base}/api/state?refresh=1`)).json()) as any;
+    expect(stateRefreshResp.engines[0].models.map((m: any) => m.id)).toContain(
+      `mock-model-r${probeRound}`
+    );
 
     const sendResp = await fetch(`${base}/api/chat/send`, {
       method: "POST",
@@ -346,19 +370,19 @@ describe("StudioServer integration", () => {
       body: JSON.stringify({
         prompt: "测试模型透传",
         engine: "agy",
-        model: "gemini-4-carbon-high",
+        model: "mock-model-a",
         permissionProfile: "workspace-write",
       }),
     });
     expect(sendResp.status).toBe(202);
     const sendData = (await sendResp.json()) as any;
     expect(sendData.engine).toBe("agy");
-    expect(sendData.model).toBe("gemini-4-carbon-high");
+    expect(sendData.model).toBe("mock-model-a");
 
     // 等待异步 runTurn 完成
     await new Promise((r) => setTimeout(r, 80));
     expect(received).toHaveLength(1);
-    expect(received[0].model).toBe("gemini-4-carbon-high");
+    expect(received[0].model).toBe("mock-model-a");
   });
 
   it("waits for cold-start IDE WebSocket bridge connection via waitForSlotConnected", async () => {

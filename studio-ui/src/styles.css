@@ -565,6 +565,12 @@ textarea:focus-visible {
   text-overflow: ellipsis;
 }
 
+.composer-refresh-btn {
+  flex-shrink: 0;
+  padding: 6px 9px;
+  min-width: 32px;
+}
+
 .composer-submit-btn {
   flex-shrink: 0;
   white-space: nowrap;

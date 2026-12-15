@@ -44,6 +44,13 @@ export interface EngineDetectResult {
   version?: string;
   binaryPath?: string;
   error?: string;
+  models?: EngineModelOption[];
+  defaultModel?: string;
+}
+
+export interface EngineModelListResult {
+  models: EngineModelOption[];
+  defaultModel?: string;
 }
 
 export interface AgentProbeResult extends EngineDetectResult {
@@ -66,6 +73,7 @@ export interface EngineDescriptor {
   supportsMcp: boolean;
   mcpModeDescription?: string;
   detect(): Promise<EngineDetectResult>;
+  listModels?(options?: { force?: boolean }): Promise<EngineModelListResult>;
   createRunner(): AgentRunner;
 }
 

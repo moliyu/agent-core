@@ -435,7 +435,7 @@ export class StudioServer {
 
   public async probeEngines(force = false): Promise<AgentProbeResult[]> {
     if (!force && this.cachedEngines) return this.cachedEngines;
-    const res = await this.engineRegistry.probeAll();
+    const res = await this.engineRegistry.probeAll({ force });
     this.cachedEngines = res;
     this.broadcastState();
     return res;
@@ -597,6 +597,9 @@ export class StudioServer {
   ): Promise<void> {
     try {
       if (method === "GET" && pathname === "/api/state") {
+        if (reqUrl.searchParams.get("refresh") === "1") {
+          await this.probeEngines(true);
+        }
         sendJson(res, 200, this.getStatePayload());
         return;
       }
@@ -605,6 +608,12 @@ export class StudioServer {
         const refresh = reqUrl.searchParams.get("refresh") === "1";
         const engines = await this.probeEngines(refresh);
         sendJson(res, 200, { engines });
+        return;
+      }
+
+      if (method === "POST" && pathname === "/api/engines/refresh") {
+        const engines = await this.probeEngines(true);
+        sendJson(res, 200, { ok: true, engines, state: this.getStatePayload() });
         return;
       }
 

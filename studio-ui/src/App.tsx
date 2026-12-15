@@ -50,6 +50,7 @@ export function App() {
   const [modelByEngine, setModelByEngine] = useState<Record<string, string>>({});
   const [customModelMode, setCustomModelMode] = useState(false);
   const [customModelInput, setCustomModelInput] = useState("");
+  const [refreshingEngines, setRefreshingEngines] = useState(false);
   const [permissionProfile, setPermissionProfile] =
     useState<PermissionProfile>("workspace-write");
 
@@ -215,6 +216,24 @@ export function App() {
     setCustomModelMode(false);
     setCustomModelInput("");
     setModelByEngine((prev) => ({ ...prev, [engine]: val }));
+  };
+
+  const handleRefreshEngines = async () => {
+    if (refreshingEngines) return;
+    setRefreshingEngines(true);
+    try {
+      const resp = await fetch("/api/engines/refresh", { method: "POST" });
+      if (resp.ok) {
+        const data = await resp.json();
+        if (data?.state) {
+          setStudioState(data.state);
+        }
+      }
+    } catch {
+      // ignore transient network errors
+    } finally {
+      setRefreshingEngines(false);
+    }
   };
 
   const ensureAssistantMsg = (prev: ChatTurnMessage[]): [ChatTurnMessage[], string] => {
@@ -889,6 +908,18 @@ export function App() {
                 ))}
                 <option value={CUSTOM_MODEL_SENTINEL}>自定义模型...</option>
               </select>
+
+              <button
+                type="button"
+                className="btn composer-refresh-btn"
+                data-testid="refresh-models-btn"
+                aria-label="刷新模型列表"
+                title="重新探测本机 CLI 可用模型"
+                disabled={isRunning || refreshingEngines}
+                onClick={() => void handleRefreshEngines()}
+              >
+                {refreshingEngines ? "..." : "↻"}
+              </button>
 
               {isRunning ? (
                 <button
