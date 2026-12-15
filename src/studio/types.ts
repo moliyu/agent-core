@@ -257,3 +257,31 @@ export interface StudioSessionSummary {
   createdAt: number;
   updatedAt: number;
 }
+
+export interface WorkspaceSkill {
+  id: string;
+  name: string;
+  description: string;
+  content: string;
+  filePath: string;
+  extraFileCount: number;
+  updatedAt: number;
+}
+
+export interface CreateWorkspaceSkillInput {
+  id: string;
+  name?: string;
+  description?: string;
+  body?: string;
+  content?: string;
+}
+
+export interface SkillImportFileEntry {
+  relativePath: string;
+  content: string;
+}
+
+export interface SkillImportResult {
+  imported: string[];
+  skipped: string[];
+}

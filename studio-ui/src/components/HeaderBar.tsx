@@ -9,11 +9,13 @@ export interface HeaderBarProps {
   activeSlot: StudioSlotId;
   environments: StudioEnvironment[];
   activeEnvId: string;
+  skillsCount: number;
   showSettings: boolean;
   permissionProfile: PermissionProfile;
   onSwitchSlot: (slotId: StudioSlotId) => void;
   onActivateEnv: (envId: string) => void;
   onOpenEnvModal: () => void;
+  onOpenSkillsModal: () => void;
   onToggleSettings: () => void;
   onChangePermissionProfile: (profile: PermissionProfile) => void;
 }
@@ -22,11 +24,13 @@ export function HeaderBar({
   activeSlot,
   environments,
   activeEnvId,
+  skillsCount,
   showSettings,
   permissionProfile,
   onSwitchSlot,
   onActivateEnv,
   onOpenEnvModal,
+  onOpenSkillsModal,
   onToggleSettings,
   onChangePermissionProfile,
 }: HeaderBarProps) {
@@ -84,6 +88,14 @@ export function HeaderBar({
             onClick={onOpenEnvModal}
           >
             管理环境
+          </button>
+          <button
+            type="button"
+            className="btn"
+            data-testid="open-skills-btn"
+            onClick={onOpenSkillsModal}
+          >
+            Skills{skillsCount > 0 ? ` (${skillsCount})` : ""}
           </button>
         </div>
 

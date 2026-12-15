@@ -1,4 +1,4 @@
-import React, { useEffect, useRef } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import type {
   AgentEngineId,
   AgentProbeResult,
@@ -8,9 +8,33 @@ import type {
   PendingApprovalItem,
   PickedElementInfo,
   StudioSessionSummary,
+  WorkspaceSkill,
 } from "../types";
 
 export const CUSTOM_MODEL_SENTINEL = "__custom__";
+
+type BuiltinSlashId = "new" | "pick" | "skills" | "env" | "reload";
+
+interface SlashCommandItem {
+  id: string;
+  command: string;
+  description: string;
+  kind: "skill" | "builtin";
+  builtinId?: BuiltinSlashId;
+  searchText: string;
+}
+
+const BUILTIN_SLASH_COMMANDS: Array<{
+  id: BuiltinSlashId;
+  command: string;
+  description: string;
+}> = [
+  { id: "new", command: "/new", description: "开启新会话" },
+  { id: "pick", command: "/pick", description: "开启右侧页面元素拾取" },
+  { id: "skills", command: "/skills", description: "打开工作区 Skills 管理" },
+  { id: "env", command: "/env", description: "打开环境管理" },
+  { id: "reload", command: "/reload", description: "刷新右侧当前页面" },
+];
 
 function formatSessionTime(ts: number): string {
   if (!ts) return "-";
@@ -62,6 +86,7 @@ export interface ChatPaneProps {
   currentModelOptions: EngineModelOption[];
   refreshingEngines: boolean;
   isRunning: boolean;
+  skills: WorkspaceSkill[];
   onEngineChange: (engineId: string) => void;
   onToggleSessionMenu: () => void;
   onCloseSessionMenu: () => void;
@@ -76,6 +101,10 @@ export interface ChatPaneProps {
   onCustomModelInputChange: (value: string) => void;
   onModelSelectChange: (value: string) => void;
   onRefreshEngines: () => void;
+  onOpenSkillsModal: () => void;
+  onOpenEnvModal: () => void;
+  onTogglePicker: () => void;
+  onReloadSlot: () => void;
   onSend: () => void;
   onStop: () => void;
   onApproval: (approvalId: string, approved: boolean) => void;
@@ -101,6 +130,7 @@ export function ChatPane({
   currentModelOptions,
   refreshingEngines,
   isRunning,
+  skills,
   onEngineChange,
   onToggleSessionMenu,
   onCloseSessionMenu,
@@ -115,6 +145,10 @@ export function ChatPane({
   onCustomModelInputChange,
   onModelSelectChange,
   onRefreshEngines,
+  onOpenSkillsModal,
+  onOpenEnvModal,
+  onTogglePicker,
+  onReloadSlot,
   onSend,
   onStop,
   onApproval,
@@ -122,6 +156,88 @@ export function ChatPane({
   const sessionMenuRef = useRef<HTMLDivElement | null>(null);
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const [slashDismissed, setSlashDismissed] = useState(false);
+  const [slashHighlightIdx, setSlashHighlightIdx] = useState(0);
+
+  const slashMatch = useMemo(() => {
+    if (promptInput.includes("\n")) return null;
+    const m = promptInput.match(/^\/([^\s]*)$/);
+    return m ? m[1].toLowerCase() : null;
+  }, [promptInput]);
+
+  const allSlashItems = useMemo<SlashCommandItem[]>(() => {
+    const skillItems: SlashCommandItem[] = skills.map((s) => ({
+      id: `skill:${s.id}`,
+      command: `/${s.id}`,
+      description: s.description || s.name || "工作区 Skill",
+      kind: "skill",
+      searchText: `${s.id} ${s.name} ${s.description}`.toLowerCase(),
+    }));
+    const builtinItems: SlashCommandItem[] = BUILTIN_SLASH_COMMANDS.map((b) => ({
+      id: `builtin:${b.id}`,
+      command: b.command,
+      description: b.description,
+      kind: "builtin",
+      builtinId: b.id,
+      searchText: `${b.id} ${b.command} ${b.description}`.toLowerCase(),
+    }));
+    return [...skillItems, ...builtinItems];
+  }, [skills]);
+
+  const filteredSlashItems = useMemo(() => {
+    if (slashMatch === null) return [];
+    if (!slashMatch) return allSlashItems;
+    return allSlashItems.filter((item) => item.searchText.includes(slashMatch));
+  }, [slashMatch, allSlashItems]);
+
+  const showSlashMenu = slashMatch !== null && !slashDismissed && filteredSlashItems.length > 0;
+
+  useEffect(() => {
+    setSlashDismissed(false);
+    setSlashHighlightIdx(0);
+  }, [promptInput]);
+
+  useEffect(() => {
+    if (slashHighlightIdx >= filteredSlashItems.length) {
+      setSlashHighlightIdx(0);
+    }
+  }, [filteredSlashItems.length, slashHighlightIdx]);
+
+  const executeSlashItem = (item: SlashCommandItem) => {
+    if (item.kind === "builtin") {
+      onPromptChange("");
+      setSlashDismissed(true);
+      switch (item.builtinId) {
+        case "new":
+          onResetSession();
+          break;
+        case "pick":
+          onTogglePicker();
+          break;
+        case "skills":
+          onOpenSkillsModal();
+          break;
+        case "env":
+          onOpenEnvModal();
+          break;
+        case "reload":
+          onReloadSlot();
+          break;
+      }
+      return;
+    }
+    onPromptChange(`${item.command} `);
+    setSlashDismissed(true);
+    window.requestAnimationFrame(() => {
+      const el = textareaRef.current;
+      if (el) {
+        el.focus();
+        const pos = item.command.length + 1;
+        el.setSelectionRange(pos, pos);
+      }
+    });
+  };
 
   useEffect(() => {
     if (!showSessionMenu) return;
@@ -501,13 +617,77 @@ export function ChatPane({
           </div>
         )}
 
+        {showSlashMenu && (
+          <div
+            className="slash-menu"
+            role="listbox"
+            aria-label="Slash 命令补全"
+            data-testid="slash-command-menu"
+          >
+            {filteredSlashItems.map((item, idx) => {
+              const isHighlighted = idx === slashHighlightIdx;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  role="option"
+                  aria-selected={isHighlighted}
+                  className={`slash-menu-item ${isHighlighted ? "highlighted" : ""}`}
+                  data-testid="slash-command-item"
+                  data-command={item.command}
+                  onMouseEnter={() => setSlashHighlightIdx(idx)}
+                  onMouseDown={(e) => {
+                    e.preventDefault();
+                    executeSlashItem(item);
+                  }}
+                >
+                  <span className="slash-item-left">
+                    <span className="slash-item-cmd">{item.command}</span>
+                    {item.kind === "skill" && (
+                      <span className="slash-skill-tag">Skill</span>
+                    )}
+                  </span>
+                  <span className="slash-item-desc">{item.description}</span>
+                </button>
+              );
+            })}
+          </div>
+        )}
+
         <textarea
+          ref={textareaRef}
           className="composer-input"
-          placeholder="描述你想做的页面或调整，支持粘贴截图，按 Enter 发送（Shift+Enter 换行）..."
+          data-testid="chat-composer-input"
+          placeholder="描述你想做的页面或调整，输入 / 唤起命令与 Skills，支持粘贴截图..."
           value={promptInput}
           onChange={(e) => onPromptChange(e.target.value)}
           onPaste={handlePaste}
           onKeyDown={(e) => {
+            if (showSlashMenu) {
+              if (e.key === "ArrowDown") {
+                e.preventDefault();
+                setSlashHighlightIdx((idx) => (idx + 1) % filteredSlashItems.length);
+                return;
+              }
+              if (e.key === "ArrowUp") {
+                e.preventDefault();
+                setSlashHighlightIdx(
+                  (idx) => (idx - 1 + filteredSlashItems.length) % filteredSlashItems.length
+                );
+                return;
+              }
+              if (e.key === "Escape") {
+                e.preventDefault();
+                setSlashDismissed(true);
+                return;
+              }
+              if ((e.key === "Tab" || (e.key === "Enter" && !e.shiftKey)) && filteredSlashItems.length > 0) {
+                e.preventDefault();
+                const picked = filteredSlashItems[slashHighlightIdx] || filteredSlashItems[0];
+                executeSlashItem(picked);
+                return;
+              }
+            }
             if (e.key === "Enter" && !e.shiftKey) {
               e.preventDefault();
               onSend();

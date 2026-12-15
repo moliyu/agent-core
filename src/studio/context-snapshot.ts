@@ -1,3 +1,4 @@
+import path from "node:path";
 import type { ProxyNetworkMonitor } from "../bridge/proxy-network-monitor.js";
 import type { StudioConsoleErrorEntry } from "./bridge-hub.js";
 import type {
@@ -5,6 +6,7 @@ import type {
   PickedElementInfo,
   StudioSlotId,
   StudioSlotSnapshot,
+  WorkspaceSkill,
 } from "./types.js";
 
 export const MAX_STUDIO_CONTEXT_CHARS = 1180;
@@ -248,4 +250,38 @@ export function appendAttachmentsToPrompt(
     .map((a) => `[用户附带图片: ${a.path.trim()}]`);
   if (lines.length === 0) return prompt;
   return `${prompt}\n\n${lines.join("\n")}`;
+}
+
+export interface ParsedSlashSkillInvocation {
+  skillId: string;
+  restPrompt: string;
+}
+
+export function parseSlashSkillInvocation(prompt: string): ParsedSlashSkillInvocation | null {
+  const trimmed = (prompt || "").trim();
+  const match = trimmed.match(/^\/([a-zA-Z0-9][a-zA-Z0-9._-]{0,63})(?:\s+([\s\S]*))?$/);
+  if (!match) return null;
+  return {
+    skillId: match[1],
+    restPrompt: (match[2] || "").trim(),
+  };
+}
+
+export function buildInvokedSkillBlock(skill: WorkspaceSkill): string {
+  const skillDir = path.dirname(skill.filePath);
+  return [
+    `<invoked_skill name="${skill.id}" path="${skill.filePath}" dir="${skillDir}">`,
+    skill.content.trim(),
+    `</invoked_skill>`,
+    `用户通过 /${skill.id} 显式触发了上述工作区 Skill，请严格遵循其中的规范与步骤执行任务。`,
+  ].join("\n");
+}
+
+export function injectInvokedSkillToPrompt(
+  userPrompt: string,
+  skill: WorkspaceSkill | null
+): string {
+  if (!skill) return userPrompt;
+  const block = buildInvokedSkillBlock(skill);
+  return `${block}\n\n${userPrompt}`;
 }

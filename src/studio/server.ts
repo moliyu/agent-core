@@ -13,9 +13,12 @@ import { StudioBridgeHub } from "./bridge-hub.js";
 import {
   appendAttachmentsToPrompt,
   buildStudioContextSnapshot,
+  injectInvokedSkillToPrompt,
+  parseSlashSkillInvocation,
   prependStudioContext,
 } from "./context-snapshot.js";
 import { StudioEnvironmentStore, resolveStudioHomeDir } from "./env-store.js";
+import { SkillStoreError, StudioSkillStore } from "./skill-store.js";
 import { StudioMcpHttpHandler } from "./mcp-http.js";
 import {
   STUDIO_UPSTREAM_PREFIX,
@@ -323,6 +326,7 @@ export class StudioServer {
   private readonly engineRegistry: EngineRegistry;
   private readonly envStore: StudioEnvironmentStore;
   private readonly sessionStore: StudioSessionStore;
+  private readonly skillStore: StudioSkillStore;
   private readonly attachmentsDir: string;
 
   private httpServer: http.Server | null = null;
@@ -401,6 +405,7 @@ export class StudioServer {
       sessionsDir: options.sessionsDir,
       defaultEngine,
     });
+    this.skillStore = new StudioSkillStore(this.workspaceDir);
     this.attachmentsDir = options.attachmentsDir
       ? path.resolve(options.attachmentsDir)
       : path.join(resolveStudioHomeDir(), "attachments");
@@ -864,6 +869,106 @@ export class StudioServer {
         const engines = await this.probeEngines(true);
         sendJson(res, 200, { ok: true, engines, state: this.getStatePayload() });
         return;
+      }
+
+      if (method === "GET" && pathname === "/api/skills") {
+        sendJson(res, 200, {
+          skills: this.skillStore.listSkills(),
+          skillsDir: this.skillStore.getSkillsRoot(),
+        });
+        return;
+      }
+
+      if (method === "POST" && pathname === "/api/skills") {
+        try {
+          const body = await readJsonBody(req);
+          const created = this.skillStore.createSkill({
+            id: body.id,
+            name: body.name,
+            description: body.description,
+            body: body.body,
+            content: body.content,
+          });
+          const skills = this.skillStore.listSkills();
+          this.broadcastUi({ type: "skills_updated", skills });
+          sendJson(res, 201, { skill: created, skills });
+        } catch (err: any) {
+          const status = err instanceof SkillStoreError ? err.statusCode : 400;
+          sendJson(res, status, { error: err?.message || String(err) });
+        }
+        return;
+      }
+
+      if (method === "POST" && pathname === "/api/skills/import-path") {
+        try {
+          const body = await readJsonBody(req);
+          const result = this.skillStore.importFromPath(
+            typeof body.sourcePath === "string" ? body.sourcePath : "",
+            Boolean(body.overwrite)
+          );
+          const skills = this.skillStore.listSkills();
+          this.broadcastUi({ type: "skills_updated", skills });
+          sendJson(res, 200, { ok: true, ...result, skills });
+        } catch (err: any) {
+          const status = err instanceof SkillStoreError ? err.statusCode : 400;
+          sendJson(res, status, { error: err?.message || String(err) });
+        }
+        return;
+      }
+
+      if (method === "POST" && pathname === "/api/skills/import-files") {
+        try {
+          const body = await readJsonBody(req, MAX_ATTACHMENT_BODY_BYTES);
+          const result = this.skillStore.importFromFiles(
+            {
+              skillId: typeof body.skillId === "string" ? body.skillId : undefined,
+              files: Array.isArray(body.files) ? body.files : [],
+            },
+            Boolean(body.overwrite)
+          );
+          const skills = this.skillStore.listSkills();
+          this.broadcastUi({ type: "skills_updated", skills });
+          sendJson(res, 200, { ok: true, ...result, skills });
+        } catch (err: any) {
+          const status =
+            err instanceof SkillStoreError
+              ? err.statusCode
+              : err?.statusCode === 413
+                ? 413
+                : 400;
+          sendJson(res, status, { error: err?.message || String(err) });
+        }
+        return;
+      }
+
+      const skillItemMatch = pathname.match(/^\/api\/skills\/([^/]+)$/);
+      if (skillItemMatch) {
+        const skillId = decodeURIComponent(skillItemMatch[1]);
+        if (method === "PUT") {
+          try {
+            const body = await readJsonBody(req);
+            const updated = this.skillStore.updateSkill(skillId, body.content);
+            const skills = this.skillStore.listSkills();
+            this.broadcastUi({ type: "skills_updated", skills });
+            sendJson(res, 200, { skill: updated, skills });
+          } catch (err: any) {
+            const status = err instanceof SkillStoreError ? err.statusCode : 400;
+            sendJson(res, status, { error: err?.message || String(err) });
+          }
+          return;
+        }
+        if (method === "DELETE") {
+          try {
+            this.skillStore.deleteSkill(skillId);
+            const skills = this.skillStore.listSkills();
+            this.broadcastUi({ type: "skills_updated", skills });
+            sendJson(res, 200, { ok: true, deletedId: skillId, skills });
+          } catch (err: any) {
+            const status = err instanceof SkillStoreError ? err.statusCode : 400;
+            sendJson(res, status, { error: err?.message || String(err) });
+          }
+          return;
+        }
       }
 
       if (method === "GET" && pathname === "/api/environments") {
@@ -1418,7 +1523,10 @@ export class StudioServer {
             bridgeHub: this.bridgeHub,
             pickedElements,
           }).catch(() => "");
-          const promptWithContext = prependStudioContext(prompt, contextBlock);
+          const slashMatch = parseSlashSkillInvocation(prompt);
+          const invokedSkill = slashMatch ? this.skillStore.getSkill(slashMatch.skillId) : null;
+          const promptWithSkill = injectInvokedSkillToPrompt(prompt, invokedSkill);
+          const promptWithContext = prependStudioContext(promptWithSkill, contextBlock);
           const runnerPrompt = appendAttachmentsToPrompt(promptWithContext, attachments);
 
           return await runner.runTurn(

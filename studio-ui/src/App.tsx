@@ -4,6 +4,7 @@ import { ConfirmModal } from "./components/ConfirmModal";
 import { EnvModal } from "./components/EnvModal";
 import { HeaderBar } from "./components/HeaderBar";
 import { PreviewPane } from "./components/PreviewPane";
+import { SkillsModal } from "./components/SkillsModal";
 import type {
   AgentEngineId,
   AgentProbeResult,
@@ -18,6 +19,7 @@ import type {
   StudioSessionSummary,
   StudioSlotId,
   StudioStatePayload,
+  WorkspaceSkill,
 } from "./types";
 
 function resolveProxyIframeUrl(_slotId: StudioSlotId, proxyPort: number): string {
@@ -58,6 +60,10 @@ export function App() {
 
   // 环境管理 Modal
   const [showEnvModal, setShowEnvModal] = useState(false);
+  // 工作区 Skills 管理 Modal
+  const [showSkillsModal, setShowSkillsModal] = useState(false);
+  const [skills, setSkills] = useState<WorkspaceSkill[]>([]);
+  const [skillsDir, setSkillsDir] = useState("");
   const [envDraft, setEnvDraft] = useState<EnvFormDraft>({
     id: null,
     name: "",
@@ -155,6 +161,15 @@ export function App() {
       })
       .catch(() => {});
 
+    fetch("/api/skills")
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data: { skills?: WorkspaceSkill[]; skillsDir?: string } | null) => {
+        if (closed || !data) return;
+        if (Array.isArray(data.skills)) setSkills(data.skills);
+        if (typeof data.skillsDir === "string") setSkillsDir(data.skillsDir);
+      })
+      .catch(() => {});
+
     const connectWs = () => {
       if (closed) return;
       const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
@@ -201,6 +216,10 @@ export function App() {
             setMountedSlots((prev) => (prev[targetSlot] ? prev : { ...prev, [targetSlot]: true }));
             setSlotReloadNonce((prev) => ({ ...prev, [targetSlot]: prev[targetSlot] + 1 }));
           }
+          return;
+        }
+        if (msg.type === "skills_updated" && Array.isArray(msg.skills)) {
+          setSkills(msg.skills);
           return;
         }
         if (msg.type === "agent_event" && msg.event) {
@@ -512,6 +531,18 @@ export function App() {
 
   const environments: StudioEnvironment[] = studioState?.environments || [];
   const activeEnvId = studioState?.activeEnvId || "";
+
+  const openSkillsModal = () => {
+    setShowSkillsModal(true);
+    fetch("/api/skills")
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data: { skills?: WorkspaceSkill[]; skillsDir?: string } | null) => {
+        if (!data) return;
+        if (Array.isArray(data.skills)) setSkills(data.skills);
+        if (typeof data.skillsDir === "string") setSkillsDir(data.skillsDir);
+      })
+      .catch(() => {});
+  };
 
   const openEnvModal = () => {
     setEnvModalError("");
@@ -916,11 +947,13 @@ export function App() {
         activeSlot={activeSlot}
         environments={environments}
         activeEnvId={activeEnvId}
+        skillsCount={skills.length}
         showSettings={showSettings}
         permissionProfile={permissionProfile}
         onSwitchSlot={(slot) => void handleSwitchSlot(slot)}
         onActivateEnv={(envId) => void handleActivateEnv(envId)}
         onOpenEnvModal={openEnvModal}
+        onOpenSkillsModal={openSkillsModal}
         onToggleSettings={() => setShowSettings((v) => !v)}
         onChangePermissionProfile={setPermissionProfile}
       />
@@ -946,6 +979,7 @@ export function App() {
           currentModelOptions={currentModelOptions}
           refreshingEngines={refreshingEngines}
           isRunning={isRunning}
+          skills={skills}
           onEngineChange={handleEngineChange}
           onToggleSessionMenu={() => setShowSessionMenu((v) => !v)}
           onCloseSessionMenu={() => setShowSessionMenu(false)}
@@ -964,6 +998,10 @@ export function App() {
           onCustomModelInputChange={setCustomModelInput}
           onModelSelectChange={handleModelSelectChange}
           onRefreshEngines={() => void handleRefreshEngines()}
+          onOpenSkillsModal={openSkillsModal}
+          onOpenEnvModal={openEnvModal}
+          onTogglePicker={() => void handleTogglePicker()}
+          onReloadSlot={() => void handleReloadSlot()}
           onSend={() => void handleSend()}
           onStop={() => void handleStop()}
           onApproval={(id, ok) => void handleApproval(id, ok)}
@@ -1012,6 +1050,14 @@ export function App() {
         onDuplicateEnv={(env) => void handleDuplicateEnv(env)}
         onDeleteEnv={(envId) => void handleDeleteEnv(envId)}
         onSaveDraft={(activate) => void handleSaveEnvDraft(activate)}
+      />
+
+      <SkillsModal
+        open={showSkillsModal}
+        skills={skills}
+        skillsDir={skillsDir}
+        onClose={() => setShowSkillsModal(false)}
+        onSkillsUpdated={setSkills}
       />
 
       <ConfirmModal

@@ -156,3 +156,13 @@ export interface ChatTurnMessage {
   engineLabel?: string;
   model?: string;
 }
+
+export interface WorkspaceSkill {
+  id: string;
+  name: string;
+  description: string;
+  content: string;
+  filePath: string;
+  extraFileCount: number;
+  updatedAt: number;
+}
