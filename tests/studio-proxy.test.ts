@@ -140,6 +140,35 @@ describe("StudioReverseProxy header & HTML rewrites", () => {
     );
   });
 
+  it("updates Next.js RSC Flight T<hex> byte length when rewriting window.__RUNTIME_ENV__ (including split __next_f chunks)", () => {
+    const proxyOrigin = "http://localhost:3827";
+    const envPayload =
+      'window.__RUNTIME_ENV__={"NEXT_PUBLIC_OASIS_HOST":"https://sitsprint19.tranzvision.com.cn/admin","NEXT_PUBLIC_OASIS_SERVER_URL":"https://sitsprint19.tranzvision.com.cn/admin/api","NEXT_PUBLIC_EXPORT_HISTORY_DETAIL":"/excel_export_task/detail"};';
+    const origHex = Buffer.byteLength(envPayload, "utf-8").toString(16);
+
+    // Split the serialized Flight payload across two <script>self.__next_f.push(...)</script> tags
+    const splitAt = envPayload.indexOf("/detail");
+    const part1 = JSON.stringify(`1a:I[8006,[],"default"]\n16:T${origHex},${envPayload.slice(0, splitAt)}`);
+    const part2 = JSON.stringify(envPayload.slice(splitAt));
+    const html = `<!doctype html><html><head><script>${envPayload}</script></head><body><script>self.__next_f.push([1,${part1}])</script><script>self.__next_f.push([1,${part2}])</script></body></html>`;
+
+    const out = rewriteRuntimeEnvInHtml(html, proxyOrigin);
+
+    // Extract the two pushed JS strings and concatenate them exactly as Next.js Flight client does
+    const matches = [...out.matchAll(/self\.__next_f\.push\(\[1,("(?:[^"\\]|\\.)*")\]\)/g)];
+    expect(matches.length).toBe(2);
+    const decodedFlight = JSON.parse(matches[0][1]) + JSON.parse(matches[1][1]);
+
+    const tMatch = decodedFlight.match(/16:T([0-9a-f]+),([\s\S]+)$/);
+    expect(tMatch).not.toBeNull();
+    const declaredBytes = parseInt(tMatch![1], 16);
+    const actualPayload = tMatch![2];
+    expect(actualPayload).toContain(
+      `http://localhost:3827${STUDIO_UPSTREAM_PREFIX}${encodeUpstreamOrigin("https://sitsprint19.tranzvision.com.cn")}/admin/api`
+    );
+    expect(declaredBytes).toBe(Buffer.byteLength(actualPayload, "utf-8"));
+  });
+
   it("injects studio-bridge.js once into HTML", () => {
     const html = "<html><head><title>Test</title></head><body>Hi</body></html>";
     const injected = injectBridgeIntoHtml(html);
@@ -183,6 +212,13 @@ describe("StudioReverseProxy end-to-end HTTP & WS proxy", () => {
       if (req.url === "/admin/api/ping") {
         res.writeHead(200, { "Content-Type": "application/json" });
         res.end(JSON.stringify({ pong: true }));
+        return;
+      }
+      if (req.url === "/admin/config/config.js") {
+        res.writeHead(200, { "Content-Type": "application/javascript; charset=utf-8" });
+        res.end(
+          `window.APP_CONFIG = { VUE_APP_BASE_API: '${apiOrigin}/admin', VUE_APP_SITE_HOST: 'sitsprint19.tranzvision.com.cn' };`
+        );
         return;
       }
       res.writeHead(404);
@@ -284,6 +320,13 @@ describe("StudioReverseProxy end-to-end HTTP & WS proxy", () => {
         res.end();
         return;
       }
+      if (req.url === "/admin/config/config.js") {
+        res.writeHead(200, { "Content-Type": "application/javascript; charset=utf-8" });
+        res.end(
+          `window.APP_CONFIG = { VUE_APP_BASE_API: '${apiOrigin}/admin', VUE_APP_SITE_HOST: 'sitsprint19.tranzvision.com.cn' };`
+        );
+        return;
+      }
       res.writeHead(404);
       res.end("not found");
     });
@@ -311,6 +354,13 @@ describe("StudioReverseProxy end-to-end HTTP & WS proxy", () => {
           "Content-Encoding": "gzip",
         });
         res.end(body);
+        return;
+      }
+      if (req.url === "/admin/config/config.js") {
+        res.writeHead(200, { "Content-Type": "application/javascript; charset=utf-8" });
+        res.end(
+          `window.APP_CONFIG = { VUE_APP_BASE_API: '${apiOrigin}/admin', VUE_APP_SITE_HOST: 'sitsprint19.tranzvision.com.cn' };`
+        );
         return;
       }
       res.writeHead(404);
@@ -347,11 +397,16 @@ describe("StudioReverseProxy end-to-end HTTP & WS proxy", () => {
     expect(appHtml).toContain(`${proxyOrigin}${STUDIO_UPSTREAM_PREFIX}${encodedApi}/admin/api`);
     expect(appHtml).toContain("/__studio_bridge__.js");
 
-    // 3. Gzipped /app/runtime-env.js rewritten
+    // 3. Gzipped /app/runtime-env.js and /admin/config/config.js rewritten
     const envJsResp = await fetch(`${proxyOrigin}/app/runtime-env.js`);
     const envJs = await envJsResp.text();
     expect(envJs).toContain(`${proxyOrigin}${STUDIO_UPSTREAM_PREFIX}${encodedApi}/admin/api`);
     expect(envJs).toContain(`${proxyOrigin}${STUDIO_UPSTREAM_PREFIX}${encodedApi}/admin/#/login`);
+
+    const cfgJsResp = await fetch(`${proxyOrigin}/admin/config/config.js`);
+    const cfgJs = await cfgJsResp.text();
+    expect(cfgJs).toContain(`VUE_APP_BASE_API: '${proxyOrigin}${STUDIO_UPSTREAM_PREFIX}${encodedApi}/admin'`);
+    expect(cfgJs).toContain("VUE_APP_SITE_HOST: 'sitsprint19.tranzvision.com.cn'");
 
     // 4. Tunneled POST forwards body/headers, normalizes Set-Cookie Path=/, and records in ProxyNetworkMonitor
     const loginResp = await fetch(
@@ -397,5 +452,17 @@ describe("StudioReverseProxy end-to-end HTTP & WS proxy", () => {
     const badTarget = Buffer.from("file:///etc/passwd", "utf-8").toString("base64url");
     const badResp = await fetch(`${proxyOrigin}${STUDIO_UPSTREAM_PREFIX}${badTarget}/etc/passwd`);
     expect(badResp.status).toBe(400);
+
+    // 7. Switching targetUrl to include query (?ac=demoapp): / and /?_studio_reload=... preserve query without leaking _studio_reload
+    proxy.setTargetUrl(`http://127.0.0.1:${appPort}/app?ac=demoapp`);
+    const rootWithQueryResp = await fetch(`${proxyOrigin}/`, { redirect: "manual" });
+    expect(rootWithQueryResp.status).toBe(302);
+    expect(rootWithQueryResp.headers.get("location")).toBe("/app?ac=demoapp");
+
+    const reloadWithQueryResp = await fetch(`${proxyOrigin}/?_studio_reload=12345`, {
+      redirect: "manual",
+    });
+    expect(reloadWithQueryResp.status).toBe(302);
+    expect(reloadWithQueryResp.headers.get("location")).toBe("/app?ac=demoapp");
   });
 });

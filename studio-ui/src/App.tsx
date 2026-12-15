@@ -63,6 +63,17 @@ export function App() {
 
   const ideIframeRef = useRef<HTMLIFrameElement | null>(null);
   const appIframeRef = useRef<HTMLIFrameElement | null>(null);
+  const activeSlotRef = useRef<StudioSlotId>("ide");
+  // App iframe 按需挂载：未切到业务 App 前不在后台提前加载，避免在 IDE 登录前把 App 锁死在未登录页
+  const [mountedSlots, setMountedSlots] = useState<Record<StudioSlotId, boolean>>({
+    ide: true,
+    app: false,
+  });
+  // 通过递增 key 强制重建 iframe，解决跨源/同 URL 下 ref.src = ref.src 浏览器忽略或停留在旧路由的问题
+  const [slotReloadNonce, setSlotReloadNonce] = useState<Record<StudioSlotId, number>>({
+    ide: 0,
+    app: 0,
+  });
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
   const activeAssistantIdRef = useRef<string | null>(null);
   const activeTurnMetaRef = useRef<{
@@ -105,9 +116,13 @@ export function App() {
           return;
         }
         if (msg.type === "reload_slot") {
-          const ref = msg.slotId === "app" ? appIframeRef.current : ideIframeRef.current;
-          if (ref) {
-            ref.src = ref.src;
+          const targetSlot: StudioSlotId = msg.slotId === "app" ? "app" : "ide";
+          if (targetSlot === "app" && activeSlotRef.current !== "app") {
+            // 当前不在业务 App 视图时卸载旧 App iframe，待用户切回时以最新环境/登录态全新加载
+            setMountedSlots((prev) => (prev.app ? { ...prev, app: false } : prev));
+          } else {
+            setMountedSlots((prev) => (prev[targetSlot] ? prev : { ...prev, [targetSlot]: true }));
+            setSlotReloadNonce((prev) => ({ ...prev, [targetSlot]: prev[targetSlot] + 1 }));
           }
           return;
         }
@@ -394,6 +409,10 @@ export function App() {
   };
 
   const activeSlot: StudioSlotId = studioState?.activeSlot || "ide";
+  useEffect(() => {
+    activeSlotRef.current = activeSlot;
+    setMountedSlots((prev) => (prev[activeSlot] ? prev : { ...prev, [activeSlot]: true }));
+  }, [activeSlot]);
   const activeSlotSnap = useMemo(
     () => studioState?.slots.find((s) => s.slotId === activeSlot),
     [studioState, activeSlot]
@@ -559,8 +578,8 @@ export function App() {
   };
 
   const handleReloadSlot = () => {
-    const ref = activeSlot === "app" ? appIframeRef.current : ideIframeRef.current;
-    if (ref) ref.src = ref.src;
+    setMountedSlots((prev) => (prev[activeSlot] ? prev : { ...prev, [activeSlot]: true }));
+    setSlotReloadNonce((prev) => ({ ...prev, [activeSlot]: prev[activeSlot] + 1 }));
   };
 
   const handleSend = async () => {
@@ -974,18 +993,24 @@ export function App() {
           <div className="iframe-stack">
             {studioState && (
               <>
-                <iframe
-                  ref={ideIframeRef}
-                  src={ideIframeSrc}
-                  className={`preview-iframe ${activeSlot !== "ide" ? "hidden" : ""}`}
-                  aria-label="Oasis IDE 内嵌视图"
-                />
-                <iframe
-                  ref={appIframeRef}
-                  src={appIframeSrc}
-                  className={`preview-iframe ${activeSlot !== "app" ? "hidden" : ""}`}
-                  aria-label="Oasis App 内嵌视图"
-                />
+                {mountedSlots.ide && (
+                  <iframe
+                    key={`ide-${slotReloadNonce.ide}`}
+                    ref={ideIframeRef}
+                    src={ideIframeSrc}
+                    className={`preview-iframe ${activeSlot !== "ide" ? "hidden" : ""}`}
+                    aria-label="Oasis IDE 内嵌视图"
+                  />
+                )}
+                {mountedSlots.app && (
+                  <iframe
+                    key={`app-${slotReloadNonce.app}`}
+                    ref={appIframeRef}
+                    src={appIframeSrc}
+                    className={`preview-iframe ${activeSlot !== "app" ? "hidden" : ""}`}
+                    aria-label="Oasis App 内嵌视图"
+                  />
+                )}
               </>
             )}
           </div>

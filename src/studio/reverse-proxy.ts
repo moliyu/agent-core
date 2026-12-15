@@ -134,15 +134,40 @@ export function rewriteRuntimeEnvInHtml(html: string, proxyOrigin: string): stri
     if (objEnd === -1) break;
 
     const objSlice = html.slice(objStart, objEnd + 1);
+    let deltaBytes = 0;
     const rewrittenSlice = objSlice.replace(
       /(\\*['"])(https?:\/\/[^'"\\\r\n]+)\1/gi,
       (_full, quote: string, url: string) => {
         const rewritten = rewriteUrlToTunnel(url, proxyOrigin);
+        if (rewritten !== url) {
+          deltaBytes +=
+            Buffer.byteLength(rewritten, "utf-8") - Buffer.byteLength(url, "utf-8");
+        }
         return `${quote}${rewritten}${quote}`;
       }
     );
 
-    result += html.slice(lastIndex, objStart) + rewrittenSlice;
+    let prefixSegment = html.slice(lastIndex, match.index);
+    if (deltaBytes !== 0) {
+      // Next.js RSC Flight text chunk header: <rowId>:T<hexByteLen>,<payload>
+      // Rewriting URLs inside the serialized payload changes its UTF-8 byte length;
+      // if the hex length prefix is not updated, React's Flight parser truncates the chunk
+      // and aborts hydration (blank page).
+      const rscHeaderMatch = prefixSegment.match(
+        /([0-9a-f]+):T([0-9a-f]+),((?:\s|\\[nrt])*)$/i
+      );
+      if (rscHeaderMatch) {
+        const oldLen = parseInt(rscHeaderMatch[2], 16);
+        const newLen = oldLen + deltaBytes;
+        if (Number.isFinite(newLen) && newLen >= 0) {
+          prefixSegment =
+            prefixSegment.slice(0, prefixSegment.length - rscHeaderMatch[0].length) +
+            `${rscHeaderMatch[1]}:T${newLen.toString(16)},${rscHeaderMatch[3]}`;
+        }
+      }
+    }
+
+    result += prefixSegment + html.slice(match.index, objStart) + rewrittenSlice;
     lastIndex = objEnd + 1;
     marker.lastIndex = objEnd + 1;
   }
@@ -152,7 +177,12 @@ export function rewriteRuntimeEnvInHtml(html: string, proxyOrigin: string): stri
 
 function isRuntimeEnvRequest(urlPath: string): boolean {
   const pathname = urlPath.split("?")[0].split("#")[0];
-  return pathname === "/runtime-env.js" || pathname.endsWith("/runtime-env.js");
+  return (
+    pathname === "/runtime-env.js" ||
+    pathname.endsWith("/runtime-env.js") ||
+    pathname === "/config/config.js" ||
+    pathname.endsWith("/config/config.js")
+  );
 }
 
 export function rewriteSetCookieHeader(rawCookie: string): string {
@@ -461,7 +491,7 @@ export class StudioReverseProxy {
       forwardPath = parsedTunnel.upstreamPath;
     } else if (
       (req.method === "GET" || req.method === "HEAD") &&
-      reqUrl === "/" &&
+      (reqUrl === "/" || reqUrl.startsWith("/?")) &&
       this.targetUrlObj.pathname &&
       this.targetUrlObj.pathname !== "/"
     ) {
