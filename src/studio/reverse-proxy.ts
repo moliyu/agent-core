@@ -13,6 +13,147 @@ const inflate = promisify(zlib.inflate);
 const brotliDecompress = promisify(zlib.brotliDecompress);
 
 const MAX_CAPTURE_BODY_BYTES = 256 * 1024;
+export const STUDIO_UPSTREAM_PREFIX = "/__studio_upstream__/";
+
+export function encodeUpstreamOrigin(origin: string): string {
+  const parsed = new URL(origin);
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    throw new Error(`不支持的上游协议: ${parsed.protocol}`);
+  }
+  return Buffer.from(parsed.origin, "utf-8").toString("base64url");
+}
+
+export function decodeUpstreamOrigin(encoded: string): URL | null {
+  if (!encoded || encoded.length > 512) return null;
+  try {
+    const raw = Buffer.from(encoded, "base64url").toString("utf-8");
+    const parsed = new URL(raw);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return null;
+    if (parsed.origin !== raw) return null;
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+export interface ParsedTunnelRequest {
+  upstreamOrigin: URL;
+  upstreamPath: string;
+}
+
+export function parseUpstreamTunnelPath(reqUrl: string): ParsedTunnelRequest | null {
+  if (!reqUrl.startsWith(STUDIO_UPSTREAM_PREFIX)) return null;
+  const afterPrefix = reqUrl.slice(STUDIO_UPSTREAM_PREFIX.length);
+  const sepIdx = afterPrefix.search(/[/?]/);
+  const encoded = sepIdx === -1 ? afterPrefix : afterPrefix.slice(0, sepIdx);
+  const rest = sepIdx === -1 ? "/" : afterPrefix.slice(sepIdx);
+  const upstreamPath = rest.startsWith("/") ? rest : `/${rest}`;
+  const upstreamOrigin = decodeUpstreamOrigin(encoded);
+  if (!upstreamOrigin) return null;
+  return { upstreamOrigin, upstreamPath };
+}
+
+export function rewriteUrlToTunnel(rawUrl: string, proxyOrigin: string): string {
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    return rawUrl;
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    return rawUrl;
+  }
+  if (parsed.origin.toLowerCase() === proxyOrigin.toLowerCase()) {
+    return rawUrl;
+  }
+  const encoded = encodeUpstreamOrigin(parsed.origin);
+  const match = rawUrl.match(/^https?:\/\/[^/?#]+(.*)$/i);
+  const rest = match ? match[1] : `${parsed.pathname}${parsed.search}${parsed.hash}`;
+  return `${proxyOrigin}${STUDIO_UPSTREAM_PREFIX}${encoded}${rest}`;
+}
+
+export function rewriteRuntimeEnvJs(jsContent: string, proxyOrigin: string): string {
+  return jsContent.replace(
+    /(['"])(https?:\/\/[^'"\\\r\n]+)\1/gi,
+    (_full, quote: string, url: string) => {
+      const rewritten = rewriteUrlToTunnel(url, proxyOrigin);
+      return `${quote}${rewritten}${quote}`;
+    }
+  );
+}
+
+export function rewriteRuntimeEnvInHtml(html: string, proxyOrigin: string): string {
+  if (!html.includes("window.__RUNTIME_ENV__")) return html;
+  const marker = /window\.__RUNTIME_ENV__\s*=\s*\{/g;
+  let result = "";
+  let lastIndex = 0;
+  let match: RegExpExecArray | null;
+
+  while ((match = marker.exec(html)) !== null) {
+    const objStart = match.index + match[0].length - 1;
+    let depth = 0;
+    let inQuote: string | null = null;
+    let escaped = false;
+    let objEnd = -1;
+
+    for (let i = objStart; i < html.length; i++) {
+      const ch = html[i];
+      if (inQuote) {
+        if (escaped) {
+          escaped = false;
+          continue;
+        }
+        if (ch === "\\") {
+          escaped = true;
+          continue;
+        }
+        if (ch === inQuote) {
+          inQuote = null;
+        }
+        continue;
+      }
+      if (ch === '"' || ch === "'") {
+        // Handle escaped quote inside Next.js RSC stringified JS (e.g. \"key\":\"val\")
+        if (i > objStart && html[i - 1] === "\\") {
+          continue;
+        }
+        inQuote = ch;
+        continue;
+      }
+      if (ch === "{") {
+        depth++;
+      } else if (ch === "}") {
+        depth--;
+        if (depth === 0) {
+          objEnd = i;
+          break;
+        }
+      }
+    }
+
+    if (objEnd === -1) break;
+
+    const objSlice = html.slice(objStart, objEnd + 1);
+    const rewrittenSlice = objSlice.replace(
+      /(\\*['"])(https?:\/\/[^'"\\\r\n]+)\1/gi,
+      (_full, quote: string, url: string) => {
+        const rewritten = rewriteUrlToTunnel(url, proxyOrigin);
+        return `${quote}${rewritten}${quote}`;
+      }
+    );
+
+    result += html.slice(lastIndex, objStart) + rewrittenSlice;
+    lastIndex = objEnd + 1;
+    marker.lastIndex = objEnd + 1;
+  }
+
+  return lastIndex === 0 ? html : result + html.slice(lastIndex);
+}
+
+function isRuntimeEnvRequest(urlPath: string): boolean {
+  const pathname = urlPath.split("?")[0].split("#")[0];
+  return pathname === "/runtime-env.js" || pathname.endsWith("/runtime-env.js");
+}
 
 export function rewriteSetCookieHeader(rawCookie: string): string {
   const parts = rawCookie.split(";").map((p) => p.trim()).filter(Boolean);
@@ -20,12 +161,18 @@ export function rewriteSetCookieHeader(rawCookie: string): string {
 
   const kept: string[] = [parts[0]];
   let hasSameSite = false;
+  let hasPath = false;
 
   for (let i = 1; i < parts.length; i++) {
     const part = parts[i];
     const lower = part.toLowerCase();
     if (lower.startsWith("domain=")) continue;
     if (lower === "secure") continue;
+    if (lower.startsWith("path=")) {
+      hasPath = true;
+      kept.push("Path=/");
+      continue;
+    }
     if (lower.startsWith("samesite=")) {
       const val = lower.slice("samesite=".length).trim();
       hasSameSite = true;
@@ -35,6 +182,9 @@ export function rewriteSetCookieHeader(rawCookie: string): string {
     kept.push(part);
   }
 
+  if (!hasPath) {
+    kept.push("Path=/");
+  }
   if (!hasSameSite) {
     kept.push("SameSite=Lax");
   }
@@ -76,14 +226,21 @@ export function rewriteCspHeader(csp: string, studioPort: number): string {
 export function rewriteLocationHeader(
   location: string,
   upstreamOrigin: string,
-  proxyOrigin: string
+  proxyOrigin: string,
+  primaryTargetOrigin?: string
 ): string {
   if (!location) return location;
+  const primaryOrigin = (primaryTargetOrigin || upstreamOrigin).toLowerCase();
   try {
     const resolved = new URL(location, upstreamOrigin);
-    if (resolved.origin.toLowerCase() === upstreamOrigin.toLowerCase()) {
+    if (resolved.protocol !== "http:" && resolved.protocol !== "https:") {
+      return location;
+    }
+    if (resolved.origin.toLowerCase() === primaryOrigin) {
       return `${proxyOrigin}${resolved.pathname}${resolved.search}${resolved.hash}`;
     }
+    const encoded = encodeUpstreamOrigin(resolved.origin);
+    return `${proxyOrigin}${STUDIO_UPSTREAM_PREFIX}${encoded}${resolved.pathname}${resolved.search}${resolved.hash}`;
   } catch {
     // keep relative or unparseable locations as-is
   }
@@ -289,12 +446,41 @@ export class StudioReverseProxy {
       return;
     }
 
-    const upstream = this.targetUrlObj;
+    let upstream = this.targetUrlObj;
+    let forwardPath = reqUrl;
+    const isTunnelRequest = reqUrl.startsWith(STUDIO_UPSTREAM_PREFIX);
+
+    if (isTunnelRequest) {
+      const parsedTunnel = parseUpstreamTunnelPath(reqUrl);
+      if (!parsedTunnel) {
+        res.writeHead(400, { "Content-Type": "text/plain; charset=utf-8" });
+        res.end("无效的 Studio 上游隧道目标");
+        return;
+      }
+      upstream = parsedTunnel.upstreamOrigin;
+      forwardPath = parsedTunnel.upstreamPath;
+    } else if (
+      (req.method === "GET" || req.method === "HEAD") &&
+      reqUrl === "/" &&
+      this.targetUrlObj.pathname &&
+      this.targetUrlObj.pathname !== "/"
+    ) {
+      // 当目标 URL 带子路径（如 https://host/app）时，访问反代根路径自动重定向到目标子路径
+      const targetEntryPath = `${this.targetUrlObj.pathname}${this.targetUrlObj.search}${this.targetUrlObj.hash}`;
+      res.writeHead(302, {
+        Location: targetEntryPath,
+        "Cache-Control": "no-store",
+      });
+      res.end();
+      return;
+    }
+
     const isHttps = upstream.protocol === "https:";
     const upstreamPort = upstream.port ? parseInt(upstream.port, 10) : isHttps ? 443 : 80;
     const proxyHostHeader =
-      req.headers.host || `${this.options.slotId}.localhost:${this.boundPort}`;
+      req.headers.host || `localhost:${this.boundPort}`;
     const proxyOrigin = `http://${proxyHostHeader}`;
+    const primaryTargetOrigin = this.targetUrlObj.origin;
 
     // 缓冲请求体以便转发和代理抓包
     const reqChunks: Buffer[] = [];
@@ -327,7 +513,12 @@ export class StudioReverseProxy {
       if (lower === "referer" && typeof value === "string") {
         try {
           const refUrl = new URL(value);
-          outHeaders["referer"] = `${upstream.origin}${refUrl.pathname}${refUrl.search}`;
+          const refTunnel = parseUpstreamTunnelPath(`${refUrl.pathname}${refUrl.search}`);
+          if (refTunnel && refTunnel.upstreamOrigin.origin === upstream.origin) {
+            outHeaders["referer"] = `${upstream.origin}${refTunnel.upstreamPath}`;
+          } else {
+            outHeaders["referer"] = `${upstream.origin}${refUrl.pathname}${refUrl.search}`;
+          }
         } catch {
           outHeaders["referer"] = upstream.origin + "/";
         }
@@ -339,7 +530,7 @@ export class StudioReverseProxy {
       outHeaders["content-length"] = String(reqBody.length);
     }
 
-    const fullUpstreamUrl = `${upstream.origin}${reqUrl}`;
+    const fullUpstreamUrl = `${upstream.origin}${forwardPath}`;
     const method = (req.method || "GET").toUpperCase();
     const flatReqHeaders: Record<string, string> = {};
     for (const [k, v] of Object.entries(outHeaders)) {
@@ -352,7 +543,7 @@ export class StudioReverseProxy {
       {
         hostname: upstream.hostname,
         port: upstreamPort,
-        path: reqUrl,
+        path: forwardPath,
         method,
         headers: outHeaders,
         ...(isHttps ? { rejectUnauthorized: false } : {}),
@@ -363,8 +554,11 @@ export class StudioReverseProxy {
         const contentType = String(proxyRes.headers["content-type"] || "");
         const contentEncoding = String(proxyRes.headers["content-encoding"] || "");
         const isHtml = contentType.toLowerCase().includes("text/html");
+        const isRuntimeEnvJs =
+          !isHtml && statusCode >= 200 && statusCode < 300 && isRuntimeEnvRequest(forwardPath);
+        const shouldRewriteBody = isHtml || isRuntimeEnvJs;
         const captureNet =
-          !isHtml && shouldCaptureNetwork(method, reqUrl, req.headers, contentType);
+          !shouldRewriteBody && shouldCaptureNetwork(method, forwardPath, req.headers, contentType);
 
         let monitorReqId: string | undefined;
         if (captureNet) {
@@ -389,9 +583,10 @@ export class StudioReverseProxy {
           if (value === undefined) continue;
           const lower = key.toLowerCase();
           if (lower === "x-frame-options") continue;
-          if (lower === "transfer-encoding" && isHtml) continue;
-          if (lower === "content-encoding" && isHtml) continue;
-          if (lower === "content-length" && isHtml) continue;
+          if (lower === "transfer-encoding" && shouldRewriteBody) continue;
+          if (lower === "content-encoding" && shouldRewriteBody) continue;
+          if (lower === "content-length" && shouldRewriteBody) continue;
+          if (isRuntimeEnvJs && (lower === "etag" || lower === "last-modified")) continue;
 
           if (lower === "set-cookie") {
             const list = Array.isArray(value) ? value : [value];
@@ -408,7 +603,12 @@ export class StudioReverseProxy {
             continue;
           }
           if (lower === "location" && typeof value === "string") {
-            const rewritten = rewriteLocationHeader(value, upstream.origin, proxyOrigin);
+            const rewritten = rewriteLocationHeader(
+              value,
+              upstream.origin,
+              proxyOrigin,
+              primaryTargetOrigin
+            );
             respHeaders["location"] = rewritten;
             flatRespHeaders["location"] = rewritten;
             continue;
@@ -418,15 +618,23 @@ export class StudioReverseProxy {
           flatRespHeaders[lower] = Array.isArray(value) ? value.join(", ") : String(value);
         }
 
-        if (isHtml) {
+        if (shouldRewriteBody) {
           const chunks: Buffer[] = [];
           proxyRes.on("data", (chunk: Buffer) => chunks.push(chunk));
           proxyRes.on("end", async () => {
             try {
               const rawBuf = Buffer.concat(chunks);
               const decoded = await decompressBody(rawBuf, contentEncoding);
-              const injected = injectBridgeIntoHtml(decoded.toString("utf-8"));
-              const outBuf = Buffer.from(injected, "utf-8");
+              const text = decoded.toString("utf-8");
+              let transformed: string;
+              if (isHtml) {
+                const envRewritten = rewriteRuntimeEnvInHtml(text, proxyOrigin);
+                transformed = injectBridgeIntoHtml(envRewritten);
+              } else {
+                transformed = rewriteRuntimeEnvJs(text, proxyOrigin);
+                respHeaders["cache-control"] = "no-store";
+              }
+              const outBuf = Buffer.from(transformed, "utf-8");
               respHeaders["content-length"] = String(outBuf.length);
               res.writeHead(statusCode, statusMessage, respHeaders);
               res.end(outBuf);
@@ -434,7 +642,7 @@ export class StudioReverseProxy {
               if (!res.headersSent) {
                 res.writeHead(502, { "Content-Type": "text/plain; charset=utf-8" });
               }
-              res.end(`Studio 反代处理 HTML 失败: ${err?.message || err}`);
+              res.end(`Studio 反代处理响应失败: ${err?.message || err}`);
             }
           });
           return;

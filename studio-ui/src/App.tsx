@@ -12,12 +12,11 @@ import type {
 
 const CUSTOM_MODEL_SENTINEL = "__custom__";
 
-function resolveProxyIframeUrl(slotId: StudioSlotId, proxyPort: number): string {
+function resolveProxyIframeUrl(_slotId: StudioSlotId, proxyPort: number): string {
   const host = window.location.hostname || "localhost";
   const proto = window.location.protocol === "https:" ? "https:" : "http:";
-  if (host === "localhost" || host === "127.0.0.1") {
-    return `${proto}//${slotId}.localhost:${proxyPort}/`;
-  }
+  // 与 Studio 顶层保持同站（同为 localhost 或 127.0.0.1，仅端口不同），
+  // 避免 Chrome 将 ide.localhost / app.localhost 判为跨站而以 SchemefulSameSiteLax 拦截登录 Cookie
   return `${proto}//${host}:${proxyPort}/`;
 }
 

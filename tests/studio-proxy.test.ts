@@ -4,22 +4,34 @@ import { describe, it, expect, afterEach } from "vitest";
 import { WebSocket, WebSocketServer } from "ws";
 import { ProxyNetworkMonitor } from "../src/bridge/proxy-network-monitor.js";
 import {
+  STUDIO_UPSTREAM_PREFIX,
   StudioReverseProxy,
+  decodeUpstreamOrigin,
+  encodeUpstreamOrigin,
   injectBridgeIntoHtml,
+  parseUpstreamTunnelPath,
   rewriteCspHeader,
   rewriteLocationHeader,
+  rewriteRuntimeEnvInHtml,
+  rewriteRuntimeEnvJs,
   rewriteSetCookieHeader,
 } from "../src/studio/reverse-proxy.js";
 
 describe("StudioReverseProxy header & HTML rewrites", () => {
-  it("rewrites Set-Cookie removing Domain/Secure and downgrading SameSite=None to Lax", () => {
+  it("rewrites Set-Cookie removing Domain/Secure, downgrading SameSite=None to Lax, and normalizing restricted Path", () => {
     const out = rewriteSetCookieHeader(
-      "JSESSIONID=abc123; Path=/; Domain=.example.com; Secure; HttpOnly; SameSite=None"
+      "JSESSIONID=abc123; Path=/admin; Domain=.example.com; Secure; HttpOnly; SameSite=None"
     );
     expect(out).not.toMatch(/Domain=/i);
     expect(out).not.toMatch(/\bSecure\b/i);
+    expect(out).toContain("Path=/");
+    expect(out).not.toContain("Path=/admin");
     expect(out).toContain("SameSite=Lax");
     expect(out).toContain("HttpOnly");
+
+    const noPath = rewriteSetCookieHeader("token=xyz; HttpOnly");
+    expect(noPath).toContain("Path=/");
+    expect(noPath).toContain("SameSite=Lax");
   });
 
   it("strips frame-ancestors from CSP and permits studio WS/eval", () => {
@@ -32,13 +44,100 @@ describe("StudioReverseProxy header & HTML rewrites", () => {
     expect(out).toContain("'unsafe-eval'");
   });
 
-  it("rewrites upstream Location redirect to proxy origin", () => {
+  it("rewrites upstream Location redirect to proxy origin or upstream tunnel", () => {
     const out = rewriteLocationHeader(
       "https://sit.example.com/login?next=/home",
       "https://sit.example.com",
       "http://ide.localhost:3801"
     );
     expect(out).toBe("http://ide.localhost:3801/login?next=/home");
+
+    const externalOrigin = "https://api.example.com";
+    const encoded = encodeUpstreamOrigin(externalOrigin);
+    const extOut = rewriteLocationHeader(
+      "https://api.example.com/admin/#/login",
+      "https://sit.example.com",
+      "http://ide.localhost:3801",
+      "https://sit.example.com"
+    );
+    expect(extOut).toBe(`http://ide.localhost:3801${STUDIO_UPSTREAM_PREFIX}${encoded}/admin/#/login`);
+
+    const relOnTunnel = rewriteLocationHeader(
+      "/admin/sso?code=1",
+      "https://api.example.com",
+      "http://ide.localhost:3801",
+      "https://sit.example.com"
+    );
+    expect(relOnTunnel).toBe(
+      `http://ide.localhost:3801${STUDIO_UPSTREAM_PREFIX}${encoded}/admin/sso?code=1`
+    );
+  });
+
+  it("encodes/decodes valid http(s) origins and rejects non-http or malformed tunnel targets", () => {
+    const enc = encodeUpstreamOrigin("https://sitsprint19.tranzvision.com.cn");
+    expect(decodeUpstreamOrigin(enc)?.origin).toBe("https://sitsprint19.tranzvision.com.cn");
+
+    const parsed = parseUpstreamTunnelPath(`${STUDIO_UPSTREAM_PREFIX}${enc}/admin/api/login?a=1`);
+    expect(parsed?.upstreamOrigin.origin).toBe("https://sitsprint19.tranzvision.com.cn");
+    expect(parsed?.upstreamPath).toBe("/admin/api/login?a=1");
+
+    const badFile = Buffer.from("file:///etc/passwd", "utf-8").toString("base64url");
+    expect(decodeUpstreamOrigin(badFile)).toBeNull();
+    expect(parseUpstreamTunnelPath(`${STUDIO_UPSTREAM_PREFIX}${badFile}/etc/passwd`)).toBeNull();
+
+    const badWithPath = Buffer.from("https://example.com/extra", "utf-8").toString("base64url");
+    expect(decodeUpstreamOrigin(badWithPath)).toBeNull();
+  });
+
+  it("rewrites runtime-env.js external URLs to same-origin upstream tunnel while preserving paths/hashes/non-http", () => {
+    const js = `window.__RUNTIME_ENV__ = {
+      THEMES_REPO_URL: 'ssh://git@gitlab.example.com:3120/oasis2/themes.git',
+      NEXT_PUBLIC_SERVER_BASE_URL_LOCAL: '/api',
+      NEXT_PUBLIC_SERVER_BASE_URL_OASIS: 'https://sitsprint19.tranzvision.com.cn/admin/api',
+      NEXT_PUBLIC_OASIS_SERVER_URL: 'https://sitsprint19.tranzvision.com.cn/admin/api',
+      NEXT_PUBLIC_OASIS_HOST: 'https://sitsprint19.tranzvision.com.cn/admin',
+      NEXT_PUBLIC_LOGIN_URL: 'https://sitsprint19.tranzvision.com.cn/admin/#/login',
+      NEXT_PUBLIC_CDN_URL_PREFIX: 'https://sitsprint19.tranzvision.com.cn/admin/api/file/download?fileId=',
+      NEXT_PUBLIC_OASIS1_SITE_BASE_URL: 'https://sitsprint19.tranzvision.com.cn/admin/#/',
+    };`;
+    const enc = encodeUpstreamOrigin("https://sitsprint19.tranzvision.com.cn");
+    const proxyOrigin = "http://ide.localhost:3801";
+    const out = rewriteRuntimeEnvJs(js, proxyOrigin);
+
+    expect(out).toContain("THEMES_REPO_URL: 'ssh://git@gitlab.example.com:3120/oasis2/themes.git'");
+    expect(out).toContain("NEXT_PUBLIC_SERVER_BASE_URL_LOCAL: '/api'");
+    expect(out).toContain(
+      `NEXT_PUBLIC_SERVER_BASE_URL_OASIS: '${proxyOrigin}${STUDIO_UPSTREAM_PREFIX}${enc}/admin/api'`
+    );
+    expect(out).toContain(
+      `NEXT_PUBLIC_LOGIN_URL: '${proxyOrigin}${STUDIO_UPSTREAM_PREFIX}${enc}/admin/#/login'`
+    );
+    expect(out).toContain(
+      `NEXT_PUBLIC_CDN_URL_PREFIX: '${proxyOrigin}${STUDIO_UPSTREAM_PREFIX}${enc}/admin/api/file/download?fileId='`
+    );
+    expect(out).toContain(
+      `NEXT_PUBLIC_OASIS1_SITE_BASE_URL: '${proxyOrigin}${STUDIO_UPSTREAM_PREFIX}${enc}/admin/#/'`
+    );
+    // Idempotent
+    expect(rewriteRuntimeEnvJs(out, proxyOrigin)).toBe(out);
+  });
+
+  it("rewrites inline HTML window.__RUNTIME_ENV__ (both plain and Next.js RSC escaped) without touching other links", () => {
+    const enc = encodeUpstreamOrigin("https://sitsprint19.tranzvision.com.cn");
+    const proxyOrigin = "http://ide.localhost:3801";
+    const html = `<html><head><link rel="icon" href="https://sitsprint19.tranzvision.com.cn/icon.png"/><script>window.__RUNTIME_ENV__={"NEXT_PUBLIC_SERVER_BASE_URL_OASIS":"https://sitsprint19.tranzvision.com.cn/admin/api","NEXT_PUBLIC_LOGIN_URL":"https://sitsprint19.tranzvision.com.cn/admin/#/login"};</script></head><body><script>self.__next_f.push([1,"window.__RUNTIME_ENV__={\\\"NEXT_PUBLIC_SERVER_BASE_URL_OASIS\\\":\\\"https://sitsprint19.tranzvision.com.cn/admin/api\\\"}"])</script></body></html>`;
+    const out = rewriteRuntimeEnvInHtml(html, proxyOrigin);
+
+    expect(out).toContain('href="https://sitsprint19.tranzvision.com.cn/icon.png"');
+    expect(out).toContain(
+      `"NEXT_PUBLIC_SERVER_BASE_URL_OASIS":"${proxyOrigin}${STUDIO_UPSTREAM_PREFIX}${enc}/admin/api"`
+    );
+    expect(out).toContain(
+      `"NEXT_PUBLIC_LOGIN_URL":"${proxyOrigin}${STUDIO_UPSTREAM_PREFIX}${enc}/admin/#/login"`
+    );
+    expect(out).toContain(
+      `\\"NEXT_PUBLIC_SERVER_BASE_URL_OASIS\\":\\"${proxyOrigin}${STUDIO_UPSTREAM_PREFIX}${enc}/admin/api\\"`
+    );
   });
 
   it("injects studio-bridge.js once into HTML", () => {
@@ -158,5 +257,145 @@ describe("StudioReverseProxy end-to-end HTTP & WS proxy", () => {
       ws.on("error", reject);
     });
     expect(wsEcho).toBe("echo:hello-hmr");
+  });
+
+  it("proxies cross-origin API via /__studio_upstream__/, rewrites runtime-env.js & inline HTML, normalizes cookie Path, and redirects subpath targetUrl", async () => {
+    let seenApiHeaders: http.IncomingHttpHeaders = {};
+    let seenApiBody = "";
+
+    const apiServer = http.createServer((req, res) => {
+      if (req.url === "/admin/api/login?tenant=1" && req.method === "POST") {
+        seenApiHeaders = req.headers;
+        const chunks: Buffer[] = [];
+        req.on("data", (c: Buffer) => chunks.push(c));
+        req.on("end", () => {
+          seenApiBody = Buffer.concat(chunks).toString("utf-8");
+          res.writeHead(200, {
+            "Content-Type": "application/json",
+            "X-Frame-Options": "SAMEORIGIN",
+            "Set-Cookie": "SESSION=s123; Path=/admin; Domain=api.internal; Secure; HttpOnly; SameSite=None",
+          });
+          res.end(JSON.stringify({ ok: true, user: "admin" }));
+        });
+        return;
+      }
+      if (req.url === "/admin/redirect-ext") {
+        res.writeHead(302, { Location: "/admin/#/home" });
+        res.end();
+        return;
+      }
+      res.writeHead(404);
+      res.end("not found");
+    });
+    await new Promise<void>((resolve) => apiServer.listen(0, "127.0.0.1", () => resolve()));
+    const apiPort = (apiServer.address() as any).port;
+    const apiOrigin = `http://127.0.0.1:${apiPort}`;
+    cleanups.push(() => new Promise<void>((r) => apiServer.close(() => r())));
+
+    const appServer = http.createServer((req, res) => {
+      if (req.url === "/app") {
+        res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+        res.end(
+          `<!doctype html><html><head><script>window.__RUNTIME_ENV__={"NEXT_PUBLIC_OASIS_SERVER_URL":"${apiOrigin}/admin/api"};</script></head><body>AppHome</body></html>`
+        );
+        return;
+      }
+      if (req.url === "/app/runtime-env.js") {
+        const body = zlib.gzipSync(
+          Buffer.from(
+            `window.__RUNTIME_ENV__ = { NEXT_PUBLIC_OASIS_SERVER_URL: '${apiOrigin}/admin/api', NEXT_PUBLIC_LOGIN_URL: '${apiOrigin}/admin/#/login' };`
+          )
+        );
+        res.writeHead(200, {
+          "Content-Type": "application/javascript; charset=utf-8",
+          "Content-Encoding": "gzip",
+        });
+        res.end(body);
+        return;
+      }
+      res.writeHead(404);
+      res.end("not found");
+    });
+    await new Promise<void>((resolve) => appServer.listen(0, "127.0.0.1", () => resolve()));
+    const appPort = (appServer.address() as any).port;
+    cleanups.push(() => new Promise<void>((r) => appServer.close(() => r())));
+
+    const monitor = new ProxyNetworkMonitor();
+    const proxy = new StudioReverseProxy({
+      slotId: "app",
+      host: "127.0.0.1",
+      port: 0,
+      studioPort: 3800,
+      slotToken: "tok-app",
+      targetUrl: `http://127.0.0.1:${appPort}/app`,
+      networkMonitor: monitor,
+    });
+    const proxyPort = await proxy.start();
+    cleanups.push(() => proxy.stop());
+
+    const proxyOrigin = `http://127.0.0.1:${proxyPort}`;
+    const encodedApi = encodeUpstreamOrigin(apiOrigin);
+
+    // 1. Root request redirects to /app subpath
+    const rootResp = await fetch(`${proxyOrigin}/`, { redirect: "manual" });
+    expect(rootResp.status).toBe(302);
+    expect(rootResp.headers.get("location")).toBe("/app");
+
+    // 2. HTML inline window.__RUNTIME_ENV__ rewritten
+    const appHtmlResp = await fetch(`${proxyOrigin}/app`);
+    const appHtml = await appHtmlResp.text();
+    expect(appHtml).toContain(`${proxyOrigin}${STUDIO_UPSTREAM_PREFIX}${encodedApi}/admin/api`);
+    expect(appHtml).toContain("/__studio_bridge__.js");
+
+    // 3. Gzipped /app/runtime-env.js rewritten
+    const envJsResp = await fetch(`${proxyOrigin}/app/runtime-env.js`);
+    const envJs = await envJsResp.text();
+    expect(envJs).toContain(`${proxyOrigin}${STUDIO_UPSTREAM_PREFIX}${encodedApi}/admin/api`);
+    expect(envJs).toContain(`${proxyOrigin}${STUDIO_UPSTREAM_PREFIX}${encodedApi}/admin/#/login`);
+
+    // 4. Tunneled POST forwards body/headers, normalizes Set-Cookie Path=/, and records in ProxyNetworkMonitor
+    const loginResp = await fetch(
+      `${proxyOrigin}${STUDIO_UPSTREAM_PREFIX}${encodedApi}/admin/api/login?tenant=1`,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Origin: proxyOrigin,
+          Referer: `${proxyOrigin}/app`,
+        },
+        body: JSON.stringify({ username: "admin" }),
+      }
+    );
+    expect(loginResp.status).toBe(200);
+    expect(await loginResp.json()).toEqual({ ok: true, user: "admin" });
+    expect(seenApiBody).toBe('{"username":"admin"}');
+    expect(seenApiHeaders.host).toBe(`127.0.0.1:${apiPort}`);
+    expect(seenApiHeaders.origin).toBe(apiOrigin);
+    expect(loginResp.headers.get("x-frame-options")).toBeNull();
+    const cookie = loginResp.headers.get("set-cookie") || "";
+    expect(cookie).toContain("Path=/");
+    expect(cookie).not.toContain("Path=/admin");
+    expect(cookie).not.toMatch(/Domain=/i);
+    expect(cookie).not.toMatch(/\bSecure\b/i);
+    expect(cookie).toContain("SameSite=Lax");
+
+    const captured = monitor.listEntries({ urlFilter: "/admin/api/login" });
+    expect(captured.length).toBe(1);
+    expect(captured[0].url).toBe(`${apiOrigin}/admin/api/login?tenant=1`);
+
+    // 5. Tunneled 302 Location stays inside tunnel
+    const redirResp = await fetch(
+      `${proxyOrigin}${STUDIO_UPSTREAM_PREFIX}${encodedApi}/admin/redirect-ext`,
+      { redirect: "manual" }
+    );
+    expect(redirResp.status).toBe(302);
+    expect(redirResp.headers.get("location")).toBe(
+      `${proxyOrigin}${STUDIO_UPSTREAM_PREFIX}${encodedApi}/admin/#/home`
+    );
+
+    // 6. Invalid / non-HTTP tunnel target rejected with 400
+    const badTarget = Buffer.from("file:///etc/passwd", "utf-8").toString("base64url");
+    const badResp = await fetch(`${proxyOrigin}${STUDIO_UPSTREAM_PREFIX}${badTarget}/etc/passwd`);
+    expect(badResp.status).toBe(400);
   });
 });
