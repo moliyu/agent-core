@@ -1,4 +1,5 @@
 import { ICdpConnection } from "../cdp/cdp-client.js";
+import type { INetworkMonitor } from "./page-transport.js";
 
 export interface NetworkRequestEntry {
   requestId: string;
@@ -38,7 +39,7 @@ const CAPTURED_RESOURCE_TYPES = new Set(["XHR", "Fetch"]);
 /**
  * 基于 CDP Network 域的轻量页面接口监听缓冲器（默认仅记录 XHR / Fetch）
  */
-export class NetworkMonitor {
+export class NetworkMonitor implements INetworkMonitor {
   private entries = new Map<string, NetworkRequestEntry>();
   private order: string[] = [];
   private unsubscribers: Array<() => void> = [];

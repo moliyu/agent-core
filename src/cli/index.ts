@@ -1,3 +1,5 @@
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { runInit, runUpdate, syncWorkspaceTemplatesIfNeeded } from "./init.js";
 import { runSetup } from "./setup.js";
 import { runDoctor } from "./doctor.js";
@@ -9,14 +11,29 @@ import {
 import { ChromeLauncher } from "../cdp/chrome-launcher.js";
 import { WorkspaceContext } from "../workspace/context.js";
 import { startMcpServer } from "../mcp/server.js";
+import { runStudioCommand } from "./studio.js";
+
+export function parseFlagValue(argv: string[], flagName: string): string | undefined {
+  const prefix = `${flagName}=`;
+  for (let i = 0; i < argv.length; i++) {
+    const item = argv[i];
+    if (item.startsWith(prefix)) {
+      return item.slice(prefix.length);
+    }
+    if (item === flagName && i + 1 < argv.length && !argv[i + 1].startsWith("--")) {
+      return argv[i + 1];
+    }
+  }
+  return undefined;
+}
 
 export async function runCli(argv: string[]): Promise<void> {
   const command = argv[2] || "mcp";
 
-  // 参数解析辅助
+  // 参数解析辅助（同时兼容 --flag=val 与 --flag val）
   const getArgValue = (prefix: string): string | undefined => {
-    const item = argv.find((a) => a.startsWith(prefix));
-    return item ? item.slice(prefix.length) : undefined;
+    const flagName = prefix.endsWith("=") ? prefix.slice(0, -1) : prefix;
+    return parseFlagValue(argv, flagName);
   };
 
   const portVal = getArgValue("--port=");
@@ -138,6 +155,28 @@ export async function runCli(argv: string[]): Promise<void> {
     return;
   }
 
+  if (command === "studio") {
+    const host = getArgValue("--host=");
+    const ideUrl = getArgValue("--ide-url=");
+    const appUrl = getArgValue("--app-url=");
+    const idePortVal = getArgValue("--ide-port=");
+    const appPortVal = getArgValue("--app-port=");
+    const workspaceDir = getArgValue("--dir=");
+    const noOpen = argv.includes("--no-open");
+
+    await runStudioCommand({
+      host,
+      port: port ?? 3800,
+      idePort: idePortVal ? parseInt(idePortVal, 10) : undefined,
+      appPort: appPortVal ? parseInt(appPortVal, 10) : undefined,
+      ideUrl,
+      appUrl,
+      noOpen,
+      workspaceDir,
+    });
+    return;
+  }
+
   if (command === "mcp" || command === "start") {
     const workspace = WorkspaceContext.findAndLoad();
     const effectivePort = port ?? workspace.config.port;
@@ -165,9 +204,14 @@ Oasis Agent Core - Universal UI Editor Bridge & MCP Server
   update            刷新当前工作区的内置规范与 Skills（AGENTS.md/.agents/skills/.trae/components），保留 oasis.config.json
   launch-chrome     拉起独立免弹窗调试 Chrome (指定用户 Profile，免除频繁登录)
   mcp               以当前工作区为上下文，启动标准 MCP (Model Context Protocol) 服务
+  studio            启动本地一体化 Web 工作台（免 CDP 调试端口，内嵌 IDE/App 视图 + Codex/Claude Code 对话流）
 
 通用选项:
-  --port=<number>       指定 Chrome 调试端口 (默认: 9222)
+  --port=<number>       指定端口 (mcp/chrome 默认 9222；studio 默认 3800)
+  --host=<ip>           (studio) 指定监听地址 (默认 127.0.0.1，支持 0.0.0.0)
+  --ide-url=<url>       (studio) 指定内嵌 Oasis IDE 目标地址
+  --app-url=<url>       (studio) 指定内嵌业务 App / 管理端目标地址
+  --no-open             (studio) 启动后不自动打开系统浏览器
   --url=<string>        指定匹配的目标 Tab URL 关键字 (默认: "oasis")
   --dir=<path>          (setup) 指定目标工作区目录
   --editor-url=<url>    (setup) 指定 Oasis IDE 地址
@@ -180,4 +224,14 @@ Oasis Agent Core - Universal UI Editor Bridge & MCP Server
 
   console.error(`未知命令: "${command}"。请使用 --help 查看支持的命令。`);
   process.exit(1);
+}
+
+const isDirectExecution =
+  process.argv[1] &&
+  path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url));
+if (isDirectExecution) {
+  runCli(process.argv).catch((err) => {
+    console.error("[agent-core 致命错误]:", err);
+    process.exit(1);
+  });
 }

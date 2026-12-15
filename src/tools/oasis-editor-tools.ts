@@ -3,6 +3,10 @@ import path from "node:path";
 import { z } from "zod";
 import { OasisEditorBridge } from "../bridge/oasis-editor-bridge.js";
 import { PageBridge } from "../bridge/page-bridge.js";
+import {
+  BrowserSessionProvider,
+  getActiveBrowserSessionProvider,
+} from "../bridge/page-transport.js";
 import { WorkspaceContext } from "../workspace/context.js";
 import { openBlankCanvas, openExistingPage, ensureIdeReady, savePage, deletePage } from "../bridge/ide-actions.js";
 import { mountMenu, deleteMenu } from "../bridge/menu-actions.js";
@@ -55,6 +59,8 @@ export interface ToolExecutionContext {
   onEditorReady?: (editor: OasisEditorBridge) => void;
   /** 可选：持久化最近一次成功连接的 IDE targetId / URL */
   saveLastTargetId?: (targetId?: string, url?: string) => void;
+  /** 可选：Studio 无 CDP 会话提供器 */
+  sessionProvider?: BrowserSessionProvider;
 }
 
 export interface AgentToolDefinition {
@@ -1089,12 +1095,34 @@ export const launchBrowserTool: AgentToolDefinition = {
   }),
   execute: async (_editor, args, context) => {
     const workspace = context?.workspace ?? WorkspaceContext.findAndLoad();
-    const port = workspace.config.port ?? 9222;
-    const userDataDir = workspace.getUserDataDir();
     const targetUrl = args?.url || workspace.config.editor.url || "about:blank";
     const isIdeTarget =
       !args?.newTab &&
       (!args?.url || !workspace.config.editor.url || args.url === workspace.config.editor.url);
+
+    // Studio 内嵌无 CDP 模式：直接切换/打开工作台右侧内嵌视图，不拉起外部 Chrome
+    const sessionProvider = context?.sessionProvider ?? getActiveBrowserSessionProvider();
+    if (sessionProvider?.kind === "studio") {
+      const slot = isIdeTarget ? "ide" : "app";
+      const opened = await sessionProvider.openTab(targetUrl, {
+        slot,
+        newTab: Boolean(args?.newTab),
+      });
+      if (opened.id) {
+        await sessionProvider.activateTab(opened.id).catch(() => {});
+      }
+      const tabs = await sessionProvider.listTabs();
+      return {
+        status: "studio_embedded",
+        slot,
+        ...(targetUrl !== "about:blank" ? { targetUrl } : {}),
+        activeTab: opened,
+        tabs,
+      };
+    }
+
+    const port = workspace.config.port ?? 9222;
+    const userDataDir = workspace.getUserDataDir();
 
     const status = await ChromeLauncher.ensureRunning({
       port,

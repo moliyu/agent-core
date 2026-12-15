@@ -44,7 +44,11 @@ export interface EnsureIdeReadyResult {
 
 async function navigateAndWait(pageBridge: PageBridge, url: string): Promise<void> {
   try {
-    await pageBridge.connection.send("Page.navigate", { url });
+    if (typeof pageBridge.navigate === "function") {
+      await pageBridge.navigate(url);
+    } else {
+      await pageBridge.connection.send("Page.navigate", { url });
+    }
   } catch {
     await pageBridge.evaluate(`location.href = ${JSON.stringify(url)}`);
   }
@@ -369,22 +373,26 @@ export async function openBlankCanvas(
     throw new Error(clickNewBlank.reason);
   }
 
-  // 使用 CDP 真实硬件鼠标点击事件，确保 React 合成事件完美触发
+  // 派发点击事件（CDP 模式走 Input.dispatchMouseEvent；Studio 模式走页面内 Pointer+Mouse+click）
   if (clickNewBlank.x && clickNewBlank.y) {
-    await pageBridge.connection.send("Input.dispatchMouseEvent", {
-      type: "mousePressed",
-      x: clickNewBlank.x,
-      y: clickNewBlank.y,
-      button: "left",
-      clickCount: 1,
-    });
-    await pageBridge.connection.send("Input.dispatchMouseEvent", {
-      type: "mouseReleased",
-      x: clickNewBlank.x,
-      y: clickNewBlank.y,
-      button: "left",
-      clickCount: 1,
-    });
+    if (typeof pageBridge.dispatchClick === "function") {
+      await pageBridge.dispatchClick(clickNewBlank.x, clickNewBlank.y);
+    } else {
+      await pageBridge.connection.send("Input.dispatchMouseEvent", {
+        type: "mousePressed",
+        x: clickNewBlank.x,
+        y: clickNewBlank.y,
+        button: "left",
+        clickCount: 1,
+      });
+      await pageBridge.connection.send("Input.dispatchMouseEvent", {
+        type: "mouseReleased",
+        x: clickNewBlank.x,
+        y: clickNewBlank.y,
+        button: "left",
+        clickCount: 1,
+      });
+    }
   }
 
   // 4. 轮询等待画布通信 Bridge 就绪 (最多等待 15 秒)

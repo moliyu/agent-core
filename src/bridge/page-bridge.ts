@@ -1,5 +1,6 @@
-import { ICdpConnection } from "../cdp/cdp-client.js";
-import { NetworkMonitor } from "./network-monitor.js";
+import type { ICdpConnection } from "../cdp/cdp-client.js";
+import { CdpTransport } from "./cdp-transport.js";
+import type { INetworkMonitor, PageTransport } from "./page-transport.js";
 
 export interface EvaluateOptions {
   timeoutMs?: number;
@@ -27,82 +28,116 @@ export interface PageFetchResult {
 
 const MAX_FETCH_TEXT_CHARS = 30000;
 
+function isPageTransport(value: ICdpConnection | PageTransport): value is PageTransport {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    "kind" in value &&
+    typeof (value as PageTransport).evaluate === "function" &&
+    typeof (value as PageTransport).getNetworkMonitor === "function"
+  );
+}
+
+function createTransportConnectionShim(transport: PageTransport): ICdpConnection {
+  return {
+    send: async <T = any>(method: string, params?: Record<string, any>): Promise<T> => {
+      if (method === "Page.navigate" && typeof params?.url === "string") {
+        await transport.navigate(params.url);
+        return {} as T;
+      }
+      if (method === "Page.reload") {
+        await transport.reload(Boolean(params?.ignoreCache));
+        return {} as T;
+      }
+      if (method === "Page.bringToFront") {
+        await transport.activate();
+        return {} as T;
+      }
+      if (method === "Input.dispatchMouseEvent" && params?.type === "mousePressed") {
+        if (typeof params.x === "number" && typeof params.y === "number") {
+          await transport.dispatchClick(params.x, params.y);
+        }
+        return {} as T;
+      }
+      if (method === "Input.dispatchMouseEvent" && params?.type === "mouseReleased") {
+        return {} as T;
+      }
+      throw new Error(`当前传输层 (${transport.kind}) 不支持直接调用 CDP 方法: ${method}`);
+    },
+    on: () => () => {},
+    close: () => {
+      transport.close();
+    },
+  };
+}
+
 export class PageBridge {
-  public readonly networkMonitor: NetworkMonitor;
+  public readonly transport: PageTransport;
+  public readonly connection: ICdpConnection;
+  public readonly networkMonitor: INetworkMonitor;
+  private readonly _targetUrl?: string;
+  private readonly _targetId?: string;
 
   constructor(
-    public readonly connection: ICdpConnection,
-    public readonly targetUrl?: string,
-    public readonly targetId?: string
+    connectionOrTransport: ICdpConnection | PageTransport,
+    targetUrl?: string,
+    targetId?: string
   ) {
-    this.networkMonitor = new NetworkMonitor(connection);
+    if (isPageTransport(connectionOrTransport)) {
+      this.transport = connectionOrTransport;
+      this.connection =
+        connectionOrTransport instanceof CdpTransport
+          ? connectionOrTransport.connection
+          : createTransportConnectionShim(connectionOrTransport);
+      this._targetUrl = targetUrl;
+      this._targetId = targetId;
+    } else {
+      const cdpTransport = new CdpTransport(connectionOrTransport, targetUrl, targetId);
+      this.transport = cdpTransport;
+      this.connection = connectionOrTransport;
+      this._targetUrl = targetUrl;
+      this._targetId = targetId;
+    }
+    this.networkMonitor = this.transport.getNetworkMonitor();
+  }
+
+  public get targetUrl(): string | undefined {
+    return this.transport.targetUrl ?? this._targetUrl;
+  }
+
+  public get targetId(): string | undefined {
+    return this.transport.targetId ?? this._targetId;
   }
 
   /**
-   * 启用必要的 CDP 域（Runtime, Page, Network 等）
+   * 启用必要的传输域（CDP 为 Runtime/Page/Network；Studio Bridge 为代理网络监控）
    */
   public async init(): Promise<void> {
-    await this.connection.send("Runtime.enable");
-    await this.connection.send("Page.enable");
-    await this.networkMonitor.start();
+    await this.transport.init();
   }
 
   /**
-   * 将当前标签页切换到前台激活状态（Chrome 中聚焦到该 Tab）
+   * 将当前标签页切换到前台激活状态
    */
   public async activate(): Promise<void> {
-    await this.connection.send("Page.bringToFront").catch(() => {});
+    await this.transport.activate();
   }
 
   /**
    * 在目标页面的主执行上下文中执行原生 JavaScript 表达式
    */
   public async evaluate<T = any>(expression: string, options: EvaluateOptions = {}): Promise<T> {
-    const { timeoutMs = 10000, awaitPromise = true, returnByValue = true } = options;
-
-    const res = await this.connection.send<{
-      result: {
-        type: string;
-        value?: any;
-        description?: string;
-        objectId?: string;
-      };
-      exceptionDetails?: {
-        text: string;
-        exception?: { description?: string; value?: any };
-      };
-    }>(
-      "Runtime.evaluate",
-      {
-        expression,
-        returnByValue,
-        awaitPromise,
-        timeout: timeoutMs,
-      },
-      timeoutMs + 2000
-    );
-
-    if (res.exceptionDetails) {
-      const desc =
-        res.exceptionDetails.exception?.description ||
-        res.exceptionDetails.exception?.value ||
-        res.exceptionDetails.text;
-      throw new Error(`页面脚本执行抛出异常: ${desc}`);
-    }
-
-    return res.result?.value;
+    return this.transport.evaluate<T>(expression, options);
   }
 
   /**
    * 安全调用挂载在页面 window 上的某个方法
-   * 例如: bridge.callWindowMethod("myApp.getComponentTree")
    */
   public async callWindowMethod<T = any>(
     methodPath: string,
     args: any[] = [],
     options: EvaluateOptions = {}
   ): Promise<T> {
-    // 构造安全的调用表达式，防止深层属性访问 undefined 崩溃
     const serializedArgs = JSON.stringify(args);
     const expression = `
       (async function() {
@@ -155,14 +190,28 @@ export class PageBridge {
    * 刷新页面
    */
   public async reload(ignoreCache = false): Promise<void> {
-    await this.connection.send("Page.reload", { ignoreCache });
+    await this.transport.reload(ignoreCache);
   }
 
   /**
    * 导航到新地址
    */
   public async navigate(url: string): Promise<void> {
-    await this.connection.send("Page.navigate", { url });
+    await this.transport.navigate(url);
+  }
+
+  /**
+   * 在指定坐标派发点击（CDP 走 Input.dispatchMouseEvent；Studio Bridge 走页面内 Pointer+Mouse+click）
+   */
+  public async dispatchClick(x: number, y: number): Promise<void> {
+    await this.transport.dispatchClick(x, y);
+  }
+
+  /**
+   * 关闭当前传输句柄
+   */
+  public close(): void {
+    this.transport.close();
   }
 
   /**

@@ -1,0 +1,687 @@
+import crypto from "node:crypto";
+import fs from "node:fs";
+import http from "node:http";
+import net from "node:net";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { WebSocket, WebSocketServer } from "ws";
+import { setActiveBrowserSessionProvider } from "../bridge/page-transport.js";
+import { WorkspaceContext } from "../workspace/context.js";
+import { StudioApprovalGate } from "./approval-gate.js";
+import { StudioBridgeHub } from "./bridge-hub.js";
+import { StudioMcpHttpHandler } from "./mcp-http.js";
+import { StudioReverseProxy } from "./reverse-proxy.js";
+import { createDefaultRunners, probeAllRunners } from "./runners/index.js";
+import type {
+  AgentEngineId,
+  AgentProbeResult,
+  AgentRunner,
+  PermissionProfile,
+  StudioAgentEvent,
+  StudioSlotId,
+} from "./types.js";
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+
+export interface StudioServerOptions {
+  host?: string;
+  port?: number;
+  idePort?: number;
+  appPort?: number;
+  ideUrl?: string;
+  appUrl?: string;
+  workspaceDir?: string;
+  staticUiDir?: string;
+  runners?: Record<AgentEngineId, AgentRunner>;
+}
+
+export interface StudioStartResult {
+  host: string;
+  port: number;
+  idePort: number;
+  appPort: number;
+  studioUrl: string;
+  ideProxyUrl: string;
+  appProxyUrl: string;
+  mcpUrl: string;
+  mcpToken: string;
+}
+
+interface ActiveTurn {
+  sessionId: string;
+  abortController: AbortController;
+}
+
+const MIME_TYPES: Record<string, string> = {
+  ".html": "text/html; charset=utf-8",
+  ".js": "application/javascript; charset=utf-8",
+  ".mjs": "application/javascript; charset=utf-8",
+  ".css": "text/css; charset=utf-8",
+  ".json": "application/json; charset=utf-8",
+  ".svg": "image/svg+xml",
+  ".png": "image/png",
+  ".ico": "image/x-icon",
+  ".woff2": "font/woff2",
+};
+
+export function isLoopbackHost(host: string): boolean {
+  const h = (host || "").trim().toLowerCase();
+  return h === "127.0.0.1" || h === "localhost" || h === "::1";
+}
+
+export function isAllowedLocalHostHeader(hostHeader: string | undefined): boolean {
+  if (!hostHeader) return true;
+  const hostname = hostHeader.replace(/:\d+$/, "").trim().toLowerCase();
+  return (
+    hostname === "localhost" ||
+    hostname === "127.0.0.1" ||
+    hostname === "[::1]" ||
+    hostname === "::1" ||
+    hostname.endsWith(".localhost")
+  );
+}
+
+async function findAvailablePort(
+  preferredPort: number,
+  host: string,
+  exclude: Set<number> = new Set(),
+  maxAttempts = 30
+): Promise<number> {
+  if (preferredPort === 0) return 0;
+  for (let offset = 0; offset < maxAttempts; offset++) {
+    const candidate = preferredPort + offset;
+    if (exclude.has(candidate)) continue;
+    const free = await new Promise<boolean>((resolve) => {
+      const tester = net.createServer();
+      tester.once("error", () => resolve(false));
+      tester.once("listening", () => {
+        tester.close(() => resolve(true));
+      });
+      tester.listen(candidate, host);
+    });
+    if (free) return candidate;
+  }
+  throw new Error(`无法在 ${host} 上找到可用端口（起始端口 ${preferredPort}）`);
+}
+
+async function readJsonBody(req: http.IncomingMessage): Promise<any> {
+  const chunks: Buffer[] = [];
+  for await (const chunk of req) {
+    chunks.push(typeof chunk === "string" ? Buffer.from(chunk) : chunk);
+  }
+  const raw = Buffer.concat(chunks).toString("utf-8").trim();
+  if (!raw) return {};
+  return JSON.parse(raw);
+}
+
+function sendJson(res: http.ServerResponse, status: number, data: unknown): void {
+  const body = JSON.stringify(data);
+  res.writeHead(status, {
+    "Content-Type": "application/json; charset=utf-8",
+    "Cache-Control": "no-store",
+  });
+  res.end(body);
+}
+
+export class StudioServer {
+  private readonly host: string;
+  private readonly workspaceDir: string;
+  private readonly staticUiDir: string;
+  private readonly mcpToken: string;
+  private readonly runners: Record<AgentEngineId, AgentRunner>;
+
+  private httpServer: http.Server | null = null;
+  private wss: WebSocketServer | null = null;
+  private uiClients = new Set<WebSocket>();
+
+  private bridgeHub: StudioBridgeHub;
+  private approvalGate: StudioApprovalGate;
+  private mcpHandler: StudioMcpHttpHandler;
+  private ideProxy: StudioReverseProxy | null = null;
+  private appProxy: StudioReverseProxy | null = null;
+
+  private boundPort = 3800;
+  private boundIdePort = 3801;
+  private boundAppPort = 3802;
+  private activeSlot: StudioSlotId = "ide";
+  private ideUrl: string;
+  private appUrl: string;
+
+  private sessionId: string = `sess-${crypto.randomBytes(6).toString("hex")}`;
+  private engineSessionIds = new Map<AgentEngineId, string>();
+  private activeTurn: ActiveTurn | null = null;
+  private cachedEngines: AgentProbeResult[] | null = null;
+
+  constructor(private readonly options: StudioServerOptions = {}) {
+    this.host = (options.host || "127.0.0.1").trim();
+    const workspace = WorkspaceContext.findAndLoad(options.workspaceDir);
+    this.workspaceDir = options.workspaceDir || workspace.rootDir;
+    this.ideUrl = options.ideUrl ?? workspace.config.editor.url ?? "";
+    this.appUrl = options.appUrl ?? workspace.config.preview?.url ?? "";
+    this.staticUiDir =
+      options.staticUiDir || path.resolve(__dirname, "..", "studio-ui");
+    this.mcpToken = crypto.randomBytes(24).toString("hex");
+    this.runners = options.runners || createDefaultRunners();
+
+    this.approvalGate = new StudioApprovalGate((ev) => {
+      this.broadcastUi({ type: "agent_event", event: ev });
+    });
+
+    this.bridgeHub = new StudioBridgeHub({
+      onSlotStateChange: () => {
+        this.broadcastState();
+      },
+      onActivateSlot: (slotId) => {
+        this.activeSlot = slotId;
+        this.broadcastState();
+      },
+      onOpenSlotUrl: async (slotId, url) => {
+        await this.updateSlotTarget(slotId, url);
+      },
+    });
+
+    this.mcpHandler = new StudioMcpHttpHandler({
+      workspaceDir: this.workspaceDir,
+      mcpToken: this.mcpToken,
+      bridgeHub: this.bridgeHub,
+      approvalGate: this.approvalGate,
+      getActiveSessionId: () => this.activeTurn?.sessionId || this.sessionId,
+      onToolActivity: (act) => {
+        this.broadcastUi({ type: "mcp_activity", activity: act });
+      },
+    });
+  }
+
+  public async start(): Promise<StudioStartResult> {
+    const usedPorts = new Set<number>();
+    const preferredMain = this.options.port ?? 3800;
+    this.boundPort = await findAvailablePort(preferredMain, this.host, usedPorts);
+    if (this.boundPort > 0) usedPorts.add(this.boundPort);
+
+    const preferredIde = this.options.idePort ?? (this.boundPort > 0 ? this.boundPort + 1 : 0);
+    this.boundIdePort = await findAvailablePort(preferredIde, this.host, usedPorts);
+    if (this.boundIdePort > 0) usedPorts.add(this.boundIdePort);
+
+    const preferredApp =
+      this.options.appPort ?? (this.boundIdePort > 0 ? this.boundIdePort + 1 : 0);
+    this.boundAppPort = await findAvailablePort(preferredApp, this.host, usedPorts);
+    if (this.boundAppPort > 0) usedPorts.add(this.boundAppPort);
+
+    // 1. 启动主 HTTP + WS 服务
+    const httpServer = http.createServer((req, res) => {
+      void this.handleHttpRequest(req, res);
+    });
+    const wss = new WebSocketServer({ noServer: true });
+
+    httpServer.on("upgrade", (req, socket, head) => {
+      const reqUrl = new URL(req.url || "/", `http://${req.headers.host || "localhost"}`);
+      if (reqUrl.pathname === "/ws/bridge") {
+        const slot = reqUrl.searchParams.get("slot") || "";
+        const token = reqUrl.searchParams.get("token") || "";
+        if (!this.bridgeHub.validateSlotConnection(slot, token)) {
+          socket.write("HTTP/1.1 403 Forbidden\r\n\r\n");
+          socket.destroy();
+          return;
+        }
+        wss.handleUpgrade(req, socket, head, (ws) => {
+          this.bridgeHub.attachSocket(slot, ws);
+        });
+        return;
+      }
+
+      if (reqUrl.pathname === "/ws/ui") {
+        if (isLoopbackHost(this.host) && !isAllowedLocalHostHeader(req.headers.host)) {
+          socket.write("HTTP/1.1 403 Forbidden\r\n\r\n");
+          socket.destroy();
+          return;
+        }
+        wss.handleUpgrade(req, socket, head, (ws) => {
+          this.attachUiSocket(ws);
+        });
+        return;
+      }
+
+      socket.destroy();
+    });
+
+    await new Promise<void>((resolve, reject) => {
+      httpServer.once("error", reject);
+      httpServer.listen(this.boundPort, this.host, () => {
+        httpServer.off("error", reject);
+        const addr = httpServer.address();
+        if (addr && typeof addr === "object") {
+          this.boundPort = addr.port;
+        }
+        resolve();
+      });
+    });
+
+    this.httpServer = httpServer;
+    this.wss = wss;
+
+    // 2. 注册并启动 IDE / App 反向代理
+    const ideToken = this.bridgeHub.registerSlot("ide", this.boundIdePort, this.ideUrl);
+    const appToken = this.bridgeHub.registerSlot("app", this.boundAppPort, this.appUrl);
+
+    this.ideProxy = new StudioReverseProxy({
+      slotId: "ide",
+      host: this.host,
+      port: this.boundIdePort,
+      studioPort: this.boundPort,
+      slotToken: ideToken,
+      targetUrl: this.ideUrl,
+      networkMonitor: this.bridgeHub.getNetworkMonitor("ide"),
+    });
+    this.boundIdePort = await this.ideProxy.start();
+    this.bridgeHub.registerSlot("ide", this.boundIdePort, this.ideUrl);
+
+    this.appProxy = new StudioReverseProxy({
+      slotId: "app",
+      host: this.host,
+      port: this.boundAppPort,
+      studioPort: this.boundPort,
+      slotToken: appToken,
+      targetUrl: this.appUrl,
+      networkMonitor: this.bridgeHub.getNetworkMonitor("app"),
+    });
+    this.boundAppPort = await this.appProxy.start();
+    this.bridgeHub.registerSlot("app", this.boundAppPort, this.appUrl);
+
+    // 重新同步正确的 slotToken 到 proxy（确保 port=0 分配后 token 保持一致）
+    // registerSlot 复用 existing 时保持相同网络监听，这里我们需要确保 token 一致：
+    // 由于上面第一次 registerSlot 已创建 token 并传给 proxy，第二次无需重生成 token，直接更新 port 即可。
+    // 修正：在 proxy.start() 之后仅在 port 变化时更新 snapshot 的 proxyPort。
+    this.syncProxyTokens(ideToken, appToken);
+
+    // 注册全局活跃 BrowserSessionProvider，使所有离线/Admin 工具自动走 Studio 内嵌通道
+    setActiveBrowserSessionProvider(this.bridgeHub);
+
+    // 后台预探测 CLI 可用性
+    void this.probeEngines().catch(() => {});
+
+    const displayHost = this.host === "0.0.0.0" ? "localhost" : this.host === "127.0.0.1" ? "localhost" : this.host;
+    return {
+      host: this.host,
+      port: this.boundPort,
+      idePort: this.boundIdePort,
+      appPort: this.boundAppPort,
+      studioUrl: `http://${displayHost}:${this.boundPort}`,
+      ideProxyUrl: `http://ide.localhost:${this.boundIdePort}`,
+      appProxyUrl: `http://app.localhost:${this.boundAppPort}`,
+      mcpUrl: `http://127.0.0.1:${this.boundPort}/mcp`,
+      mcpToken: this.mcpToken,
+    };
+  }
+
+  private syncProxyTokens(ideToken: string, appToken: string): void {
+    // 保持 bridgeHub 的 slot token 与 proxy 内联脚本一致
+    const hubAny = this.bridgeHub as any;
+    const ideSlot = hubAny.slots?.get("ide");
+    if (ideSlot) {
+      ideSlot.token = ideToken;
+      ideSlot.proxyPort = this.boundIdePort;
+    }
+    const appSlot = hubAny.slots?.get("app");
+    if (appSlot) {
+      appSlot.token = appToken;
+      appSlot.proxyPort = this.boundAppPort;
+    }
+  }
+
+  public getBridgeHub(): StudioBridgeHub {
+    return this.bridgeHub;
+  }
+
+  public getApprovalGate(): StudioApprovalGate {
+    return this.approvalGate;
+  }
+
+  public getStatePayload() {
+    return {
+      host: this.host,
+      port: this.boundPort,
+      idePort: this.boundIdePort,
+      appPort: this.boundAppPort,
+      ideUrl: this.ideUrl,
+      appUrl: this.appUrl,
+      activeSlot: this.activeSlot,
+      workspaceDir: this.workspaceDir,
+      sessionId: this.sessionId,
+      running: Boolean(this.activeTurn),
+      slots: this.bridgeHub.getSnapshots(),
+      engines: this.cachedEngines || [],
+      pendingApprovals: this.approvalGate.listPending(),
+    };
+  }
+
+  public async probeEngines(force = false): Promise<AgentProbeResult[]> {
+    if (!force && this.cachedEngines) return this.cachedEngines;
+    const res = await probeAllRunners(this.runners);
+    this.cachedEngines = res;
+    this.broadcastState();
+    return res;
+  }
+
+  public async updateSlotTarget(slotId: StudioSlotId, url: string): Promise<void> {
+    const trimmed = (url || "").trim();
+    if (slotId === "ide") {
+      this.ideUrl = trimmed;
+      this.ideProxy?.setTargetUrl(trimmed);
+      this.bridgeHub.setSlotTargetUrl("ide", trimmed);
+    } else {
+      this.appUrl = trimmed;
+      this.appProxy?.setTargetUrl(trimmed);
+      this.bridgeHub.setSlotTargetUrl("app", trimmed);
+    }
+    this.broadcastUi({ type: "reload_slot", slotId });
+    this.broadcastState();
+  }
+
+  public async stop(): Promise<void> {
+    if (this.activeTurn) {
+      this.activeTurn.abortController.abort();
+      this.activeTurn = null;
+    }
+    this.approvalGate.abortAll("Studio Server 正在关闭");
+    this.bridgeHub.closeAll();
+    setActiveBrowserSessionProvider(null);
+
+    for (const ws of this.uiClients) {
+      try {
+        ws.close();
+      } catch {}
+    }
+    this.uiClients.clear();
+
+    await this.mcpHandler.closeAll();
+    await this.ideProxy?.stop();
+    await this.appProxy?.stop();
+    this.ideProxy = null;
+    this.appProxy = null;
+
+    if (this.wss) {
+      this.wss.close();
+      this.wss = null;
+    }
+    if (this.httpServer) {
+      const s = this.httpServer;
+      this.httpServer = null;
+      await new Promise<void>((resolve) => {
+        s.close(() => resolve());
+        s.closeAllConnections?.();
+      });
+    }
+  }
+
+  private attachUiSocket(ws: WebSocket): void {
+    this.uiClients.add(ws);
+    try {
+      ws.send(JSON.stringify({ type: "studio_state", state: this.getStatePayload() }));
+    } catch {}
+    ws.on("close", () => {
+      this.uiClients.delete(ws);
+    });
+    ws.on("error", () => {
+      this.uiClients.delete(ws);
+    });
+  }
+
+  private broadcastUi(payload: Record<string, unknown>): void {
+    const data = JSON.stringify(payload);
+    for (const ws of this.uiClients) {
+      if (ws.readyState === 1) {
+        try {
+          ws.send(data);
+        } catch {}
+      }
+    }
+  }
+
+  private broadcastState(): void {
+    this.broadcastUi({ type: "studio_state", state: this.getStatePayload() });
+  }
+
+  private async handleHttpRequest(
+    req: http.IncomingMessage,
+    res: http.ServerResponse
+  ): Promise<void> {
+    // 仅当监听回环地址时校验 Host，支持 --host 0.0.0.0 放开访问
+    if (isLoopbackHost(this.host) && !isAllowedLocalHostHeader(req.headers.host)) {
+      sendJson(res, 403, { error: "Forbidden host header" });
+      return;
+    }
+
+    const reqUrl = new URL(req.url || "/", `http://${req.headers.host || "localhost"}`);
+    const pathname = reqUrl.pathname;
+    const method = (req.method || "GET").toUpperCase();
+
+    // 1. 内置 Streamable HTTP MCP 端点
+    if (pathname === "/mcp") {
+      try {
+        const parsedBody = method === "POST" ? await readJsonBody(req) : undefined;
+        await this.mcpHandler.handleRequest(req, res, parsedBody);
+      } catch (err: any) {
+        if (!res.headersSent) {
+          sendJson(res, 500, { error: err?.message || String(err) });
+        }
+      }
+      return;
+    }
+
+    // 2. Studio REST API
+    if (pathname.startsWith("/api/")) {
+      await this.handleApiRequest(method, pathname, reqUrl, req, res);
+      return;
+    }
+
+    // 3. 静态前端产物 (dist/studio-ui/)
+    this.serveStaticUi(pathname, res);
+  }
+
+  private async handleApiRequest(
+    method: string,
+    pathname: string,
+    reqUrl: URL,
+    req: http.IncomingMessage,
+    res: http.ServerResponse
+  ): Promise<void> {
+    try {
+      if (method === "GET" && pathname === "/api/state") {
+        sendJson(res, 200, this.getStatePayload());
+        return;
+      }
+
+      if (method === "GET" && pathname === "/api/engines") {
+        const refresh = reqUrl.searchParams.get("refresh") === "1";
+        const engines = await this.probeEngines(refresh);
+        sendJson(res, 200, { engines });
+        return;
+      }
+
+      if (method === "POST" && pathname === "/api/config") {
+        const body = await readJsonBody(req);
+        if (typeof body.ideUrl === "string") {
+          await this.updateSlotTarget("ide", body.ideUrl);
+        }
+        if (typeof body.appUrl === "string") {
+          await this.updateSlotTarget("app", body.appUrl);
+        }
+        sendJson(res, 200, { ok: true, state: this.getStatePayload() });
+        return;
+      }
+
+      const slotActivateMatch = pathname.match(/^\/api\/slots\/(ide|app)\/activate$/);
+      if (method === "POST" && slotActivateMatch) {
+        this.activeSlot = slotActivateMatch[1] as StudioSlotId;
+        this.broadcastState();
+        sendJson(res, 200, { ok: true, activeSlot: this.activeSlot });
+        return;
+      }
+
+      const slotReloadMatch = pathname.match(/^\/api\/slots\/(ide|app)\/reload$/);
+      if (method === "POST" && slotReloadMatch) {
+        const slotId = slotReloadMatch[1] as StudioSlotId;
+        this.broadcastUi({ type: "reload_slot", slotId });
+        sendJson(res, 200, { ok: true, slotId });
+        return;
+      }
+
+      const approvalMatch = pathname.match(/^\/api\/approvals\/([^/]+)$/);
+      if (method === "POST" && approvalMatch) {
+        const approvalId = decodeURIComponent(approvalMatch[1]);
+        const body = await readJsonBody(req);
+        const resolved = this.approvalGate.resolveApproval(
+          approvalId,
+          Boolean(body.approved),
+          typeof body.reason === "string" ? body.reason : undefined
+        );
+        if (!resolved) {
+          sendJson(res, 404, { error: "未找到待审批操作或已过期" });
+          return;
+        }
+        this.broadcastState();
+        sendJson(res, 200, { ok: true, approvalId, approved: Boolean(body.approved) });
+        return;
+      }
+
+      if (method === "POST" && pathname === "/api/chat/stop") {
+        if (this.activeTurn) {
+          this.activeTurn.abortController.abort();
+          this.approvalGate.abortAll("用户已停止当前任务");
+        }
+        sendJson(res, 200, { ok: true });
+        return;
+      }
+
+      if (method === "POST" && pathname === "/api/chat/reset") {
+        if (this.activeTurn) {
+          this.activeTurn.abortController.abort();
+          this.activeTurn = null;
+        }
+        this.approvalGate.abortAll("已新建会话");
+        this.sessionId = `sess-${crypto.randomBytes(6).toString("hex")}`;
+        this.engineSessionIds.clear();
+        this.broadcastState();
+        sendJson(res, 200, { ok: true, sessionId: this.sessionId });
+        return;
+      }
+
+      if (method === "POST" && pathname === "/api/chat/send") {
+        if (this.activeTurn) {
+          sendJson(res, 409, { error: "当前已有对话正在执行，请等待完成或先点击停止" });
+          return;
+        }
+        const body = await readJsonBody(req);
+        const prompt = typeof body.prompt === "string" ? body.prompt.trim() : "";
+        if (!prompt) {
+          sendJson(res, 400, { error: "prompt 不能为空" });
+          return;
+        }
+
+        const engine: AgentEngineId =
+          body.engine === "claude-code" ? "claude-code" : "codex";
+        const runner = this.runners[engine];
+        if (!runner) {
+          sendJson(res, 400, { error: `不支持的引擎: ${engine}` });
+          return;
+        }
+
+        const permissionProfile: PermissionProfile =
+          body.permissionProfile === "safe" || body.permissionProfile === "full-auto"
+            ? body.permissionProfile
+            : "workspace-write";
+        const model =
+          typeof body.model === "string" && body.model.trim() ? body.model.trim() : undefined;
+
+        const sessionId =
+          typeof body.sessionId === "string" && body.sessionId.trim()
+            ? body.sessionId.trim()
+            : this.sessionId;
+        this.sessionId = sessionId;
+
+        const abortController = new AbortController();
+        this.activeTurn = { sessionId, abortController };
+        this.broadcastState();
+
+        const mcpUrl = `http://127.0.0.1:${this.boundPort}/mcp`;
+        const engineSessionId = this.engineSessionIds.get(engine);
+
+        void runner
+          .runTurn(
+            {
+              sessionId,
+              engineSessionId,
+              prompt,
+              cwd: this.workspaceDir,
+              model,
+              mcpEndpoint: { url: mcpUrl, token: this.mcpToken },
+              permissionProfile,
+              signal: abortController.signal,
+            },
+            (ev: StudioAgentEvent) => {
+              if (ev.type === "session_init" && ev.engineSessionId) {
+                this.engineSessionIds.set(engine, ev.engineSessionId);
+              }
+              this.broadcastUi({ type: "agent_event", event: ev });
+            }
+          )
+          .then((resTurn) => {
+            if (resTurn?.engineSessionId) {
+              this.engineSessionIds.set(engine, resTurn.engineSessionId);
+            }
+          })
+          .catch((err) => {
+            this.broadcastUi({
+              type: "agent_event",
+              event: {
+                type: "error",
+                sessionId,
+                code: "runner_exception",
+                message: err?.message || String(err),
+                recoverable: true,
+              },
+            });
+          })
+          .finally(() => {
+            if (this.activeTurn?.abortController === abortController) {
+              this.activeTurn = null;
+            }
+            this.broadcastState();
+          });
+
+        sendJson(res, 202, { accepted: true, sessionId, engine });
+        return;
+      }
+
+      sendJson(res, 404, { error: `未知 API 路由: ${method} ${pathname}` });
+    } catch (err: any) {
+      sendJson(res, 500, { error: err?.message || String(err) });
+    }
+  }
+
+  private serveStaticUi(pathname: string, res: http.ServerResponse): void {
+    const safeRel = path.normalize(pathname === "/" ? "/index.html" : pathname).replace(/^(\.\.[/\\])+/, "");
+    let filePath = path.join(this.staticUiDir, safeRel);
+
+    if (!fs.existsSync(filePath) || fs.statSync(filePath).isDirectory()) {
+      filePath = path.join(this.staticUiDir, "index.html");
+    }
+
+    if (!fs.existsSync(filePath)) {
+      res.writeHead(503, { "Content-Type": "text/html; charset=utf-8" });
+      res.end(
+        `<!doctype html><html><body style="font-family:sans-serif;padding:24px;background:#0d1117;color:#e6edf3;"><h2>Oasis Studio UI 尚未构建</h2><p>请先在仓库根目录运行 <code>npm run build</code> 构建前端产物至 <code>dist/studio-ui/</code>。</p></body></html>`
+      );
+      return;
+    }
+
+    const ext = path.extname(filePath).toLowerCase();
+    const contentType = MIME_TYPES[ext] || "application/octet-stream";
+    res.writeHead(200, {
+      "Content-Type": contentType,
+      "Cache-Control": ext === ".html" ? "no-store" : "public, max-age=3600",
+    });
+    fs.createReadStream(filePath).pipe(res);
+  }
+}

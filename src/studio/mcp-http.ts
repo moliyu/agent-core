@@ -1,0 +1,344 @@
+import crypto from "node:crypto";
+import type http from "node:http";
+import { Server } from "@modelcontextprotocol/sdk/server/index.js";
+import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
+import {
+  CallToolRequestSchema,
+  ListToolsRequestSchema,
+} from "@modelcontextprotocol/sdk/types.js";
+import { z } from "zod";
+import { OasisEditorBridge } from "../bridge/oasis-editor-bridge.js";
+import type { PageBridge } from "../bridge/page-bridge.js";
+import { ensureIdeReady } from "../bridge/ide-actions.js";
+import { getCurrentPackageVersion } from "../runtime/managed-runtime.js";
+import { allOasisTools, resolveToolExecutionMode } from "../tools/oasis-editor-tools.js";
+import { WorkspaceContext } from "../workspace/context.js";
+import type { StudioApprovalGate } from "./approval-gate.js";
+import type { StudioBridgeHub } from "./bridge-hub.js";
+import type { StudioSlotId } from "./types.js";
+
+export interface StudioMcpHttpOptions {
+  workspaceDir: string;
+  mcpToken: string;
+  bridgeHub: StudioBridgeHub;
+  approvalGate: StudioApprovalGate;
+  getActiveSessionId?: () => string | undefined;
+  onToolActivity?: (activity: {
+    phase: "start" | "result";
+    toolName: string;
+    args?: Record<string, any>;
+    ok?: boolean;
+    durationMs?: number;
+  }) => void;
+}
+
+const STUDIO_MCP_INSTRUCTIONS = [
+  "你是运行在 Oasis Studio 内嵌工作台中的低代码可视化页面编排助手。",
+  "所有浏览器操作均通过 Studio 内嵌视图与 studio-bridge.js 执行，无需启动外部 Chrome。",
+  "切换右侧 IDE/App 视图可调用 launch_browser；查看代理抓包调用 inspect_network；高危删除（confirm: true）会触发前端确认卡片等待用户确认。",
+].join("\n");
+
+/**
+ * 内置 Streamable HTTP MCP 服务端：挂载在 Studio Server 的 /mcp 端点，
+ * 携带独立 Bearer mcpToken 鉴权，直接将 26 个 Oasis 工具路由到 StudioBridgeHub。
+ */
+export class StudioMcpHttpHandler {
+  private sessions = new Map<
+    string,
+    { server: Server; transport: StreamableHTTPServerTransport }
+  >();
+  private mutationQueue: Promise<void> = Promise.resolve();
+
+  constructor(private readonly options: StudioMcpHttpOptions) {}
+
+  private enqueueMutation<T>(fn: () => Promise<T>): Promise<T> {
+    const run = this.mutationQueue.then(fn, fn);
+    this.mutationQueue = run.then(
+      () => undefined,
+      () => undefined
+    );
+    return run;
+  }
+
+  private resolveSlotForTarget(targetId?: string, urlMatch?: string): StudioSlotId {
+    if (targetId === "app" || targetId === "studio-app") return "app";
+    if (targetId === "ide" || targetId === "studio-ide") return "ide";
+    if (urlMatch) {
+      const needle = urlMatch.toLowerCase();
+      const snapshots = this.options.bridgeHub.getSnapshots();
+      const matched = snapshots.find(
+        (s) =>
+          (s.currentUrl || "").toLowerCase().includes(needle) ||
+          (s.targetUrl || "").toLowerCase().includes(needle) ||
+          (s.title || "").toLowerCase().includes(needle)
+      );
+      if (matched) return matched.slotId;
+      if (needle.includes("/app") || needle.includes("/admin") || needle.includes("/preview")) {
+        return "app";
+      }
+    }
+    return "ide";
+  }
+
+  private createConfiguredServer(): Server {
+    const serverVersion = getCurrentPackageVersion();
+    const server = new Server(
+      {
+        name: "oasis-agent-core",
+        version: serverVersion,
+      },
+      {
+        capabilities: { tools: {} },
+        instructions: STUDIO_MCP_INSTRUCTIONS,
+      }
+    );
+
+    const allTools = [...allOasisTools];
+
+    server.setRequestHandler(ListToolsRequestSchema, async () => {
+      return {
+        tools: allTools.map((t) => {
+          const jsonSchema = z.toJSONSchema(t.parameters, { target: "openapi-3.0" }) as any;
+          return {
+            name: t.name,
+            description: t.description,
+            inputSchema: {
+              type: "object",
+              properties: jsonSchema.properties ?? {},
+              required: jsonSchema.required ?? [],
+            },
+          };
+        }),
+      };
+    });
+
+    server.setRequestHandler(CallToolRequestSchema, async (request) => {
+      const { name, arguments: rawArgs } = request.params;
+      const tool = allTools.find((t) => t.name === name);
+      if (!tool) {
+        return {
+          isError: true,
+          content: [{ type: "text", text: `未知工具: ${name}` }],
+        };
+      }
+
+      const workspace = WorkspaceContext.findAndLoad(this.options.workspaceDir);
+      const startedAt = Date.now();
+
+      try {
+        const validatedArgs = tool.parameters.parse(rawArgs ?? {}) as Record<string, any>;
+
+        // 高危操作二次确认门禁
+        if (this.options.approvalGate.requiresApproval(name, validatedArgs)) {
+          const decision = await this.options.approvalGate.requestApproval(
+            name,
+            validatedArgs,
+            this.options.getActiveSessionId?.()
+          );
+          if (!decision.approved) {
+            return {
+              isError: true,
+              content: [
+                {
+                  type: "text",
+                  text: decision.reason || "用户已在 Studio 工作台拒绝该高危操作",
+                },
+              ],
+            };
+          }
+        }
+
+        this.options.onToolActivity?.({ phase: "start", toolName: name, args: validatedArgs });
+
+        const mode = resolveToolExecutionMode(tool);
+
+        const getOrInitPageBridge = async (
+          _excludeTargetIds?: string[],
+          overrideEditorUrl?: string
+        ): Promise<PageBridge> => {
+          if (overrideEditorUrl) {
+            await this.options.bridgeHub.openTab(overrideEditorUrl, { slot: "ide" });
+          }
+          return this.options.bridgeHub.createPageBridge("ide");
+        };
+
+        const getOrInitEditor = async (): Promise<OasisEditorBridge> => {
+          const pageBridge = this.options.bridgeHub.createPageBridge("ide");
+          const editor = new OasisEditorBridge(pageBridge);
+          try {
+            await editor.waitForReady(3500);
+            return editor;
+          } catch {
+            if (
+              workspace.config.editor.url ||
+              (workspace.config.editor.username && workspace.config.editor.password)
+            ) {
+              const res = await ensureIdeReady(pageBridge, {
+                editorUrl: workspace.config.editor.url,
+                editorUsername: workspace.config.editor.username,
+                editorPassword: workspace.config.editor.password,
+              }).catch(() => null);
+              if (res?.bridgeReady) return editor;
+            }
+            throw new Error(
+              "Studio 右侧 IDE 画布 Bridge 尚未就绪。请确认右侧已打开并登录 Oasis IDE 画布，或先调用 open_blank_canvas / open_page。"
+            );
+          }
+        };
+
+        let result: unknown;
+        switch (mode) {
+          case "offline": {
+            const getLiveEditor = async (): Promise<OasisEditorBridge | null> => {
+              try {
+                const pb = this.options.bridgeHub.createPageBridge("ide");
+                const ed = new OasisEditorBridge(pb);
+                const av = await ed.getAvailability();
+                return av?.available ? ed : null;
+              } catch {
+                return null;
+              }
+            };
+            result = await tool.execute(null as any, validatedArgs, {
+              workspace,
+              getLiveEditor,
+              sessionProvider: this.options.bridgeHub,
+            });
+            break;
+          }
+
+          case "page": {
+            const slotId = this.resolveSlotForTarget(
+              validatedArgs?.targetId,
+              validatedArgs?.urlMatch
+            );
+            const pageBridge = this.options.bridgeHub.createPageBridge(slotId);
+            result = await tool.execute(new OasisEditorBridge(pageBridge), validatedArgs, {
+              workspace,
+              pageBridge,
+              sessionProvider: this.options.bridgeHub,
+            });
+            break;
+          }
+
+          case "ide_lifecycle": {
+            result = await this.enqueueMutation(async () => {
+              return await tool.execute(null as any, validatedArgs, {
+                workspace,
+                getOrInitPageBridge,
+                sessionProvider: this.options.bridgeHub,
+              });
+            });
+            break;
+          }
+
+          case "editor_mutation": {
+            result = await this.enqueueMutation(async () => {
+              const editor = await getOrInitEditor();
+              return await tool.execute(editor, validatedArgs, {
+                workspace,
+                sessionProvider: this.options.bridgeHub,
+              });
+            });
+            break;
+          }
+
+          case "editor_read": {
+            const editor = await getOrInitEditor();
+            result = await tool.execute(editor, validatedArgs, {
+              workspace,
+              sessionProvider: this.options.bridgeHub,
+            });
+            break;
+          }
+        }
+
+        this.options.onToolActivity?.({
+          phase: "result",
+          toolName: name,
+          ok: true,
+          durationMs: Date.now() - startedAt,
+        });
+
+        return {
+          content: [
+            {
+              type: "text",
+              text: typeof result === "string" ? result : JSON.stringify(result, null, 2),
+            },
+          ],
+        };
+      } catch (err: any) {
+        this.options.onToolActivity?.({
+          phase: "result",
+          toolName: name,
+          ok: false,
+          durationMs: Date.now() - startedAt,
+        });
+        return {
+          isError: true,
+          content: [{ type: "text", text: `执行工具 [${name}] 出错: ${err?.message || err}` }],
+        };
+      }
+    });
+
+    return server;
+  }
+
+  public async handleRequest(
+    req: http.IncomingMessage,
+    res: http.ServerResponse,
+    parsedBody?: unknown
+  ): Promise<void> {
+    // 独立 Bearer Token 鉴权
+    const authHeader = String(req.headers.authorization || "");
+    const expected = `Bearer ${this.options.mcpToken}`;
+    if (authHeader !== expected) {
+      res.writeHead(401, { "Content-Type": "application/json; charset=utf-8" });
+      res.end(JSON.stringify({ error: "Unauthorized: invalid Studio MCP Bearer token" }));
+      return;
+    }
+
+    const sessionIdHeader = req.headers["mcp-session-id"];
+    const sessionId = Array.isArray(sessionIdHeader) ? sessionIdHeader[0] : sessionIdHeader;
+
+    if (sessionId && this.sessions.has(sessionId)) {
+      const existing = this.sessions.get(sessionId)!;
+      await existing.transport.handleRequest(req, res, parsedBody);
+      return;
+    }
+
+    if (req.method === "POST") {
+      const server = this.createConfiguredServer();
+      const transport = new StreamableHTTPServerTransport({
+        sessionIdGenerator: () => crypto.randomUUID(),
+        onsessioninitialized: (newSid) => {
+          this.sessions.set(newSid, { server, transport });
+        },
+      });
+      transport.onclose = () => {
+        const sid = transport.sessionId;
+        if (sid) {
+          this.sessions.delete(sid);
+        }
+      };
+      await server.connect(transport);
+      await transport.handleRequest(req, res, parsedBody);
+      return;
+    }
+
+    res.writeHead(400, { "Content-Type": "application/json; charset=utf-8" });
+    res.end(JSON.stringify({ error: "Missing or unknown mcp-session-id" }));
+  }
+
+  public async closeAll(): Promise<void> {
+    for (const { transport } of this.sessions.values()) {
+      try {
+        await transport.close();
+      } catch {
+        // ignore
+      }
+    }
+    this.sessions.clear();
+  }
+}

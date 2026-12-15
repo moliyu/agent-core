@@ -1,5 +1,6 @@
 import { OasisAgentCore } from "../index.js";
 import { PageBridge, PageFetchResult } from "./page-bridge.js";
+import { getActiveBrowserSessionProvider } from "./page-transport.js";
 import {
   BrowserTabSummary,
   findMatchingBrowserTab,
@@ -245,17 +246,28 @@ export async function connectAdminApiSession(
   deps: AdminApiSessionDeps = {}
 ): Promise<AdminApiSessionResult> {
   const port = options.port ?? 9222;
-  const getTabs = deps.listTabs ?? ((p: number) => listPageTabs(p));
-  const openNewTab = deps.openTab ?? ((p: number, url: string) => openBrowserTab(p, url));
+  const activeProvider = getActiveBrowserSessionProvider();
+  const getTabs =
+    deps.listTabs ??
+    (activeProvider
+      ? () => activeProvider.listTabs()
+      : (p: number) => listPageTabs(p));
+  const openNewTab =
+    deps.openTab ??
+    (activeProvider
+      ? async (_p: number, url: string) => (await activeProvider.openTab(url)).id
+      : (p: number, url: string) => openBrowserTab(p, url));
   const connectToTab =
     deps.connectTab ??
-    ((p: number, targetId: string) =>
-      OasisAgentCore.connect({
-        port: p,
-        preferredTargetId: targetId,
-        targetFilter: (t) => t.id === targetId,
-        includeNonEditor: true,
-      }));
+    (activeProvider
+      ? (_p: number, targetId: string) => activeProvider.connectTab(targetId)
+      : (p: number, targetId: string) =>
+          OasisAgentCore.connect({
+            port: p,
+            preferredTargetId: targetId,
+            targetFilter: (t) => t.id === targetId,
+            includeNonEditor: true,
+          }));
 
   let tabs = await getTabs(port);
   let apiTab = selectAdminApiTab(tabs, options);

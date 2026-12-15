@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import { OasisAgentCore } from "../index.js";
 import { PageBridge, PageFetchResult } from "./page-bridge.js";
+import { getActiveBrowserSessionProvider } from "./page-transport.js";
 import {
   BrowserTabSummary,
   findLoginRedirectTab,
@@ -311,16 +312,27 @@ export async function mountMenu(
     throw new Error("mount_menu 需要提供菜单显示名称 title。");
   }
 
-  const getTabs = deps.listTabs ?? ((p: number) => listPageTabs(p, { throwOnError: false, timeoutMs: 2500 }));
-  const openNewTab = deps.openTab ?? ((p: number, url: string) => openBrowserTab(p, url));
+  const activeProvider = getActiveBrowserSessionProvider();
+  const getTabs =
+    deps.listTabs ??
+    (activeProvider
+      ? () => activeProvider.listTabs()
+      : (p: number) => listPageTabs(p, { throwOnError: false, timeoutMs: 2500 }));
+  const openNewTab =
+    deps.openTab ??
+    (activeProvider
+      ? async (_p: number, url: string) => (await activeProvider.openTab(url, { slot: "app" })).id
+      : (p: number, url: string) => openBrowserTab(p, url));
   const connectToTab =
     deps.connectTab ??
-    ((p: number, targetId: string) =>
-      OasisAgentCore.connect({
-        port: p,
-        preferredTargetId: targetId,
-        includeNonEditor: true,
-      }));
+    (activeProvider
+      ? (_p: number, targetId: string) => activeProvider.connectTab(targetId)
+      : (p: number, targetId: string) =>
+          OasisAgentCore.connect({
+            port: p,
+            preferredTargetId: targetId,
+            includeNonEditor: true,
+          }));
 
   // 1. 前置门禁：查找已打开的业务应用标签页（零后台 API 调用）
   let tabs = await getTabs(port);
@@ -887,16 +899,27 @@ export async function deleteMenu(
     throw new Error("delete_menu 至少需要提供 menuId、pageId 或 title 中的一个来定位待删除菜单。");
   }
 
-  const getTabs = deps.listTabs ?? ((p: number) => listPageTabs(p, { throwOnError: false, timeoutMs: 2500 }));
-  const openNewTab = deps.openTab ?? ((p: number, url: string) => openBrowserTab(p, url));
+  const activeProvider = getActiveBrowserSessionProvider();
+  const getTabs =
+    deps.listTabs ??
+    (activeProvider
+      ? () => activeProvider.listTabs()
+      : (p: number) => listPageTabs(p, { throwOnError: false, timeoutMs: 2500 }));
+  const openNewTab =
+    deps.openTab ??
+    (activeProvider
+      ? async (_p: number, url: string) => (await activeProvider.openTab(url, { slot: "app" })).id
+      : (p: number, url: string) => openBrowserTab(p, url));
   const connectToTab =
     deps.connectTab ??
-    ((p: number, targetId: string) =>
-      OasisAgentCore.connect({
-        port: p,
-        preferredTargetId: targetId,
-        includeNonEditor: true,
-      }));
+    (activeProvider
+      ? (_p: number, targetId: string) => activeProvider.connectTab(targetId)
+      : (p: number, targetId: string) =>
+          OasisAgentCore.connect({
+            port: p,
+            preferredTargetId: targetId,
+            includeNonEditor: true,
+          }));
 
   // 1. 查找目标业务应用标签页
   let tabs = await getTabs(port);
