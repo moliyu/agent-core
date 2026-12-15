@@ -1,6 +1,11 @@
 import type { ProxyNetworkMonitor } from "../bridge/proxy-network-monitor.js";
 import type { StudioConsoleErrorEntry } from "./bridge-hub.js";
-import type { StudioSlotId, StudioSlotSnapshot } from "./types.js";
+import type {
+  AttachmentRef,
+  PickedElementInfo,
+  StudioSlotId,
+  StudioSlotSnapshot,
+} from "./types.js";
 
 export const MAX_STUDIO_CONTEXT_CHARS = 1180;
 export const DEFAULT_IDE_SUMMARY_TIMEOUT_MS = 800;
@@ -20,6 +25,7 @@ export interface StudioContextBridgeReader {
 export interface StudioContextSnapshotOptions {
   activeSlot: StudioSlotId;
   bridgeHub: StudioContextBridgeReader;
+  pickedElements?: PickedElementInfo[];
   ideSummaryTimeoutMs?: number;
   maxChars?: number;
 }
@@ -118,6 +124,7 @@ export async function buildStudioContextSnapshot(
   const {
     activeSlot,
     bridgeHub,
+    pickedElements,
     ideSummaryTimeoutMs = DEFAULT_IDE_SUMMARY_TIMEOUT_MS,
     maxChars = MAX_STUDIO_CONTEXT_CHARS,
   } = options;
@@ -152,6 +159,36 @@ export async function buildStudioContextSnapshot(
       if (parts.length > 0) {
         lines.push(`当前 IDE 页面: ${parts.join(", ")}`);
       }
+    }
+  }
+
+  // 用户拾取的页面元素（优先置顶，避免被长日志截断）
+  if (Array.isArray(pickedElements) && pickedElements.length > 0) {
+    lines.push("用户拾取的页面元素:");
+    for (const el of pickedElements.slice(0, 6)) {
+      const parts: string[] = [];
+      const slotTag = el.slotId || activeSlot;
+      const title = el.componentName || el.tagName || "element";
+      parts.push(`[${slotTag}] ${truncateText(title, 40)}`);
+      if (el.nodeId) {
+        parts.push(`nodeId=${truncateText(el.nodeId, 48)}`);
+      }
+      if (el.parentNodeId) {
+        const parentDesc = el.parentComponentName
+          ? `${truncateText(el.parentComponentName, 30)}(${truncateText(el.parentNodeId, 32)})`
+          : truncateText(el.parentNodeId, 32);
+        parts.push(`parent=${parentDesc}`);
+      }
+      if (el.text) {
+        parts.push(`text="${truncateText(el.text, 60)}"`);
+      }
+      if (el.selector) {
+        parts.push(`selector=${truncateText(el.selector, 80)}`);
+      }
+      if (el.rect) {
+        parts.push(`rect=(${el.rect.x},${el.rect.y},${el.rect.width}x${el.rect.height})`);
+      }
+      lines.push(`- ${parts.join(" ")}`);
     }
   }
 
@@ -197,4 +234,18 @@ export function prependStudioContext(userPrompt: string, contextBlock: string): 
   const ctx = (contextBlock || "").trim();
   if (!ctx) return userPrompt;
   return `${ctx}\n\n${userPrompt}`;
+}
+
+export function appendAttachmentsToPrompt(
+  prompt: string,
+  attachments?: AttachmentRef[]
+): string {
+  if (!Array.isArray(attachments) || attachments.length === 0) {
+    return prompt;
+  }
+  const lines = attachments
+    .filter((a) => a && typeof a.path === "string" && a.path.trim())
+    .map((a) => `[用户附带图片: ${a.path.trim()}]`);
+  if (lines.length === 0) return prompt;
+  return `${prompt}\n\n${lines.join("\n")}`;
 }

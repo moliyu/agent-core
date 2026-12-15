@@ -479,6 +479,446 @@ export function buildStudioBridgeScript(options: {
     return { clicked: true, tagName: el.tagName };
   }
 
+  var pickerActive = false;
+  var pickerOverlay = null;
+  var pickerLabel = null;
+  var pickerHoverTarget = null;
+
+  function isPickerUiNode(node) {
+    var cur = node;
+    while (cur && cur.nodeType === 1) {
+      if (typeof cur.getAttribute === "function" && cur.getAttribute("data-studio-picker-ui") === "1") {
+        return true;
+      }
+      cur = cur.parentNode;
+    }
+    return false;
+  }
+
+  function cleanText(str, maxLen) {
+    var s = String(str || "").replace(/\\s+/g, " ").trim();
+    if (!s) return "";
+    if (s.length <= maxLen) return s;
+    return s.slice(0, Math.max(0, maxLen - 3)) + "...";
+  }
+
+  function inferComponentFromClasses(el) {
+    if (!el) return "";
+    var cls = typeof el.className === "string" ? el.className : "";
+    if (!cls) return "";
+    var parts = cls.split(/\\s+/);
+    for (var i = 0; i < parts.length; i++) {
+      var token = parts[i];
+      if (!token) continue;
+      if (/^ant-[a-z0-9-]+$/i.test(token)) {
+        return token;
+      }
+    }
+    return "";
+  }
+
+  function extractFromReactFiber(el) {
+    var result = { nodeId: "", componentName: "" };
+    if (!el || typeof el !== "object") return result;
+    try {
+      var keys = Object.keys(el);
+      var fiber = null;
+      var propsObj = null;
+      for (var i = 0; i < keys.length; i++) {
+        var k = keys[i];
+        if (!fiber && (k.indexOf("__reactFiber$") === 0 || k.indexOf("__reactInternalInstance$") === 0)) {
+          fiber = el[k];
+        } else if (!propsObj && k.indexOf("__reactProps$") === 0) {
+          propsObj = el[k];
+        }
+      }
+      if (propsObj && typeof propsObj === "object") {
+        var directId = propsObj["data-node-id"] || propsObj["node-id"] || propsObj.nodeId;
+        if (typeof directId === "string" && directId.trim()) {
+          result.nodeId = directId.trim();
+        }
+      }
+      var cur = fiber;
+      var steps = 0;
+      var skipNames = {
+        Fragment: 1,
+        Suspense: 1,
+        StrictMode: 1,
+        ContextProvider: 1,
+        ContextConsumer: 1,
+        Provider: 1,
+        Consumer: 1,
+        NodeElement: 1,
+        RenderNodeToElement: 1,
+        SimpleElement: 1,
+      };
+      while (cur && steps < 25) {
+        steps++;
+        var mp = cur.memoizedProps;
+        if (!result.nodeId && mp && typeof mp === "object") {
+          var fid = mp["data-node-id"] || mp["node-id"] || mp.nodeId;
+          if (typeof fid === "string" && fid.trim()) {
+            result.nodeId = fid.trim();
+          } else if (typeof mp.id === "string" && mp.id.trim() && cur.type && (cur.type.name === "NodeElement" || cur.type.displayName === "NodeElement")) {
+            result.nodeId = mp.id.trim();
+          }
+        }
+        if (!result.componentName && cur.type && typeof cur.type !== "string") {
+          var t = cur.type;
+          var cname =
+            (typeof t.displayName === "string" && t.displayName) ||
+            (typeof t.name === "string" && t.name) ||
+            (t.render && (t.render.displayName || t.render.name)) ||
+            (t.type && (t.type.displayName || t.type.name)) ||
+            "";
+          if (cname && !skipNames[cname] && cname.charAt(0) !== "_") {
+            result.componentName = cname;
+          }
+        }
+        if (result.nodeId && result.componentName) break;
+        cur = cur.return;
+      }
+    } catch (e) {}
+    return result;
+  }
+
+  function lookupIdeNodeMeta(nodeId) {
+    if (!nodeId) return null;
+    try {
+      var b = window.__OASIS_UI_EDITOR_BRIDGE__;
+      if (!b || typeof b.getSnapshot !== "function") return null;
+      var snap = b.getSnapshot();
+      var nodes = snap && snap.data && snap.data.serializedNodes;
+      if (!nodes || typeof nodes !== "object") return null;
+      var node = nodes[nodeId];
+      if (!node || typeof node !== "object") return null;
+      var compName =
+        (node.custom && typeof node.custom.displayName === "string" && node.custom.displayName) ||
+        (typeof node.displayName === "string" && node.displayName) ||
+        (node.type && typeof node.type.resolvedName === "string" && node.type.resolvedName) ||
+        "";
+      var parentNodeId = typeof node.parent === "string" ? node.parent : "";
+      var parentComp = "";
+      if (parentNodeId && nodes[parentNodeId]) {
+        var pn = nodes[parentNodeId];
+        parentComp =
+          (pn.custom && typeof pn.custom.displayName === "string" && pn.custom.displayName) ||
+          (typeof pn.displayName === "string" && pn.displayName) ||
+          (pn.type && typeof pn.type.resolvedName === "string" && pn.type.resolvedName) ||
+          "";
+      }
+      return {
+        componentName: compName,
+        parentNodeId: parentNodeId,
+        parentComponentName: parentComp,
+      };
+    } catch (e) {
+      return null;
+    }
+  }
+
+  function buildShortSelector(el, nodeId) {
+    if (!el || el.nodeType !== 1) return "";
+    if (nodeId) {
+      return '[data-node-id="' + String(nodeId).replace(/"/g, '\\\\"') + '"]';
+    }
+    if (el.id && typeof el.id === "string" && /^[a-zA-Z_][a-zA-Z0-9_-]*$/.test(el.id)) {
+      return "#" + el.id;
+    }
+    if (typeof el.getAttribute === "function") {
+      var testId = el.getAttribute("data-testid");
+      if (testId) {
+        return '[data-testid="' + String(testId).replace(/"/g, '\\\\"') + '"]';
+      }
+    }
+    var segs = [];
+    var cur = el;
+    var depth = 0;
+    while (cur && cur.nodeType === 1 && depth < 3) {
+      var tag = String(cur.tagName || "div").toLowerCase();
+      if (cur.id && /^[a-zA-Z_][a-zA-Z0-9_-]*$/.test(cur.id)) {
+        segs.unshift(tag + "#" + cur.id);
+        break;
+      }
+      var cls = typeof cur.className === "string" ? cur.className.trim() : "";
+      var clsPart = "";
+      if (cls) {
+        var list = cls.split(/\\s+/).filter(function (c) {
+          return c && c.length <= 32 && /^[a-zA-Z0-9_-]+$/.test(c);
+        }).slice(0, 2);
+        if (list.length > 0) clsPart = "." + list.join(".");
+      }
+      segs.unshift(tag + clsPart);
+      if (tag === "body" || tag === "html") break;
+      cur = cur.parentNode;
+      depth++;
+    }
+    return segs.join(" > ");
+  }
+
+  function extractPickedElementInfo(target) {
+    var el = target && target.nodeType === 1 ? target : (target && target.parentElement) || document.body;
+    var tagName = el && el.tagName ? String(el.tagName).toLowerCase() : "div";
+    var nodeId = "";
+    var componentName = "";
+    var parentNodeId = "";
+    var parentComponentName = "";
+    var nodeEl = null;
+
+    var cur = el;
+    var walk = 0;
+    while (cur && cur.nodeType === 1 && walk < 12) {
+      walk++;
+      var getAttr = typeof cur.getAttribute === "function" ? cur.getAttribute.bind(cur) : function () { return null; };
+      var attrNodeId = getAttr("data-node-id") || getAttr("node-id") || getAttr("data-craft-node-id") || "";
+      if (attrNodeId) {
+        if (!nodeId) {
+          nodeId = String(attrNodeId).trim();
+          nodeEl = cur;
+        } else if (!parentNodeId && String(attrNodeId).trim() !== nodeId) {
+          parentNodeId = String(attrNodeId).trim();
+          var pComp = getAttr("data-component") || getAttr("data-component-name") || "";
+          if (pComp) parentComponentName = String(pComp).trim();
+          break;
+        }
+      }
+      if (!componentName) {
+        var attrComp = getAttr("data-component") || getAttr("data-component-name") || "";
+        if (attrComp) componentName = String(attrComp).trim();
+      }
+      if (!nodeId || !componentName) {
+        var fiberInfo = extractFromReactFiber(cur);
+        if (!nodeId && fiberInfo.nodeId) {
+          nodeId = fiberInfo.nodeId;
+          nodeEl = cur;
+        }
+        if (!componentName && fiberInfo.componentName) {
+          componentName = fiberInfo.componentName;
+        }
+      }
+      cur = cur.parentNode;
+    }
+
+    if (nodeId) {
+      var ideMeta = lookupIdeNodeMeta(nodeId);
+      if (ideMeta) {
+        if (ideMeta.componentName) componentName = ideMeta.componentName;
+        if (ideMeta.parentNodeId) parentNodeId = ideMeta.parentNodeId;
+        if (ideMeta.parentComponentName) parentComponentName = ideMeta.parentComponentName;
+      }
+    }
+
+    if (!componentName) {
+      var testId = el && typeof el.getAttribute === "function" ? el.getAttribute("data-testid") : "";
+      componentName = inferComponentFromClasses(el) || (testId ? String(testId).trim() : "");
+    }
+
+    var measureEl = nodeEl || el;
+    var rawRect = measureEl && typeof measureEl.getBoundingClientRect === "function"
+      ? measureEl.getBoundingClientRect()
+      : { left: 0, top: 0, width: 0, height: 0 };
+    var rect = {
+      x: Math.round(Number(rawRect.left || 0)),
+      y: Math.round(Number(rawRect.top || 0)),
+      width: Math.round(Number(rawRect.width || 0)),
+      height: Math.round(Number(rawRect.height || 0)),
+    };
+
+    var rawText = (el && (el.innerText || el.textContent)) || "";
+    var text = cleanText(rawText, 60);
+
+    var info = {
+      slotId: SLOT_ID,
+      tagName: tagName,
+      selector: buildShortSelector(measureEl || el, nodeId),
+      rect: rect,
+      url: window.location.href,
+      pickedAt: Date.now(),
+    };
+    if (nodeId) info.nodeId = nodeId;
+    if (componentName) info.componentName = componentName;
+    if (text) info.text = text;
+    if (parentNodeId) info.parentNodeId = parentNodeId;
+    if (parentComponentName) info.parentComponentName = parentComponentName;
+    return info;
+  }
+
+  function ensurePickerOverlay() {
+    if (!document || !document.body) return;
+    if (!pickerOverlay) {
+      pickerOverlay = document.createElement("div");
+      pickerOverlay.setAttribute("data-studio-picker-ui", "1");
+      pickerOverlay.style.position = "fixed";
+      pickerOverlay.style.pointerEvents = "none";
+      pickerOverlay.style.zIndex = "2147483647";
+      pickerOverlay.style.border = "2px solid #58a6ff";
+      pickerOverlay.style.background = "rgba(88, 166, 255, 0.14)";
+      pickerOverlay.style.borderRadius = "3px";
+      pickerOverlay.style.boxSizing = "border-box";
+      pickerOverlay.style.display = "none";
+      document.body.appendChild(pickerOverlay);
+    }
+    if (!pickerLabel) {
+      pickerLabel = document.createElement("div");
+      pickerLabel.setAttribute("data-studio-picker-ui", "1");
+      pickerLabel.style.position = "fixed";
+      pickerLabel.style.pointerEvents = "none";
+      pickerLabel.style.zIndex = "2147483647";
+      pickerLabel.style.padding = "2px 6px";
+      pickerLabel.style.background = "#1f6feb";
+      pickerLabel.style.color = "#ffffff";
+      pickerLabel.style.fontFamily = "ui-monospace, SFMono-Regular, Menlo, monospace";
+      pickerLabel.style.fontSize = "12px";
+      pickerLabel.style.lineHeight = "1.4";
+      pickerLabel.style.borderRadius = "4px";
+      pickerLabel.style.whiteSpace = "nowrap";
+      pickerLabel.style.maxWidth = "320px";
+      pickerLabel.style.overflow = "hidden";
+      pickerLabel.style.textOverflow = "ellipsis";
+      pickerLabel.style.display = "none";
+      document.body.appendChild(pickerLabel);
+    }
+  }
+
+  function removePickerOverlay() {
+    try {
+      if (pickerOverlay && pickerOverlay.parentNode) {
+        pickerOverlay.parentNode.removeChild(pickerOverlay);
+      }
+      if (pickerLabel && pickerLabel.parentNode) {
+        pickerLabel.parentNode.removeChild(pickerLabel);
+      }
+    } catch (e) {}
+    pickerOverlay = null;
+    pickerLabel = null;
+    pickerHoverTarget = null;
+  }
+
+  function updatePickerHighlight(target) {
+    if (!pickerActive || !target || target.nodeType !== 1 || isPickerUiNode(target)) return;
+    ensurePickerOverlay();
+    if (!pickerOverlay || !pickerLabel) return;
+    if (pickerHoverTarget === target) return;
+    pickerHoverTarget = target;
+    var rect = typeof target.getBoundingClientRect === "function"
+      ? target.getBoundingClientRect()
+      : { left: 0, top: 0, width: 0, height: 0 };
+    pickerOverlay.style.display = "block";
+    pickerOverlay.style.left = Math.round(rect.left || 0) + "px";
+    pickerOverlay.style.top = Math.round(rect.top || 0) + "px";
+    pickerOverlay.style.width = Math.max(0, Math.round(rect.width || 0)) + "px";
+    pickerOverlay.style.height = Math.max(0, Math.round(rect.height || 0)) + "px";
+
+    var preview = extractPickedElementInfo(target);
+    var labelText = preview.componentName || preview.tagName || "element";
+    if (preview.nodeId) labelText += " (" + preview.nodeId + ")";
+    pickerLabel.textContent = labelText;
+    pickerLabel.style.display = "block";
+    var topPos = Math.round(rect.top || 0) - 24;
+    if (topPos < 4) topPos = Math.round((rect.top || 0) + (rect.height || 0) + 4);
+    var leftPos = Math.max(4, Math.round(rect.left || 0));
+    pickerLabel.style.top = topPos + "px";
+    pickerLabel.style.left = leftPos + "px";
+  }
+
+  function sendPickerWs(payload) {
+    if (ws && ws.readyState === 1) {
+      try {
+        ws.send(JSON.stringify(payload));
+      } catch (e) {}
+    }
+  }
+
+  function onPickerMouseMove(event) {
+    if (!pickerActive || !event) return;
+    var target = event.target;
+    if (target && isPickerUiNode(target)) return;
+    updatePickerHighlight(target);
+  }
+
+  function onPickerPointerDown(event) {
+    if (!pickerActive || !event) return;
+    if (event.target && isPickerUiNode(event.target)) return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (typeof event.stopImmediatePropagation === "function") {
+      event.stopImmediatePropagation();
+    }
+  }
+
+  function onPickerClick(event) {
+    if (!pickerActive || !event) return;
+    if (event.target && isPickerUiNode(event.target)) return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (typeof event.stopImmediatePropagation === "function") {
+      event.stopImmediatePropagation();
+    }
+    var info = extractPickedElementInfo(event.target);
+    stopPicker("picked", false);
+    sendPickerWs({
+      type: "element_picked",
+      slotId: SLOT_ID,
+      element: info,
+    });
+  }
+
+  function onPickerKeyDown(event) {
+    if (!pickerActive || !event) return;
+    if (event.key === "Escape" || event.key === "Esc" || event.keyCode === 27) {
+      event.preventDefault();
+      event.stopPropagation();
+      if (typeof event.stopImmediatePropagation === "function") {
+        event.stopImmediatePropagation();
+      }
+      stopPicker("escape", true);
+    }
+  }
+
+  function startPicker() {
+    if (pickerActive) {
+      return { active: true };
+    }
+    pickerActive = true;
+    ensurePickerOverlay();
+    if (typeof document !== "undefined" && typeof document.addEventListener === "function") {
+      document.addEventListener("mousemove", onPickerMouseMove, true);
+      document.addEventListener("pointerdown", onPickerPointerDown, true);
+      document.addEventListener("mousedown", onPickerPointerDown, true);
+      document.addEventListener("click", onPickerClick, true);
+      document.addEventListener("keydown", onPickerKeyDown, true);
+    }
+    sendPickerWs({
+      type: "picker_state",
+      slotId: SLOT_ID,
+      active: true,
+      reason: "started",
+    });
+    return { active: true };
+  }
+
+  function stopPicker(reason, notify) {
+    var wasActive = pickerActive;
+    pickerActive = false;
+    if (typeof document !== "undefined" && typeof document.removeEventListener === "function") {
+      document.removeEventListener("mousemove", onPickerMouseMove, true);
+      document.removeEventListener("pointerdown", onPickerPointerDown, true);
+      document.removeEventListener("mousedown", onPickerPointerDown, true);
+      document.removeEventListener("click", onPickerClick, true);
+      document.removeEventListener("keydown", onPickerKeyDown, true);
+    }
+    removePickerOverlay();
+    if (notify !== false && wasActive) {
+      sendPickerWs({
+        type: "picker_state",
+        slotId: SLOT_ID,
+        active: false,
+        reason: reason || "stopped",
+      });
+    }
+    return { active: false };
+  }
+
   async function handleRpc(msg) {
     var id = msg.id;
     var method = msg.method;
@@ -503,6 +943,10 @@ export function buildStudioBridgeScript(options: {
         value = { reloaded: true };
       } else if (method === "dispatchClick") {
         value = runDispatchClick(Number(params.x || 0), Number(params.y || 0));
+      } else if (method === "studio_start_picker") {
+        value = startPicker();
+      } else if (method === "studio_stop_picker") {
+        value = stopPicker("stopped", true);
       } else {
         throw new Error("不支持的 RPC 方法: " + method);
       }

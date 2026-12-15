@@ -25,6 +25,12 @@ export function buildCodexArgs(req: AgentRunRequest): string[] {
         ? "danger-full-access"
         : "workspace-write";
 
+  const imagePaths = Array.isArray(req.attachments)
+    ? req.attachments
+        .map((att) => (typeof att?.path === "string" ? att.path.trim() : ""))
+        .filter((p) => p.length > 0)
+    : [];
+
   if (req.engineSessionId) {
     const args = [
       "exec",
@@ -45,6 +51,9 @@ export function buildCodexArgs(req: AgentRunRequest): string[] {
     args.push("-c", mcpUrlCfg, "-c", mcpBearerCfg);
     if (req.model) {
       args.push("-m", req.model);
+    }
+    for (const imgPath of imagePaths) {
+      args.push("--image", imgPath);
     }
     return args;
   }
@@ -67,6 +76,9 @@ export function buildCodexArgs(req: AgentRunRequest): string[] {
   args.push("-c", mcpUrlCfg, "-c", mcpBearerCfg);
   if (req.model) {
     args.push("-m", req.model);
+  }
+  for (const imgPath of imagePaths) {
+    args.push("--image", imgPath);
   }
   args.push(req.prompt);
   return args;

@@ -52,6 +52,12 @@ function cloneMessage(msg: PersistedChatMessage): PersistedChatMessage {
     id: String(msg.id || ""),
     role: msg.role === "user" || msg.role === "error" ? msg.role : "assistant",
     text: String(msg.text || ""),
+    ...(Array.isArray(msg.pickedElements) && msg.pickedElements.length > 0
+      ? { pickedElements: msg.pickedElements.map((el) => ({ ...el, rect: { ...el.rect } })) }
+      : {}),
+    ...(Array.isArray(msg.attachments) && msg.attachments.length > 0
+      ? { attachments: msg.attachments.map((att) => ({ ...att })) }
+      : {}),
     ...(typeof msg.thinking === "string" && msg.thinking ? { thinking: msg.thinking } : {}),
     ...(Array.isArray(msg.tools) && msg.tools.length > 0
       ? { tools: msg.tools.map(cloneToolCall) }

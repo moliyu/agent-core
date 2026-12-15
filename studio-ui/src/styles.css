@@ -976,3 +976,157 @@ textarea:focus-visible {
   border-top: 1px solid var(--border-default);
   background: var(--bg-canvas);
 }
+
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+/* Element Picker 准星按钮 */
+.preview-picker-btn {
+  flex-shrink: 0;
+  min-height: 28px;
+  padding: 4px 8px;
+  gap: 4px;
+}
+
+.preview-picker-btn.active {
+  background: var(--accent-emphasis);
+  border-color: var(--accent-fg);
+  color: #ffffff;
+}
+
+/* 拾取元素引用芯片 & 图片附件预览芯片 */
+.composer-chips-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.composer-chips-row,
+.msg-picked-chips,
+.msg-attachments {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  max-height: 96px;
+  overflow-y: auto;
+}
+
+.msg-picked-chips,
+.msg-attachments {
+  margin-bottom: 6px;
+}
+
+.picked-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 100%;
+  padding: 2px 6px 2px 8px;
+  border-radius: 999px;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--accent-fg);
+  background: rgba(88, 166, 255, 0.14);
+  border: 1px solid rgba(88, 166, 255, 0.45);
+}
+
+.picked-chip.readonly {
+  padding-right: 8px;
+}
+
+.picked-chip-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 240px;
+}
+
+.attachment-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 220px;
+  padding: 2px 6px 2px 4px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-canvas);
+  border: 1px solid var(--border-default);
+  font-size: 12px;
+  color: var(--fg-default);
+}
+
+.attachment-chip.readonly {
+  padding-right: 8px;
+}
+
+.attachment-thumb {
+  width: 24px;
+  height: 24px;
+  border-radius: 4px;
+  object-fit: cover;
+  background: #ffffff;
+  border: 1px solid var(--border-default);
+  flex-shrink: 0;
+}
+
+.attachment-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.chip-remove-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 24px;
+  min-height: 24px;
+  padding: 0;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--fg-muted);
+  cursor: pointer;
+  font-size: 14px;
+  line-height: 1;
+  flex-shrink: 0;
+}
+
+.chip-remove-btn:hover {
+  color: var(--danger-fg);
+  background: var(--danger-subtle);
+}
+
+.composer-attach-btn {
+  flex-shrink: 0;
+  padding: 4px 8px;
+  min-width: 32px;
+  min-height: 28px;
+}
+
+.composer-attach-error {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.confirm-modal-dialog {
+  width: min(440px, 100%);
+}
+
+.confirm-modal-body {
+  padding: 16px;
+  font-size: 14px;
+  color: var(--fg-default);
+}

@@ -15,7 +15,38 @@ export interface StudioSlotSnapshot {
   currentUrl?: string;
   title?: string;
   bridgeReady: boolean;
+  pickerActive?: boolean;
   updatedAt: number;
+}
+
+export interface PickedElementRect {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export interface PickedElementInfo {
+  slotId?: StudioSlotId;
+  nodeId?: string;
+  componentName?: string;
+  tagName: string;
+  text?: string;
+  selector: string;
+  parentNodeId?: string;
+  parentComponentName?: string;
+  rect: PickedElementRect;
+  url: string;
+  pickedAt?: number;
+}
+
+export interface AttachmentRef {
+  id: string;
+  name: string;
+  path: string;
+  mimeType: string;
+  size: number;
+  url?: string;
 }
 
 export interface StudioEnvironment {
@@ -83,6 +114,7 @@ export interface AgentRunRequest {
   prompt: string;
   cwd: string;
   model?: string;
+  attachments?: AttachmentRef[];
   mcpEndpoint: {
     url: string;
     token: string;
@@ -192,6 +224,8 @@ export interface PersistedChatMessage {
   id: string;
   role: "user" | "assistant" | "error";
   text: string;
+  pickedElements?: PickedElementInfo[];
+  attachments?: AttachmentRef[];
   thinking?: string;
   tools?: PersistedToolCall[];
   status?: "streaming" | "done" | "aborted" | "error";

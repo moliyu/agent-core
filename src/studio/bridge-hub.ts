@@ -8,7 +8,11 @@ import {
   StudioBridgeRpcInvoker,
   StudioBridgeTransport,
 } from "../bridge/studio-bridge-transport.js";
-import type { StudioSlotId, StudioSlotSnapshot } from "./types.js";
+import type {
+  PickedElementInfo,
+  StudioSlotId,
+  StudioSlotSnapshot,
+} from "./types.js";
 
 interface PendingRpc {
   resolve: (value: any) => void;
@@ -35,6 +39,7 @@ interface SlotRecord {
   currentUrl?: string;
   title?: string;
   bridgeReady: boolean;
+  pickerActive: boolean;
   updatedAt: number;
   networkMonitor: ProxyNetworkMonitor;
   consoleErrors: StudioConsoleErrorEntry[];
@@ -44,6 +49,8 @@ export interface StudioBridgeHubCallbacks {
   onSlotStateChange?: (snapshots: StudioSlotSnapshot[]) => void;
   onActivateSlot?: (slotId: StudioSlotId) => void;
   onOpenSlotUrl?: (slotId: StudioSlotId, url: string) => Promise<void> | void;
+  onElementPicked?: (slotId: StudioSlotId, element: PickedElementInfo) => void;
+  onPickerStateChange?: (slotId: StudioSlotId, active: boolean, reason?: string) => void;
 }
 
 /**
@@ -71,6 +78,7 @@ export class StudioBridgeHub implements StudioBridgeRpcInvoker, BrowserSessionPr
       currentUrl: existing?.currentUrl,
       title: existing?.title,
       bridgeReady: existing?.bridgeReady ?? false,
+      pickerActive: existing?.pickerActive ?? false,
       updatedAt: Date.now(),
       networkMonitor: existing?.networkMonitor ?? new ProxyNetworkMonitor(),
       consoleErrors: existing?.consoleErrors ?? [],
@@ -178,6 +186,57 @@ export class StudioBridgeHub implements StudioBridgeRpcInvoker, BrowserSessionPr
         return;
       }
 
+      if (msg?.type === "element_picked" && msg.element && typeof msg.element === "object") {
+        slot.pickerActive = false;
+        slot.updatedAt = Date.now();
+        const rawEl = msg.element as Record<string, any>;
+        const rectRaw = rawEl.rect && typeof rawEl.rect === "object" ? rawEl.rect : {};
+        const element: PickedElementInfo = {
+          slotId,
+          ...(typeof rawEl.nodeId === "string" && rawEl.nodeId.trim()
+            ? { nodeId: rawEl.nodeId.trim() }
+            : {}),
+          ...(typeof rawEl.componentName === "string" && rawEl.componentName.trim()
+            ? { componentName: rawEl.componentName.trim() }
+            : {}),
+          tagName: typeof rawEl.tagName === "string" && rawEl.tagName.trim()
+            ? rawEl.tagName.trim().toLowerCase()
+            : "div",
+          ...(typeof rawEl.text === "string" && rawEl.text.trim()
+            ? { text: rawEl.text.trim().slice(0, 60) }
+            : {}),
+          selector: typeof rawEl.selector === "string" ? rawEl.selector.slice(0, 200) : "",
+          ...(typeof rawEl.parentNodeId === "string" && rawEl.parentNodeId.trim()
+            ? { parentNodeId: rawEl.parentNodeId.trim() }
+            : {}),
+          ...(typeof rawEl.parentComponentName === "string" && rawEl.parentComponentName.trim()
+            ? { parentComponentName: rawEl.parentComponentName.trim() }
+            : {}),
+          rect: {
+            x: Number.isFinite(Number(rectRaw.x)) ? Math.round(Number(rectRaw.x)) : 0,
+            y: Number.isFinite(Number(rectRaw.y)) ? Math.round(Number(rectRaw.y)) : 0,
+            width: Number.isFinite(Number(rectRaw.width)) ? Math.round(Number(rectRaw.width)) : 0,
+            height: Number.isFinite(Number(rectRaw.height)) ? Math.round(Number(rectRaw.height)) : 0,
+          },
+          url: typeof rawEl.url === "string" ? rawEl.url : slot.currentUrl || slot.targetUrl || "",
+          pickedAt: typeof rawEl.pickedAt === "number" ? rawEl.pickedAt : Date.now(),
+        };
+        this.callbacks.onElementPicked?.(slotId, element);
+        this.callbacks.onPickerStateChange?.(slotId, false, "picked");
+        this.notifyStateChange();
+        return;
+      }
+
+      if (msg?.type === "picker_state") {
+        const nextActive = Boolean(msg.active);
+        const reason = typeof msg.reason === "string" ? msg.reason : undefined;
+        slot.pickerActive = nextActive;
+        slot.updatedAt = Date.now();
+        this.callbacks.onPickerStateChange?.(slotId, nextActive, reason);
+        this.notifyStateChange();
+        return;
+      }
+
       if (msg?.type === "rpc_result" && typeof msg.id === "string") {
         const req = this.pending.get(msg.id);
         if (!req) return;
@@ -193,11 +252,16 @@ export class StudioBridgeHub implements StudioBridgeRpcInvoker, BrowserSessionPr
 
     ws.on("close", () => {
       if (slot.ws !== ws) return;
+      const wasPickerActive = slot.pickerActive;
       slot.ws = null;
       slot.connected = false;
       slot.bridgeReady = false;
+      slot.pickerActive = false;
       slot.updatedAt = Date.now();
       this.rejectPendingForSlot(slotId, `Studio 内嵌页面 (${slotId}) 连接已断开`);
+      if (wasPickerActive) {
+        this.callbacks.onPickerStateChange?.(slotId, false, "disconnected");
+      }
       this.notifyStateChange();
     });
 
@@ -278,6 +342,7 @@ export class StudioBridgeHub implements StudioBridgeRpcInvoker, BrowserSessionPr
       currentUrl: s.currentUrl,
       title: s.title,
       bridgeReady: s.bridgeReady,
+      pickerActive: s.pickerActive,
       updatedAt: s.updatedAt,
     }));
   }
@@ -290,7 +355,14 @@ export class StudioBridgeHub implements StudioBridgeRpcInvoker, BrowserSessionPr
 
   public async callSlot<T = any>(
     slotId: string,
-    method: "eval" | "navigate" | "reload" | "back" | "dispatchClick",
+    method:
+      | "eval"
+      | "navigate"
+      | "reload"
+      | "back"
+      | "dispatchClick"
+      | "studio_start_picker"
+      | "studio_stop_picker",
     params: Record<string, unknown> = {},
     timeoutMs = 12000
   ): Promise<T> {

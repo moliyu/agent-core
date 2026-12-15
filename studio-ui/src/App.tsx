@@ -1,36 +1,24 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
+import { ChatPane, CUSTOM_MODEL_SENTINEL } from "./components/ChatPane";
+import { ConfirmModal } from "./components/ConfirmModal";
+import { EnvModal } from "./components/EnvModal";
+import { HeaderBar } from "./components/HeaderBar";
+import { PreviewPane } from "./components/PreviewPane";
 import type {
   AgentEngineId,
   AgentProbeResult,
+  AttachmentRef,
   ChatTurnMessage,
+  EnvFormDraft,
   PendingApprovalItem,
   PermissionProfile,
+  PickedElementInfo,
   StudioEnvironment,
   StudioSessionRecord,
   StudioSessionSummary,
   StudioSlotId,
   StudioStatePayload,
 } from "./types";
-
-const CUSTOM_MODEL_SENTINEL = "__custom__";
-
-function formatSessionTime(ts: number): string {
-  if (!ts) return "-";
-  const diffMs = Date.now() - ts;
-  if (diffMs < 60_000) return "刚刚";
-  if (diffMs < 3_600_000) return `${Math.floor(diffMs / 60_000)}分钟前`;
-  const d = new Date(ts);
-  const now = new Date();
-  const pad = (n: number) => String(n).padStart(2, "0");
-  if (
-    d.getFullYear() === now.getFullYear() &&
-    d.getMonth() === now.getMonth() &&
-    d.getDate() === now.getDate()
-  ) {
-    return `${pad(d.getHours())}:${pad(d.getMinutes())}`;
-  }
-  return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
-}
 
 function resolveProxyIframeUrl(_slotId: StudioSlotId, proxyPort: number): string {
   const host = window.location.hostname || "localhost";
@@ -51,19 +39,24 @@ function formatSlotDisplayPath(rawUrl?: string): string {
   }
 }
 
-interface EnvFormDraft {
-  id: string | null; // null 表示新建
-  name: string;
-  ideUrl: string;
-  appUrl: string;
-  description: string;
+function readFileAsBase64(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const res = typeof reader.result === "string" ? reader.result : "";
+      const commaIdx = res.indexOf(",");
+      resolve(commaIdx >= 0 ? res.slice(commaIdx + 1) : res);
+    };
+    reader.onerror = () => reject(new Error("读取图片文件失败"));
+    reader.readAsDataURL(file);
+  });
 }
 
 export function App() {
   const [studioState, setStudioState] = useState<StudioStatePayload | null>(null);
   const [showSettings, setShowSettings] = useState(false);
 
-  // Apifox 风格环境管理 Modal
+  // 环境管理 Modal
   const [showEnvModal, setShowEnvModal] = useState(false);
   const [envDraft, setEnvDraft] = useState<EnvFormDraft>({
     id: null,
@@ -74,8 +67,13 @@ export function App() {
   });
   const [envModalError, setEnvModalError] = useState("");
   const [envSaving, setEnvSaving] = useState(false);
+  const [confirmState, setConfirmState] = useState<{
+    title: string;
+    description: string;
+    onConfirm: () => void;
+  } | null>(null);
 
-  // 引擎与真实模型选择（按引擎记忆模型）
+  // 引擎与模型选择
   const [engine, setEngine] = useState<AgentEngineId>("codex");
   const [modelByEngine, setModelByEngine] = useState<Record<string, string>>({});
   const [customModelMode, setCustomModelMode] = useState(false);
@@ -84,12 +82,20 @@ export function App() {
   const [permissionProfile, setPermissionProfile] =
     useState<PermissionProfile>("workspace-write");
 
+  // 对话、Element Picker 与图片附件状态
   const [messages, setMessages] = useState<ChatTurnMessage[]>([]);
   const [approvals, setApprovals] = useState<PendingApprovalItem[]>([]);
   const [promptInput, setPromptInput] = useState("");
+  const [pickedElements, setPickedElements] = useState<PickedElementInfo[]>([]);
+  const [pendingAttachments, setPendingAttachments] = useState<AttachmentRef[]>([]);
+  const [uploadingAttachment, setUploadingAttachment] = useState(false);
+  const [attachmentError, setAttachmentError] = useState("");
+  const [pickerActiveBySlot, setPickerActiveBySlot] = useState<Record<StudioSlotId, boolean>>({
+    ide: false,
+    app: false,
+  });
   const [sending, setSending] = useState(false);
   const [showSessionMenu, setShowSessionMenu] = useState(false);
-  const sessionMenuRef = useRef<HTMLDivElement | null>(null);
   const loadedSessionIdRef = useRef<string | null>(null);
 
   const [leftWidth, setLeftWidth] = useState(430);
@@ -98,12 +104,10 @@ export function App() {
   const ideIframeRef = useRef<HTMLIFrameElement | null>(null);
   const appIframeRef = useRef<HTMLIFrameElement | null>(null);
   const activeSlotRef = useRef<StudioSlotId>("ide");
-  // App iframe 按需挂载：未切到业务 App 前不在后台提前加载，避免在 IDE 登录前把 App 锁死在未登录页
   const [mountedSlots, setMountedSlots] = useState<Record<StudioSlotId, boolean>>({
     ide: true,
     app: false,
   });
-  // 通过递增 key 强制重建 iframe，解决跨源/同 URL 下 ref.src = ref.src 浏览器忽略或停留在旧路由的问题
   const [slotReloadNonce, setSlotReloadNonce] = useState<Record<StudioSlotId, number>>({
     ide: 0,
     app: 0,
@@ -112,10 +116,6 @@ export function App() {
     ide: null,
     app: null,
   });
-  const [urlInputValue, setUrlInputValue] = useState("/");
-  const [urlInputFocused, setUrlInputFocused] = useState(false);
-  const skipBlurResetRef = useRef(false);
-  const messagesEndRef = useRef<HTMLDivElement | null>(null);
   const activeAssistantIdRef = useRef<string | null>(null);
   const activeTurnMetaRef = useRef<{
     engine: string;
@@ -132,6 +132,20 @@ export function App() {
     const applyState = (next: StudioStatePayload) => {
       setStudioState(next);
       setApprovals(next.pendingApprovals || []);
+      if (Array.isArray(next.slots)) {
+        setPickerActiveBySlot((prev) => {
+          const updated = { ...prev };
+          let changed = false;
+          for (const s of next.slots) {
+            const flag = Boolean(s.pickerActive);
+            if (updated[s.slotId] !== flag) {
+              updated[s.slotId] = flag;
+              changed = true;
+            }
+          }
+          return changed ? updated : prev;
+        });
+      }
     };
 
     fetch("/api/state")
@@ -156,13 +170,32 @@ export function App() {
           applyState(msg.state);
           return;
         }
+        if (msg.type === "picker_state") {
+          const targetSlot: StudioSlotId = msg.slotId === "app" ? "app" : "ide";
+          setPickerActiveBySlot((prev) => ({ ...prev, [targetSlot]: Boolean(msg.active) }));
+          return;
+        }
+        if (msg.type === "element_picked" && msg.element) {
+          const targetSlot: StudioSlotId = msg.slotId === "app" ? "app" : "ide";
+          setPickerActiveBySlot((prev) => ({ ...prev, [targetSlot]: false }));
+          const picked: PickedElementInfo = msg.element;
+          setPickedElements((prev) => {
+            if (
+              picked.nodeId &&
+              prev.some((p) => p.nodeId === picked.nodeId && p.slotId === picked.slotId)
+            ) {
+              return prev;
+            }
+            return [...prev, picked];
+          });
+          return;
+        }
         if (msg.type === "reload_slot") {
           const targetSlot: StudioSlotId = msg.slotId === "app" ? "app" : "ide";
           setSlotSrcOverride((prev) =>
             prev[targetSlot] !== null ? { ...prev, [targetSlot]: null } : prev
           );
           if (targetSlot === "app" && activeSlotRef.current !== "app") {
-            // 当前不在业务/管理端视图时卸载旧 iframe，待用户切回时以最新环境/登录态全新加载
             setMountedSlots((prev) => (prev.app ? { ...prev, app: false } : prev));
           } else {
             setMountedSlots((prev) => (prev[targetSlot] ? prev : { ...prev, [targetSlot]: true }));
@@ -192,38 +225,7 @@ export function App() {
     };
   }, []);
 
-  // 按 Escape 关闭环境管理弹窗
-  useEffect(() => {
-    if (!showEnvModal) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        setShowEnvModal(false);
-      }
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [showEnvModal]);
-
-  // 历史会话浮层：按 Escape 或点击外部关闭
-  useEffect(() => {
-    if (!showSessionMenu) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setShowSessionMenu(false);
-    };
-    const onClickOutside = (e: MouseEvent) => {
-      if (sessionMenuRef.current && !sessionMenuRef.current.contains(e.target as Node)) {
-        setShowSessionMenu(false);
-      }
-    };
-    window.addEventListener("keydown", onKey);
-    window.addEventListener("mousedown", onClickOutside);
-    return () => {
-      window.removeEventListener("keydown", onKey);
-      window.removeEventListener("mousedown", onClickOutside);
-    };
-  }, [showSessionMenu]);
-
-  // 启动/刷新后自动从后端还原当前会话的历史消息
+  // 启动/刷新后还原当前会话的历史消息
   useEffect(() => {
     const sid = studioState?.sessionId;
     if (!sid || loadedSessionIdRef.current === sid) return;
@@ -250,10 +252,6 @@ export function App() {
     };
   }, [studioState?.sessionId]);
 
-  useEffect(() => {
-    messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
-  }, [messages, approvals]);
-
   // 拖拽分栏
   useEffect(() => {
     if (!dragging) return;
@@ -276,7 +274,6 @@ export function App() {
     [engines, engine]
   );
 
-  // 初始化每个引擎的默认模型
   useEffect(() => {
     if (engines.length === 0) return;
     setModelByEngine((prev) => {
@@ -329,9 +326,7 @@ export function App() {
       const resp = await fetch("/api/engines/refresh", { method: "POST" });
       if (resp.ok) {
         const data = await resp.json();
-        if (data?.state) {
-          setStudioState(data.state);
-        }
+        if (data?.state) setStudioState(data.state);
       }
     } catch {
       // ignore transient network errors
@@ -370,10 +365,7 @@ export function App() {
   const handleAgentEvent = (ev: any) => {
     if (ev.type === "session_init") {
       if (typeof ev.model === "string" && ev.model) {
-        activeTurnMetaRef.current = {
-          ...activeTurnMetaRef.current,
-          model: ev.model,
-        };
+        activeTurnMetaRef.current = { ...activeTurnMetaRef.current, model: ev.model };
         const targetId = activeAssistantIdRef.current;
         if (targetId) {
           setMessages((prev) =>
@@ -383,7 +375,6 @@ export function App() {
       }
       return;
     }
-
     if (ev.type === "approval_required") {
       setApprovals((prev) => [
         ...prev.filter((a) => a.approvalId !== ev.approvalId),
@@ -398,12 +389,10 @@ export function App() {
       ]);
       return;
     }
-
     if (ev.type === "approval_resolved") {
       setApprovals((prev) => prev.filter((a) => a.approvalId !== ev.approvalId));
       return;
     }
-
     if (ev.type === "thinking_delta") {
       setMessages((prev) => {
         const [list, id] = ensureAssistantMsg(prev);
@@ -413,7 +402,6 @@ export function App() {
       });
       return;
     }
-
     if (ev.type === "text_delta") {
       setMessages((prev) => {
         const [list, id] = ensureAssistantMsg(prev);
@@ -423,7 +411,6 @@ export function App() {
       });
       return;
     }
-
     if (ev.type === "tool_start") {
       setMessages((prev) => {
         const [list, id] = ensureAssistantMsg(prev);
@@ -444,7 +431,6 @@ export function App() {
       });
       return;
     }
-
     if (ev.type === "tool_result") {
       setMessages((prev) => {
         const [list, id] = ensureAssistantMsg(prev);
@@ -465,7 +451,6 @@ export function App() {
       });
       return;
     }
-
     if (ev.type === "error") {
       setMessages((prev) => [
         ...prev,
@@ -477,7 +462,6 @@ export function App() {
       ]);
       return;
     }
-
     if (ev.type === "turn_complete") {
       setSending(false);
       const targetId = activeAssistantIdRef.current;
@@ -503,6 +487,7 @@ export function App() {
     activeSlotRef.current = activeSlot;
     setMountedSlots((prev) => (prev[activeSlot] ? prev : { ...prev, [activeSlot]: true }));
   }, [activeSlot]);
+
   const activeSlotSnap = useMemo(
     () => studioState?.slots.find((s) => s.slotId === activeSlot),
     [studioState, activeSlot]
@@ -525,16 +510,9 @@ export function App() {
     [activeSlotSnap?.currentUrl, activeSlotSnap?.targetUrl, activeSlot, ideIframeSrc, appIframeSrc]
   );
 
-  useEffect(() => {
-    if (!urlInputFocused) {
-      setUrlInputValue(activeDisplayPath);
-    }
-  }, [activeDisplayPath, activeSlot, urlInputFocused]);
-
   const environments: StudioEnvironment[] = studioState?.environments || [];
   const activeEnvId = studioState?.activeEnvId || "";
 
-  // 打开环境管理弹窗
   const openEnvModal = () => {
     setEnvModalError("");
     const active = environments.find((e) => e.id === activeEnvId) || environments[0];
@@ -683,6 +661,22 @@ export function App() {
     await fetch(`/api/slots/${slotId}/activate`, { method: "POST" });
   };
 
+  const handleTogglePicker = async () => {
+    const nextActive = !pickerActiveBySlot[activeSlot];
+    try {
+      const resp = await fetch(`/api/slots/${activeSlot}/picker`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ active: nextActive }),
+      });
+      if (resp.ok) {
+        setPickerActiveBySlot((prev) => ({ ...prev, [activeSlot]: nextActive }));
+      }
+    } catch {
+      // ignore transient network errors
+    }
+  };
+
   const handleBackSlot = async () => {
     try {
       await fetch(`/api/slots/${activeSlot}/navigate`, {
@@ -690,9 +684,7 @@ export function App() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ action: "back" }),
       });
-    } catch {
-      // ignore transient network errors
-    }
+    } catch {}
   };
 
   const handleReloadSlot = async () => {
@@ -705,13 +697,9 @@ export function App() {
       });
       if (resp.ok) {
         const data = await resp.json().catch(() => ({}));
-        if (data?.via === "bridge") {
-          return;
-        }
+        if (data?.via === "bridge") return;
       }
-    } catch {
-      // fallback to iframe remount
-    }
+    } catch {}
     setSlotReloadNonce((prev) => ({ ...prev, [activeSlot]: prev[activeSlot] + 1 }));
   };
 
@@ -723,12 +711,9 @@ export function App() {
     setSlotReloadNonce((prev) => ({ ...prev, [activeSlot]: prev[activeSlot] + 1 }));
   };
 
-  const handleNavigateUrl = async (rawInput: string) => {
+  const handleNavigateUrl = async (rawInput: string): Promise<string | void> => {
     const trimmed = rawInput.trim();
-    if (!trimmed) {
-      setUrlInputValue(activeDisplayPath);
-      return;
-    }
+    if (!trimmed) return activeDisplayPath;
     setMountedSlots((prev) => (prev[activeSlot] ? prev : { ...prev, [activeSlot]: true }));
     try {
       const resp = await fetch(`/api/slots/${activeSlot}/navigate`, {
@@ -738,23 +723,60 @@ export function App() {
       });
       if (!resp.ok) return;
       const data = await resp.json().catch(() => ({}));
-      if (typeof data?.url === "string" && data.url) {
-        setUrlInputValue(data.url);
-      }
       if (data?.via === "iframe" && typeof data?.url === "string" && data.url) {
         const base = (activeSlot === "ide" ? ideIframeSrc : appIframeSrc).replace(/\/$/, "");
         const nextPath = data.url.startsWith("/") ? data.url : `/${data.url}`;
         setSlotSrcOverride((prev) => ({ ...prev, [activeSlot]: `${base}${nextPath}` }));
         setSlotReloadNonce((prev) => ({ ...prev, [activeSlot]: prev[activeSlot] + 1 }));
       }
-    } catch {
-      // ignore transient errors
+      if (typeof data?.url === "string" && data.url) {
+        return data.url;
+      }
+    } catch {}
+  };
+
+  const handleUploadImages = async (files: File[]) => {
+    if (files.length === 0) return;
+    setAttachmentError("");
+    setUploadingAttachment(true);
+    try {
+      const uploaded: AttachmentRef[] = [];
+      for (const file of files) {
+        const dataBase64 = await readFileAsBase64(file);
+        const resp = await fetch("/api/attachments", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            name: file.name || "pasted-image.png",
+            mimeType: file.type || "image/png",
+            dataBase64,
+          }),
+        });
+        if (!resp.ok) {
+          const err = await resp.json().catch(() => ({ error: "图片上传失败" }));
+          setAttachmentError(err.error || "图片上传失败");
+          continue;
+        }
+        const ref = (await resp.json()) as AttachmentRef;
+        uploaded.push(ref);
+      }
+      if (uploaded.length > 0) {
+        setPendingAttachments((prev) => [...prev, ...uploaded]);
+      }
+    } catch (err: any) {
+      setAttachmentError(err?.message || "图片上传失败");
+    } finally {
+      setUploadingAttachment(false);
     }
   };
 
   const handleSend = async () => {
-    const text = promptInput.trim();
-    if (!text || sending || studioState?.running) return;
+    const rawText = promptInput.trim();
+    const attachmentsToSend = [...pendingAttachments];
+    const pickedToSend = [...pickedElements];
+    if ((!rawText && attachmentsToSend.length === 0) || sending || studioState?.running) return;
+    const text = rawText || "请查看附带的图片";
+
     const effectiveModel = selectedModel.trim() || undefined;
     if (customModelMode && effectiveModel) {
       setModelByEngine((prev) => ({ ...prev, [engine]: effectiveModel }));
@@ -767,11 +789,20 @@ export function App() {
     };
 
     setPromptInput("");
+    setPickedElements([]);
+    setPendingAttachments([]);
+    setAttachmentError("");
     setSending(true);
     activeAssistantIdRef.current = null;
     setMessages((prev) => [
       ...prev,
-      { id: `user-${Date.now()}`, role: "user", text },
+      {
+        id: `user-${Date.now()}`,
+        role: "user",
+        text,
+        ...(pickedToSend.length > 0 ? { pickedElements: pickedToSend } : {}),
+        ...(attachmentsToSend.length > 0 ? { attachments: attachmentsToSend } : {}),
+      },
     ]);
 
     const resp = await fetch("/api/chat/send", {
@@ -783,6 +814,8 @@ export function App() {
         engine,
         model: effectiveModel,
         permissionProfile,
+        ...(pickedToSend.length > 0 ? { pickedElements: pickedToSend } : {}),
+        ...(attachmentsToSend.length > 0 ? { attachments: attachmentsToSend } : {}),
       }),
     });
     if (!resp.ok) {
@@ -812,6 +845,8 @@ export function App() {
     }
     activeAssistantIdRef.current = null;
     setMessages([]);
+    setPickedElements([]);
+    setPendingAttachments([]);
     setSending(false);
     setShowSessionMenu(false);
   };
@@ -848,7 +883,6 @@ export function App() {
     if (!resp.ok) return;
     const data = (await resp.json().catch(() => null)) as {
       activeSession?: StudioSessionRecord;
-      activeSessionId?: string;
     } | null;
     if (data?.activeSession && data.activeSession.id !== loadedSessionIdRef.current) {
       loadedSessionIdRef.current = data.activeSession.id;
@@ -878,386 +912,62 @@ export function App() {
 
   return (
     <div className="studio-shell">
-      <header className="topbar">
-        <div className="brand">
-          <span className="brand-dot" aria-hidden="true" />
-          <span>Oasis Studio</span>
-        </div>
-
-        <div className="radiogroup" role="radiogroup" aria-label="内嵌视图切换">
-          <button
-            type="button"
-            role="radio"
-            aria-checked={activeSlot === "ide"}
-            className="radio-btn"
-            onClick={() => void handleSwitchSlot("ide")}
-          >
-            IDE 画布
-          </button>
-          <button
-            type="button"
-            role="radio"
-            aria-checked={activeSlot === "app"}
-            className="radio-btn"
-            onClick={() => void handleSwitchSlot("app")}
-          >
-            业务/管理端
-          </button>
-        </div>
-
-        <div className="env-switcher">
-          <select
-            aria-label="切换环境"
-            data-testid="env-select"
-            className="select env-select"
-            value={activeEnvId}
-            onChange={(e) => void handleActivateEnv(e.target.value)}
-          >
-            {environments.length === 0 ? (
-              <option value="">未配置环境</option>
-            ) : (
-              environments.map((env) => (
-                <option key={env.id} value={env.id}>
-                  {env.name}
-                </option>
-              ))
-            )}
-          </select>
-          <button
-            type="button"
-            className="btn"
-            data-testid="manage-env-btn"
-            onClick={openEnvModal}
-          >
-            管理环境
-          </button>
-        </div>
-
-        <div className="topbar-spacer" />
-
-        <button
-          type="button"
-          className="btn"
-          onClick={() => setShowSettings((v) => !v)}
-        >
-          {showSettings ? "收起设置" : "权限设置"}
-        </button>
-      </header>
-
-      {showSettings && (
-        <div className="settings-drawer">
-          <div className="field-inline" style={{ maxWidth: 320 }}>
-            <label htmlFor="perm-select">权限模式</label>
-            <select
-              id="perm-select"
-              className="select"
-              value={permissionProfile}
-              onChange={(e) => setPermissionProfile(e.target.value as PermissionProfile)}
-            >
-              <option value="workspace-write">默认模式</option>
-              <option value="safe">只读安全模式</option>
-              <option value="full-auto">自动执行</option>
-            </select>
-          </div>
-        </div>
-      )}
+      <HeaderBar
+        activeSlot={activeSlot}
+        environments={environments}
+        activeEnvId={activeEnvId}
+        showSettings={showSettings}
+        permissionProfile={permissionProfile}
+        onSwitchSlot={(slot) => void handleSwitchSlot(slot)}
+        onActivateEnv={(envId) => void handleActivateEnv(envId)}
+        onOpenEnvModal={openEnvModal}
+        onToggleSettings={() => setShowSettings((v) => !v)}
+        onChangePermissionProfile={setPermissionProfile}
+      />
 
       <main className="workspace-split">
-        <section className="chat-pane" style={{ width: leftWidth }}>
-          <div className="chat-header" ref={sessionMenuRef}>
-            <div className="chat-header-engine">
-              <label htmlFor="engine-select" className="chat-header-label">
-                Agent
-              </label>
-              <select
-                id="engine-select"
-                aria-label="选择 Agent 引擎"
-                data-testid="engine-select"
-                className="select chat-engine-select"
-                value={engine}
-                disabled={isRunning}
-                onChange={(e) => handleEngineChange(e.target.value)}
-              >
-                {engines.map((eng) => (
-                  <option key={eng.id} value={eng.id}>
-                    {eng.label || eng.name} {eng.installed ? "✓" : "(未安装)"}
-                  </option>
-                ))}
-              </select>
-            </div>
-            <div className="chat-header-actions">
-              <button
-                type="button"
-                className="btn chat-history-btn"
-                data-testid="session-history-btn"
-                aria-haspopup="dialog"
-                aria-expanded={showSessionMenu}
-                disabled={isRunning}
-                onClick={() => setShowSessionMenu((v) => !v)}
-              >
-                历史{sessions.length > 0 ? ` (${sessions.length})` : ""}
-              </button>
-              <button
-                type="button"
-                className="btn chat-reset-btn"
-                data-testid="new-session-btn"
-                onClick={() => void handleReset()}
-              >
-                新会话
-              </button>
-            </div>
-
-            {showSessionMenu && (
-              <div
-                className="session-popover"
-                role="dialog"
-                aria-label="历史会话列表"
-                data-testid="session-history-popover"
-              >
-                {sessions.length === 0 ? (
-                  <div className="session-empty">暂无历史会话</div>
-                ) : (
-                  <div className="session-list">
-                    {sessions.map((s) => {
-                      const isActive = s.id === activeSessionId;
-                      return (
-                        <div
-                          key={s.id}
-                          className={`session-item ${isActive ? "active" : ""}`}
-                          data-testid="session-item"
-                          data-session-id={s.id}
-                        >
-                          <button
-                            type="button"
-                            className="session-item-main"
-                            onClick={() => void handleSelectSession(s.id)}
-                          >
-                            <span className="session-item-title-row">
-                              <span className="session-item-title">{s.title || "新会话"}</span>
-                              {isActive && <span className="session-active-badge">当前</span>}
-                            </span>
-                            <span className="session-item-meta">
-                              <span>{s.messageCount} 条</span>
-                              <span>·</span>
-                              <span>{formatSessionTime(s.updatedAt)}</span>
-                            </span>
-                          </button>
-                          <button
-                            type="button"
-                            className="btn btn-sm session-delete-btn"
-                            aria-label={`删除会话 ${s.title || "新会话"}`}
-                            data-testid="session-delete-btn"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              void handleDeleteSession(s.id);
-                            }}
-                          >
-                            ×
-                          </button>
-                        </div>
-                      );
-                    })}
-                  </div>
-                )}
-              </div>
-            )}
-          </div>
-
-          <div className="chat-messages">
-            {messages.length === 0 && (
-              <div className="empty-state">
-                <h2>欢迎使用 Oasis Studio</h2>
-                <p>在下方直接描述你想做的页面或调整，右侧画布会实时同步变化。</p>
-                <div className="empty-prompts">
-                  {[
-                    "新建一个空白页面",
-                    "帮我搭一个三行三列的九宫格布局",
-                    "把页面顶部改成简洁的标题栏并加一个操作按钮",
-                  ].map((sample) => (
-                    <button
-                      key={sample}
-                      type="button"
-                      className="empty-prompt-btn"
-                      onClick={() => setPromptInput(sample)}
-                    >
-                      {sample}
-                    </button>
-                  ))}
-                </div>
-              </div>
-            )}
-
-            {messages.map((msg) => (
-              <div
-                key={msg.id}
-                className={`msg ${
-                  msg.role === "user"
-                    ? "msg-user"
-                    : msg.role === "error"
-                      ? "msg-error"
-                      : ""
-                }`}
-              >
-                <div className="msg-role">
-                  <span className="msg-role-left">
-                    <span>
-                      {msg.role === "user"
-                        ? "你"
-                        : msg.role === "error"
-                          ? "错误"
-                          : msg.engineLabel || msg.engine || "Agent"}
-                    </span>
-                    {msg.role === "assistant" && msg.model && (
-                      <span className="msg-meta-tag">{msg.model}</span>
-                    )}
-                  </span>
-                  {msg.durationMs !== undefined && (
-                    <span>{(msg.durationMs / 1000).toFixed(1)}s</span>
-                  )}
-                </div>
-
-                {msg.thinking && (
-                  <details className="thinking-box">
-                    <summary>思考过程</summary>
-                    <div className="thinking-content">{msg.thinking}</div>
-                  </details>
-                )}
-
-                {msg.tools && msg.tools.length > 0 && (
-                  <div className="tool-list">
-                    {msg.tools.map((t) => (
-                      <details key={t.callId} className="tool-card">
-                        <summary className="tool-card-head">
-                          <span className="tool-name">{t.toolName}</span>
-                          <span className={`tool-status-${t.status}`}>
-                            {t.status === "running"
-                              ? "执行中..."
-                              : t.status === "ok"
-                                ? `成功${t.durationMs !== undefined ? ` (${t.durationMs}ms)` : ""}`
-                                : "失败"}
-                          </span>
-                        </summary>
-                        {t.args !== undefined && (
-                          <div className="tool-detail">
-                            入参: {JSON.stringify(t.args, null, 2)}
-                          </div>
-                        )}
-                        {t.summary && (
-                          <div className="tool-detail">返回: {t.summary}</div>
-                        )}
-                      </details>
-                    ))}
-                  </div>
-                )}
-
-                {msg.text && <div className="msg-text">{msg.text}</div>}
-                {msg.status === "streaming" && !msg.text && (
-                  <div className="composer-hint">正在处理中...</div>
-                )}
-              </div>
-            ))}
-
-            {approvals.map((apr) => (
-              <div key={apr.approvalId} className="approval-card" role="alert">
-                <div className="approval-title">{apr.title}</div>
-                <div className="approval-summary">{apr.targetSummary}</div>
-                <div className="approval-actions">
-                  <button
-                    type="button"
-                    className="btn"
-                    onClick={() => void handleApproval(apr.approvalId, false)}
-                  >
-                    拒绝
-                  </button>
-                  <button
-                    type="button"
-                    className="btn btn-danger"
-                    onClick={() => void handleApproval(apr.approvalId, true)}
-                  >
-                    确认执行
-                  </button>
-                </div>
-              </div>
-            ))}
-
-            <div ref={messagesEndRef} />
-          </div>
-
-          <div className="chat-composer">
-            <textarea
-              className="composer-input"
-              placeholder="描述你想做的页面或调整，按 Enter 发送（Shift+Enter 换行）..."
-              value={promptInput}
-              onChange={(e) => setPromptInput(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === "Enter" && !e.shiftKey) {
-                  e.preventDefault();
-                  void handleSend();
-                }
-              }}
-            />
-            {customModelMode && (
-              <input
-                aria-label="自定义模型 ID"
-                data-testid="custom-model-input"
-                className="input custom-model-input"
-                placeholder="输入自定义模型 ID"
-                value={customModelInput}
-                disabled={isRunning}
-                onChange={(e) => setCustomModelInput(e.target.value)}
-              />
-            )}
-            <div className="composer-actions">
-              <select
-                aria-label="选择模型"
-                data-testid="model-select"
-                className="select composer-model-select"
-                value={customModelMode ? CUSTOM_MODEL_SENTINEL : selectedModel}
-                disabled={isRunning}
-                onChange={(e) => handleModelSelectChange(e.target.value)}
-              >
-                {currentModelOptions.map((opt) => (
-                  <option key={opt.id} value={opt.id}>
-                    {opt.label}
-                  </option>
-                ))}
-                <option value={CUSTOM_MODEL_SENTINEL}>自定义模型...</option>
-              </select>
-
-              <button
-                type="button"
-                className="btn composer-refresh-btn"
-                data-testid="refresh-models-btn"
-                aria-label="刷新模型列表"
-                title="重新探测本机 CLI 可用模型"
-                disabled={isRunning || refreshingEngines}
-                onClick={() => void handleRefreshEngines()}
-              >
-                {refreshingEngines ? "..." : "↻"}
-              </button>
-
-              {isRunning ? (
-                <button
-                  type="button"
-                  className="btn btn-danger composer-submit-btn"
-                  onClick={() => void handleStop()}
-                >
-                  停止
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  className="btn btn-primary composer-submit-btn"
-                  data-testid="send-btn"
-                  disabled={!promptInput.trim()}
-                  onClick={() => void handleSend()}
-                >
-                  发送
-                </button>
-              )}
-            </div>
-          </div>
-        </section>
+        <ChatPane
+          width={leftWidth}
+          engines={engines}
+          engine={engine}
+          sessions={sessions}
+          activeSessionId={activeSessionId}
+          showSessionMenu={showSessionMenu}
+          messages={messages}
+          approvals={approvals}
+          promptInput={promptInput}
+          pickedElements={pickedElements}
+          pendingAttachments={pendingAttachments}
+          uploadingAttachment={uploadingAttachment}
+          attachmentError={attachmentError}
+          customModelMode={customModelMode}
+          customModelInput={customModelInput}
+          selectedModel={selectedModel}
+          currentModelOptions={currentModelOptions}
+          refreshingEngines={refreshingEngines}
+          isRunning={isRunning}
+          onEngineChange={handleEngineChange}
+          onToggleSessionMenu={() => setShowSessionMenu((v) => !v)}
+          onCloseSessionMenu={() => setShowSessionMenu(false)}
+          onResetSession={() => void handleReset()}
+          onSelectSession={(id) => void handleSelectSession(id)}
+          onDeleteSession={(id) => void handleDeleteSession(id)}
+          onPromptChange={setPromptInput}
+          onRemovePickedElement={(idx) =>
+            setPickedElements((prev) => prev.filter((_, i) => i !== idx))
+          }
+          onRemoveAttachment={(id) =>
+            setPendingAttachments((prev) => prev.filter((a) => a.id !== id))
+          }
+          onUploadImages={(files) => void handleUploadImages(files)}
+          onClearAttachmentError={() => setAttachmentError("")}
+          onCustomModelInputChange={setCustomModelInput}
+          onModelSelectChange={handleModelSelectChange}
+          onRefreshEngines={() => void handleRefreshEngines()}
+          onSend={() => void handleSend()}
+          onStop={() => void handleStop()}
+          onApproval={(id, ok) => void handleApproval(id, ok)}
+        />
 
         <div
           className={`resizer ${dragging ? "dragging" : ""}`}
@@ -1267,311 +977,53 @@ export function App() {
           onMouseDown={() => setDragging(true)}
         />
 
-        <section className="preview-pane">
-          <div className="preview-bar">
-            <div className="preview-nav-btns">
-              <button
-                type="button"
-                className="btn preview-nav-btn"
-                title="后退"
-                aria-label="后退"
-                data-testid="preview-back-btn"
-                onClick={() => void handleBackSlot()}
-              >
-                ←
-              </button>
-              <button
-                type="button"
-                className="btn preview-nav-btn"
-                title="刷新"
-                aria-label="刷新"
-                data-testid="preview-reload-btn"
-                onClick={() => void handleReloadSlot()}
-              >
-                ↻
-              </button>
-              <button
-                type="button"
-                className="btn preview-nav-btn"
-                title="回到入口"
-                aria-label="回到入口"
-                data-testid="preview-home-btn"
-                onClick={handleHomeSlot}
-              >
-                ⌂
-              </button>
-            </div>
-            <input
-              type="text"
-              className="input preview-url-input"
-              aria-label="当前页面路径"
-              data-testid="preview-url-input"
-              placeholder="输入路径如 /admin 或 /app?ac=demoapp 回车跳转"
-              value={urlInputValue}
-              onFocus={() => setUrlInputFocused(true)}
-              onBlur={() => {
-                setUrlInputFocused(false);
-                if (skipBlurResetRef.current) {
-                  skipBlurResetRef.current = false;
-                } else {
-                  setUrlInputValue(activeDisplayPath);
-                }
-              }}
-              onChange={(e) => setUrlInputValue(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === "Enter") {
-                  e.preventDefault();
-                  skipBlurResetRef.current = true;
-                  setUrlInputFocused(false);
-                  void handleNavigateUrl(urlInputValue);
-                  e.currentTarget.blur();
-                } else if (e.key === "Escape") {
-                  e.preventDefault();
-                  setUrlInputFocused(false);
-                  setUrlInputValue(activeDisplayPath);
-                  e.currentTarget.blur();
-                }
-              }}
-            />
-            <span
-              className={`bridge-pill ${
-                activeSlotSnap?.connected ? "connected" : "waiting"
-              }`}
-              data-testid="bridge-status"
-            >
-              {activeSlotSnap?.connected ? "画布已连接" : "等待页面加载"}
-            </span>
-          </div>
-
-          <div className="iframe-stack">
-            {studioState && (
-              <>
-                {mountedSlots.ide && (
-                  <iframe
-                    key={`ide-${slotReloadNonce.ide}`}
-                    ref={ideIframeRef}
-                    src={slotSrcOverride.ide || ideIframeSrc}
-                    className={`preview-iframe ${activeSlot !== "ide" ? "hidden" : ""}`}
-                    aria-label="Oasis IDE 内嵌视图"
-                  />
-                )}
-                {mountedSlots.app && (
-                  <iframe
-                    key={`app-${slotReloadNonce.app}`}
-                    ref={appIframeRef}
-                    src={slotSrcOverride.app || appIframeSrc}
-                    className={`preview-iframe ${activeSlot !== "app" ? "hidden" : ""}`}
-                    aria-label="Oasis 业务/管理端内嵌视图"
-                  />
-                )}
-              </>
-            )}
-          </div>
-        </section>
+        <PreviewPane
+          activeSlot={activeSlot}
+          activeSlotSnap={activeSlotSnap}
+          activeDisplayPath={activeDisplayPath}
+          studioReady={Boolean(studioState)}
+          mountedSlots={mountedSlots}
+          slotReloadNonce={slotReloadNonce}
+          slotSrcOverride={slotSrcOverride}
+          ideIframeSrc={ideIframeSrc}
+          appIframeSrc={appIframeSrc}
+          ideIframeRef={ideIframeRef}
+          appIframeRef={appIframeRef}
+          pickerActive={Boolean(pickerActiveBySlot[activeSlot])}
+          onBackSlot={() => void handleBackSlot()}
+          onReloadSlot={() => void handleReloadSlot()}
+          onHomeSlot={handleHomeSlot}
+          onNavigateUrl={handleNavigateUrl}
+          onTogglePicker={() => void handleTogglePicker()}
+        />
       </main>
 
-      {showEnvModal && (
-        <div
-          className="modal-backdrop"
-          role="presentation"
-          onClick={(e) => {
-            if (e.target === e.currentTarget) setShowEnvModal(false);
-          }}
-        >
-          <div
-            className="modal-dialog"
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="env-modal-title"
-            data-testid="env-modal"
-          >
-            <div className="modal-header">
-              <h2 id="env-modal-title" className="modal-title">
-                环境管理
-              </h2>
-              <button
-                type="button"
-                className="btn btn-sm"
-                onClick={() => setShowEnvModal(false)}
-              >
-                关闭
-              </button>
-            </div>
+      <EnvModal
+        open={showEnvModal}
+        environments={environments}
+        activeEnvId={activeEnvId}
+        draft={envDraft}
+        error={envModalError}
+        saving={envSaving}
+        onClose={() => setShowEnvModal(false)}
+        onChangeDraft={setEnvDraft}
+        onClearError={() => setEnvModalError("")}
+        onActivateEnv={(envId) => void handleActivateEnv(envId)}
+        onDuplicateEnv={(env) => void handleDuplicateEnv(env)}
+        onDeleteEnv={(envId) => void handleDeleteEnv(envId)}
+        onSaveDraft={(activate) => void handleSaveEnvDraft(activate)}
+      />
 
-            <div className="env-modal-body">
-              <aside className="env-list-pane">
-                <button
-                  type="button"
-                  className="btn btn-primary"
-                  data-testid="env-new-btn"
-                  onClick={() => {
-                    setEnvModalError("");
-                    setEnvDraft({
-                      id: null,
-                      name: "",
-                      ideUrl: "",
-                      appUrl: "",
-                      description: "",
-                    });
-                  }}
-                >
-                  + 新增环境
-                </button>
-
-                <div className="env-list-items">
-                  {environments.map((env) => {
-                    const isActive = env.id === activeEnvId;
-                    const isSelected = envDraft.id === env.id;
-                    return (
-                      <div
-                        key={env.id}
-                        className={`env-list-item ${isSelected ? "selected" : ""}`}
-                        onClick={() => {
-                          setEnvModalError("");
-                          setEnvDraft({
-                            id: env.id,
-                            name: env.name,
-                            ideUrl: env.ideUrl,
-                            appUrl: env.appUrl,
-                            description: env.description || "",
-                          });
-                        }}
-                      >
-                        <div className="env-item-top">
-                          <span className="env-item-name">{env.name}</span>
-                          {isActive && <span className="env-active-tag">当前</span>}
-                        </div>
-                        <div className="env-item-actions">
-                          {!isActive && (
-                            <button
-                              type="button"
-                              className="btn btn-sm"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                void handleActivateEnv(env.id);
-                              }}
-                            >
-                              设为当前
-                            </button>
-                          )}
-                          <button
-                            type="button"
-                            className="btn btn-sm"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              void handleDuplicateEnv(env);
-                            }}
-                          >
-                            复制
-                          </button>
-                          <button
-                            type="button"
-                            className="btn btn-sm btn-danger"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              void handleDeleteEnv(env.id);
-                            }}
-                          >
-                            删除
-                          </button>
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              </aside>
-
-              <div className="env-form-pane">
-                {envModalError && <div className="form-error">{envModalError}</div>}
-
-                <div className="form-field">
-                  <label htmlFor="env-name-input">环境名称</label>
-                  <input
-                    id="env-name-input"
-                    data-testid="env-name-input"
-                    className="input"
-                    placeholder="例如：本地开发 / SIT 测试环境 / 生产只读"
-                    value={envDraft.name}
-                    onChange={(e) =>
-                      setEnvDraft((d) => ({ ...d, name: e.target.value }))
-                    }
-                  />
-                </div>
-
-                <div className="form-field">
-                  <label htmlFor="env-ide-url-input">IDE URL</label>
-                  <input
-                    id="env-ide-url-input"
-                    data-testid="env-ide-url-input"
-                    className="input"
-                    placeholder="http://127.0.0.1:5173 或 https://sit-ide..."
-                    value={envDraft.ideUrl}
-                    onChange={(e) =>
-                      setEnvDraft((d) => ({ ...d, ideUrl: e.target.value }))
-                    }
-                  />
-                </div>
-
-                <div className="form-field">
-                  <label htmlFor="env-app-url-input">业务/管理端入口</label>
-                  <input
-                    id="env-app-url-input"
-                    data-testid="env-app-url-input"
-                    className="input"
-                    placeholder="可填写 1.0 管理端 /admin 或 2.0 业务 /app?ac=xxx，如 https://sitsprint19.tranzvision.com.cn/admin"
-                    value={envDraft.appUrl}
-                    onChange={(e) =>
-                      setEnvDraft((d) => ({ ...d, appUrl: e.target.value }))
-                    }
-                  />
-                </div>
-
-                <div className="form-field">
-                  <label htmlFor="env-desc-input">备注（可选）</label>
-                  <input
-                    id="env-desc-input"
-                    data-testid="env-desc-input"
-                    className="input"
-                    placeholder="例如：SIT 联调专用"
-                    value={envDraft.description}
-                    onChange={(e) =>
-                      setEnvDraft((d) => ({ ...d, description: e.target.value }))
-                    }
-                  />
-                </div>
-              </div>
-            </div>
-
-            <div className="modal-footer">
-              <button
-                type="button"
-                className="btn"
-                onClick={() => setShowEnvModal(false)}
-              >
-                取消
-              </button>
-              <button
-                type="button"
-                className="btn"
-                disabled={envSaving}
-                data-testid="env-save-btn"
-                onClick={() => void handleSaveEnvDraft(false)}
-              >
-                仅保存
-              </button>
-              <button
-                type="button"
-                className="btn btn-primary"
-                disabled={envSaving}
-                data-testid="env-save-activate-btn"
-                onClick={() => void handleSaveEnvDraft(true)}
-              >
-                保存并激活
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+      <ConfirmModal
+        open={Boolean(confirmState)}
+        title={confirmState?.title || ""}
+        description={confirmState?.description || ""}
+        onConfirm={() => {
+          confirmState?.onConfirm();
+          setConfirmState(null);
+        }}
+        onCancel={() => setConfirmState(null)}
+      />
     </div>
   );
 }

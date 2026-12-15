@@ -11,6 +11,7 @@ import { WorkspaceContext } from "../workspace/context.js";
 import { StudioApprovalGate } from "./approval-gate.js";
 import { StudioBridgeHub } from "./bridge-hub.js";
 import {
+  appendAttachmentsToPrompt,
   buildStudioContextSnapshot,
   prependStudioContext,
 } from "./context-snapshot.js";
@@ -30,8 +31,10 @@ import type {
   AgentEngineId,
   AgentProbeResult,
   AgentRunner,
+  AttachmentRef,
   PermissionProfile,
   PersistedChatMessage,
+  PickedElementInfo,
   StudioAgentEvent,
   StudioSessionRecord,
   StudioSlotId,
@@ -51,6 +54,7 @@ export interface StudioServerOptions {
   staticUiDir?: string;
   envStorePath?: string;
   sessionsDir?: string;
+  attachmentsDir?: string;
   engineRegistry?: EngineRegistry;
   runners?: Record<AgentEngineId, AgentRunner>;
 }
@@ -192,10 +196,110 @@ async function findAvailablePort(
   throw new Error(`无法在 ${host} 上找到可用端口（起始端口 ${preferredPort}）`);
 }
 
-async function readJsonBody(req: http.IncomingMessage): Promise<any> {
+const ALLOWED_IMAGE_MIME_TO_EXT: Record<string, string> = {
+  "image/png": ".png",
+  "image/jpeg": ".jpg",
+  "image/webp": ".webp",
+  "image/gif": ".gif",
+};
+
+const EXT_TO_IMAGE_MIME: Record<string, string> = {
+  ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".webp": "image/webp",
+  ".gif": "image/gif",
+};
+
+const MAX_ATTACHMENT_BYTES = 10 * 1024 * 1024; // 10MB
+const MAX_ATTACHMENT_BODY_BYTES = 16 * 1024 * 1024; // 16MB JSON body cap
+
+function isSafeAttachmentId(id: string): boolean {
+  return /^[a-zA-Z0-9_-]{1,80}$/.test(id);
+}
+
+function sanitizePickedElements(raw: unknown): PickedElementInfo[] {
+  if (!Array.isArray(raw)) return [];
+  const out: PickedElementInfo[] = [];
+  for (const item of raw.slice(0, 12)) {
+    if (!item || typeof item !== "object") continue;
+    const obj = item as Record<string, any>;
+    const rectRaw = obj.rect && typeof obj.rect === "object" ? obj.rect : {};
+    const slotId: StudioSlotId | undefined =
+      obj.slotId === "ide" || obj.slotId === "app" ? obj.slotId : undefined;
+    out.push({
+      ...(slotId ? { slotId } : {}),
+      ...(typeof obj.nodeId === "string" && obj.nodeId.trim()
+        ? { nodeId: obj.nodeId.trim().slice(0, 80) }
+        : {}),
+      ...(typeof obj.componentName === "string" && obj.componentName.trim()
+        ? { componentName: obj.componentName.trim().slice(0, 80) }
+        : {}),
+      tagName:
+        typeof obj.tagName === "string" && obj.tagName.trim()
+          ? obj.tagName.trim().toLowerCase().slice(0, 40)
+          : "div",
+      ...(typeof obj.text === "string" && obj.text.trim()
+        ? { text: obj.text.trim().slice(0, 60) }
+        : {}),
+      selector: typeof obj.selector === "string" ? obj.selector.slice(0, 200) : "",
+      ...(typeof obj.parentNodeId === "string" && obj.parentNodeId.trim()
+        ? { parentNodeId: obj.parentNodeId.trim().slice(0, 80) }
+        : {}),
+      ...(typeof obj.parentComponentName === "string" && obj.parentComponentName.trim()
+        ? { parentComponentName: obj.parentComponentName.trim().slice(0, 80) }
+        : {}),
+      rect: {
+        x: Number.isFinite(Number(rectRaw.x)) ? Math.round(Number(rectRaw.x)) : 0,
+        y: Number.isFinite(Number(rectRaw.y)) ? Math.round(Number(rectRaw.y)) : 0,
+        width: Number.isFinite(Number(rectRaw.width)) ? Math.round(Number(rectRaw.width)) : 0,
+        height: Number.isFinite(Number(rectRaw.height)) ? Math.round(Number(rectRaw.height)) : 0,
+      },
+      url: typeof obj.url === "string" ? obj.url.slice(0, 500) : "",
+      ...(typeof obj.pickedAt === "number" ? { pickedAt: obj.pickedAt } : {}),
+    });
+  }
+  return out;
+}
+
+function sanitizeAttachments(raw: unknown): AttachmentRef[] {
+  if (!Array.isArray(raw)) return [];
+  const out: AttachmentRef[] = [];
+  for (const item of raw.slice(0, 10)) {
+    if (!item || typeof item !== "object") continue;
+    const obj = item as Record<string, any>;
+    const id = typeof obj.id === "string" ? obj.id.trim() : "";
+    const filePath = typeof obj.path === "string" ? obj.path.trim() : "";
+    const mimeType = typeof obj.mimeType === "string" ? obj.mimeType.trim().toLowerCase() : "";
+    if (!id || !filePath || !ALLOWED_IMAGE_MIME_TO_EXT[mimeType]) continue;
+    const name =
+      typeof obj.name === "string" && obj.name.trim()
+        ? obj.name.trim().slice(0, 120)
+        : path.basename(filePath);
+    const size = Number.isFinite(Number(obj.size)) ? Math.max(0, Math.round(Number(obj.size))) : 0;
+    out.push({
+      id,
+      name,
+      path: filePath,
+      mimeType,
+      size,
+      url: typeof obj.url === "string" && obj.url.trim() ? obj.url.trim() : `/api/attachments/${id}`,
+    });
+  }
+  return out;
+}
+
+async function readJsonBody(req: http.IncomingMessage, maxBytes = 2 * 1024 * 1024): Promise<any> {
   const chunks: Buffer[] = [];
+  let total = 0;
   for await (const chunk of req) {
-    chunks.push(typeof chunk === "string" ? Buffer.from(chunk) : chunk);
+    const buf = typeof chunk === "string" ? Buffer.from(chunk) : chunk;
+    total += buf.length;
+    if (total > maxBytes) {
+      const err: any = new Error("请求体过大");
+      err.statusCode = 413;
+      throw err;
+    }
+    chunks.push(buf);
   }
   const raw = Buffer.concat(chunks).toString("utf-8").trim();
   if (!raw) return {};
@@ -219,10 +323,12 @@ export class StudioServer {
   private readonly engineRegistry: EngineRegistry;
   private readonly envStore: StudioEnvironmentStore;
   private readonly sessionStore: StudioSessionStore;
+  private readonly attachmentsDir: string;
 
   private httpServer: http.Server | null = null;
   private wss: WebSocketServer | null = null;
   private uiClients = new Set<WebSocket>();
+  private sseClients = new Set<http.ServerResponse>();
 
   private bridgeHub: StudioBridgeHub;
   private approvalGate: StudioApprovalGate;
@@ -295,6 +401,9 @@ export class StudioServer {
       sessionsDir: options.sessionsDir,
       defaultEngine,
     });
+    this.attachmentsDir = options.attachmentsDir
+      ? path.resolve(options.attachmentsDir)
+      : path.join(resolveStudioHomeDir(), "attachments");
     const recentSession = this.sessionStore.getMostRecentSession();
     if (recentSession) {
       this.sessionId = recentSession.id;
@@ -318,6 +427,14 @@ export class StudioServer {
       },
       onOpenSlotUrl: async (slotId, url) => {
         await this.updateSlotTarget(slotId, url);
+      },
+      onElementPicked: (slotId, element) => {
+        this.broadcastUi({ type: "element_picked", slotId, element });
+        this.broadcastSse("element_picked", { slotId, element });
+      },
+      onPickerStateChange: (slotId, active, reason) => {
+        this.broadcastUi({ type: "picker_state", slotId, active, reason });
+        this.broadcastSse("picker_state", { slotId, active, reason });
       },
     });
 
@@ -616,6 +733,13 @@ export class StudioServer {
     }
     this.uiClients.clear();
 
+    for (const sseRes of this.sseClients) {
+      try {
+        sseRes.end();
+      } catch {}
+    }
+    this.sseClients.clear();
+
     await this.mcpHandler.closeAll();
     await this.ideProxy?.stop();
     await this.appProxy?.stop();
@@ -656,6 +780,18 @@ export class StudioServer {
         try {
           ws.send(data);
         } catch {}
+      }
+    }
+  }
+
+  private broadcastSse(event: string, data: unknown): void {
+    if (this.sseClients.size === 0) return;
+    const chunk = `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
+    for (const res of this.sseClients) {
+      try {
+        res.write(chunk);
+      } catch {
+        this.sseClients.delete(res);
       }
     }
   }
@@ -863,6 +999,132 @@ export class StudioServer {
         return;
       }
 
+      if (method === "GET" && pathname === "/api/events") {
+        res.writeHead(200, {
+          "Content-Type": "text/event-stream; charset=utf-8",
+          "Cache-Control": "no-cache, no-transform",
+          Connection: "keep-alive",
+        });
+        res.write(`event: ready\ndata: ${JSON.stringify({ ok: true })}\n\n`);
+        this.sseClients.add(res);
+        req.on("close", () => {
+          this.sseClients.delete(res);
+        });
+        return;
+      }
+
+      if (method === "POST" && pathname === "/api/attachments") {
+        let body: any;
+        try {
+          body = await readJsonBody(req, MAX_ATTACHMENT_BODY_BYTES);
+        } catch (err: any) {
+          const status = err?.statusCode === 413 ? 413 : 400;
+          sendJson(res, status, { error: err?.message || "解析附件请求失败" });
+          return;
+        }
+        const mimeType =
+          typeof body.mimeType === "string" ? body.mimeType.trim().toLowerCase() : "";
+        const ext = ALLOWED_IMAGE_MIME_TO_EXT[mimeType];
+        if (!ext) {
+          sendJson(res, 400, {
+            error: `不支持的图片类型: ${mimeType || "未知"}（仅允许 image/png, image/jpeg, image/webp, image/gif）`,
+          });
+          return;
+        }
+        const rawBase64 = typeof body.dataBase64 === "string" ? body.dataBase64.trim() : "";
+        const cleanBase64 = rawBase64.replace(/^data:[^;]+;base64,/i, "").replace(/\s+/g, "");
+        if (!cleanBase64) {
+          sendJson(res, 400, { error: "图片内容不能为空" });
+          return;
+        }
+        const buf = Buffer.from(cleanBase64, "base64");
+        if (buf.length === 0) {
+          sendJson(res, 400, { error: "无效的 Base64 图片数据" });
+          return;
+        }
+        if (buf.length > MAX_ATTACHMENT_BYTES) {
+          sendJson(res, 413, { error: "图片大小超过 10MB 上限" });
+          return;
+        }
+        const id = `att-${Date.now()}-${crypto.randomBytes(4).toString("hex")}`;
+        const rawName = typeof body.name === "string" ? body.name.trim() : "";
+        const safeName = (rawName ? path.basename(rawName) : `image${ext}`).slice(0, 120);
+        fs.mkdirSync(this.attachmentsDir, { recursive: true });
+        const absPath = path.join(this.attachmentsDir, `${id}${ext}`);
+        fs.writeFileSync(absPath, buf);
+        const ref: AttachmentRef = {
+          id,
+          name: safeName,
+          path: absPath,
+          mimeType,
+          size: buf.length,
+          url: `/api/attachments/${id}`,
+        };
+        sendJson(res, 201, ref);
+        return;
+      }
+
+      const attachmentGetMatch = pathname.match(/^\/api\/attachments\/([^/]+)$/);
+      if (method === "GET" && attachmentGetMatch) {
+        const attId = decodeURIComponent(attachmentGetMatch[1]);
+        if (!isSafeAttachmentId(attId)) {
+          sendJson(res, 400, { error: "非法的附件 ID" });
+          return;
+        }
+        let foundPath: string | null = null;
+        let foundMime = "application/octet-stream";
+        for (const [ext, mime] of Object.entries(EXT_TO_IMAGE_MIME)) {
+          const candidate = path.join(this.attachmentsDir, `${attId}${ext}`);
+          if (fs.existsSync(candidate)) {
+            foundPath = candidate;
+            foundMime = mime;
+            break;
+          }
+        }
+        if (!foundPath) {
+          sendJson(res, 404, { error: "未找到附件" });
+          return;
+        }
+        res.writeHead(200, {
+          "Content-Type": foundMime,
+          "Cache-Control": "private, max-age=3600",
+        });
+        fs.createReadStream(foundPath).pipe(res);
+        return;
+      }
+
+      const slotPickerMatch = pathname.match(/^\/api\/slots\/(ide|app)\/picker$/);
+      if (method === "POST" && slotPickerMatch) {
+        const slotId = slotPickerMatch[1] as StudioSlotId;
+        const body = await readJsonBody(req).catch(() => ({}));
+        const active = Boolean(body.active);
+        try {
+          await this.bridgeHub.callSlot(
+            slotId,
+            active ? "studio_start_picker" : "studio_stop_picker",
+            {},
+            5000
+          );
+          this.broadcastUi({ type: "picker_state", slotId, active, reason: active ? "started" : "stopped" });
+          this.broadcastSse("picker_state", { slotId, active, reason: active ? "started" : "stopped" });
+          sendJson(res, 200, { ok: true, slotId, active });
+        } catch (err: any) {
+          if (!active) {
+            this.broadcastUi({ type: "picker_state", slotId, active: false, reason: "stopped" });
+            this.broadcastSse("picker_state", { slotId, active: false, reason: "stopped" });
+            sendJson(res, 200, { ok: true, slotId, active: false });
+            return;
+          }
+          sendJson(res, 409, {
+            ok: false,
+            slotId,
+            active: false,
+            error: err?.message || "Bridge 未连接，无法开启元素拾取",
+          });
+        }
+        return;
+      }
+
       const slotReloadMatch = pathname.match(/^\/api\/slots\/(ide|app)\/reload$/);
       if (method === "POST" && slotReloadMatch) {
         const slotId = slotReloadMatch[1] as StudioSlotId;
@@ -1064,13 +1326,16 @@ export class StudioServer {
         return;
       }
 
-      if (method === "POST" && pathname === "/api/chat/send") {
+      if (method === "POST" && (pathname === "/api/chat/send" || pathname === "/api/chat")) {
         if (this.activeTurn) {
           sendJson(res, 409, { error: "当前已有对话正在执行，请等待完成或先点击停止" });
           return;
         }
         const body = await readJsonBody(req);
-        const prompt = typeof body.prompt === "string" ? body.prompt.trim() : "";
+        const pickedElements = sanitizePickedElements(body.pickedElements);
+        const attachments = sanitizeAttachments(body.attachments);
+        const rawPrompt = typeof body.prompt === "string" ? body.prompt.trim() : "";
+        const prompt = rawPrompt || (attachments.length > 0 ? "请查看附带的图片" : "");
         if (!prompt) {
           sendJson(res, 400, { error: "prompt 不能为空" });
           return;
@@ -1107,11 +1372,13 @@ export class StudioServer {
           this.restoreEngineSessionsFromRecord(sessionRecord);
         }
         this.sessionStore.updateSessionMeta(sessionId, { engine, model });
-        // 持久化仅保存用户原始提问，绝不混入 <studio_context>
+        // 持久化仅保存用户原始提问与芯片/附件引用，绝不混入 <studio_context>
         this.sessionStore.appendMessage(sessionId, {
           id: `user-${Date.now()}-${crypto.randomBytes(3).toString("hex")}`,
           role: "user",
           text: prompt,
+          ...(pickedElements.length > 0 ? { pickedElements } : {}),
+          ...(attachments.length > 0 ? { attachments } : {}),
           createdAt: Date.now(),
         });
 
@@ -1149,8 +1416,10 @@ export class StudioServer {
           const contextBlock = await buildStudioContextSnapshot({
             activeSlot: slotAtSend,
             bridgeHub: this.bridgeHub,
+            pickedElements,
           }).catch(() => "");
-          const runnerPrompt = prependStudioContext(prompt, contextBlock);
+          const promptWithContext = prependStudioContext(prompt, contextBlock);
+          const runnerPrompt = appendAttachmentsToPrompt(promptWithContext, attachments);
 
           return await runner.runTurn(
             {
@@ -1159,6 +1428,7 @@ export class StudioServer {
               prompt: runnerPrompt,
               cwd: this.workspaceDir,
               model,
+              ...(attachments.length > 0 ? { attachments } : {}),
               mcpEndpoint: { url: mcpUrl, token: this.mcpToken },
               permissionProfile,
               signal: abortController.signal,
