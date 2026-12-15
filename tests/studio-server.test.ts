@@ -6,7 +6,12 @@ import { WebSocket } from "ws";
 import { StudioApprovalGate } from "../src/studio/approval-gate.js";
 import { StudioEnvironmentStore } from "../src/studio/env-store.js";
 import { EngineRegistry } from "../src/studio/runners/engine-registry.js";
-import { StudioServer, isLoopbackHost } from "../src/studio/server.js";
+import {
+  StudioServer,
+  isLoopbackHost,
+  resolveDefaultStudioWorkspaceDir,
+  resolveStudioWorkspaceDir,
+} from "../src/studio/server.js";
 import type { AgentRunRequest, AgentRunner, StudioAgentEvent } from "../src/studio/types.js";
 import { parseFlagValue } from "../src/cli/index.js";
 
@@ -44,12 +49,27 @@ describe("StudioApprovalGate & CLI flags", () => {
       "--host",
       "0.0.0.0",
       "--ide-url=http://127.0.0.1:5173",
+      "--cwd",
+      "/tmp/custom-studio-ws",
     ];
     expect(parseFlagValue(argv, "--port")).toBe("3810");
     expect(parseFlagValue(argv, "--host")).toBe("0.0.0.0");
     expect(parseFlagValue(argv, "--ide-url")).toBe("http://127.0.0.1:5173");
+    expect(parseFlagValue(argv, "--cwd")).toBe("/tmp/custom-studio-ws");
+    expect(parseFlagValue(["node", "cli.js", "studio", "--cwd=./rel-ws"], "--cwd")).toBe("./rel-ws");
     expect(isLoopbackHost("127.0.0.1")).toBe(true);
     expect(isLoopbackHost("0.0.0.0")).toBe(false);
+  });
+
+  it("resolves default workspace to ~/.oasis-studio/workspace and resolves relative --cwd paths", () => {
+    const expectedDefault = path.join(os.homedir(), ".oasis-studio", "workspace");
+    expect(resolveDefaultStudioWorkspaceDir()).toBe(expectedDefault);
+    expect(resolveStudioWorkspaceDir(undefined, "/tmp/some-other-dir")).toBe(expectedDefault);
+    expect(resolveStudioWorkspaceDir("  ", "/tmp/some-other-dir")).toBe(expectedDefault);
+    expect(resolveStudioWorkspaceDir("./my-app", "/tmp/base-dir")).toBe(
+      path.resolve("/tmp/base-dir", "my-app")
+    );
+    expect(resolveStudioWorkspaceDir("/tmp/abs-ws", "/tmp/base-dir")).toBe("/tmp/abs-ws");
   });
 });
 
@@ -368,5 +388,41 @@ describe("StudioServer integration", () => {
 
     const connected = await waitPromise;
     expect(connected).toBe(true);
+  });
+
+  it("defaults workspaceDir to ~/.oasis-studio/workspace and honors explicit --cwd override", async () => {
+    const envPath1 = makeTempEnvPath();
+    const defaultServer = new StudioServer({
+      host: "127.0.0.1",
+      port: 0,
+      idePort: 0,
+      appPort: 0,
+      envStorePath: envPath1,
+    });
+    servers.push(defaultServer);
+    const info1 = await defaultServer.start();
+    const expectedDefault = path.join(os.homedir(), ".oasis-studio", "workspace");
+    expect(info1.workspaceDir).toBe(expectedDefault);
+    expect(info1.envStorePath).toBe(envPath1);
+    expect(fs.existsSync(expectedDefault)).toBe(true);
+
+    const state1 = (await (await fetch(`http://127.0.0.1:${info1.port}/api/state`)).json()) as any;
+    expect(state1.workspaceDir).toBe(expectedDefault);
+
+    const customBase = fs.mkdtempSync(path.join(os.tmpdir(), "studio-cwd-test-"));
+    tempDirs.push(customBase);
+    const customWs = path.join(customBase, "nested-workspace");
+    const customServer = new StudioServer({
+      host: "127.0.0.1",
+      port: 0,
+      idePort: 0,
+      appPort: 0,
+      workspaceDir: customWs,
+      envStorePath: makeTempEnvPath(),
+    });
+    servers.push(customServer);
+    const info2 = await customServer.start();
+    expect(info2.workspaceDir).toBe(customWs);
+    expect(fs.existsSync(customWs)).toBe(true);
   });
 });

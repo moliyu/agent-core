@@ -3,10 +3,12 @@ import { AgyRunner } from "./agy-runner.js";
 import { ClaudeCodeRunner } from "./claude-code-runner.js";
 import { CodexRunner } from "./codex-runner.js";
 import { createDefaultEngineRegistry } from "./engine-registry.js";
+import { PiRunner } from "./pi-runner.js";
 
 export * from "./codex-runner.js";
 export * from "./claude-code-runner.js";
 export * from "./agy-runner.js";
+export * from "./pi-runner.js";
 export * from "./engine-registry.js";
 export * from "./process-utils.js";
 
@@ -15,6 +17,7 @@ export function createDefaultRunners(): Record<AgentEngineId, AgentRunner> {
     codex: new CodexRunner(),
     "claude-code": new ClaudeCodeRunner(),
     agy: new AgyRunner(),
+    pi: new PiRunner(),
   };
 }
 

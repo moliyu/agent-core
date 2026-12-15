@@ -17,6 +17,12 @@ import {
   parseAgyStreamJsonLine,
 } from "../src/studio/runners/agy-runner.js";
 import {
+  buildPiArgs,
+  createPiMcpExtensionSource,
+  createPiParseState,
+  parsePiJsonLine,
+} from "../src/studio/runners/pi-runner.js";
+import {
   createDefaultEngineRegistry,
   EngineRegistry,
 } from "../src/studio/runners/engine-registry.js";
@@ -373,11 +379,166 @@ describe("AgyRunner args & stream-json parser", () => {
   });
 });
 
+describe("PiRunner args & JSONL parser", () => {
+  it("builds Pi CLI args with MCP extension, safe read-only tools, model, and --session-id resume", () => {
+    const extSrc = createPiMcpExtensionSource();
+    expect(extSrc).toContain("pi.registerMcpServer");
+    expect(extSrc).toContain("OASIS_STUDIO_MCP_URL");
+    expect(extSrc).toContain("OASIS_STUDIO_MCP_TOKEN");
+
+    const initialArgs = buildPiArgs(
+      makeReq({ model: "google-ai-ultra/gemini-4-neon" }),
+      "/tmp/pi-mcp.mjs"
+    );
+    expect(initialArgs.slice(0, 3)).toEqual(["-p", "--mode", "json"]);
+    expect(initialArgs).toContain("-e");
+    expect(initialArgs).toContain("/tmp/pi-mcp.mjs");
+    expect(initialArgs).toContain("--model");
+    expect(initialArgs).toContain("google-ai-ultra/gemini-4-neon");
+    expect(initialArgs).not.toContain("--session-id");
+    expect(initialArgs).not.toContain("--tools");
+    expect(initialArgs.slice(-2)).toEqual(["--", "检查当前画布组件"]);
+
+    const safeResumeArgs = buildPiArgs(
+      makeReq({
+        permissionProfile: "safe",
+        engineSessionId: "pi-sess-42",
+        model: "magpie/codex/gpt-6.2-sol",
+      }),
+      "/tmp/pi-mcp.mjs"
+    );
+    expect(safeResumeArgs).toContain("--tools");
+    expect(safeResumeArgs).toContain("read,grep,find,ls");
+    expect(safeResumeArgs).toContain("--session-id");
+    expect(safeResumeArgs).toContain("pi-sess-42");
+    expect(safeResumeArgs).toContain("--model");
+    expect(safeResumeArgs).toContain("magpie/codex/gpt-6.2-sol");
+  });
+
+  it("parses Pi JSONL events into normalized StudioAgentEvent stream", () => {
+    const state = createPiParseState("sess-pi");
+
+    const s1 = parsePiJsonLine(
+      JSON.stringify({
+        type: "session",
+        version: 3,
+        id: "pi-uuid-99",
+        cwd: "/Users/zzy/.oasis-studio/workspace",
+      }),
+      state
+    );
+    expect(s1).toEqual([
+      {
+        type: "session_init",
+        sessionId: "sess-pi",
+        engineSessionId: "pi-uuid-99",
+        engine: "pi",
+        model: undefined,
+      },
+    ]);
+
+    const s2 = parsePiJsonLine(
+      JSON.stringify({
+        type: "message_start",
+        message: { role: "assistant", provider: "magpie", model: "codex/gpt-6.2-sol" },
+      }),
+      state
+    );
+    expect(s2[0]).toMatchObject({
+      type: "session_init",
+      engine: "pi",
+      engineSessionId: "pi-uuid-99",
+      model: "magpie/codex/gpt-6.2-sol",
+    });
+
+    const thinkEv = parsePiJsonLine(
+      JSON.stringify({
+        type: "message_update",
+        assistantMessageEvent: { type: "thinking_delta", contentIndex: 0, delta: "先查看页面" },
+      }),
+      state
+    );
+    expect(thinkEv).toEqual([{ type: "thinking_delta", sessionId: "sess-pi", text: "先查看页面" }]);
+
+    const textEv = parsePiJsonLine(
+      JSON.stringify({
+        type: "message_update",
+        usage: { input: 100, output: 8, totalTokens: 108 },
+        assistantMessageEvent: { type: "text_delta", contentIndex: 1, delta: "已检查完成" },
+      }),
+      state
+    );
+    expect(textEv).toEqual([{ type: "text_delta", sessionId: "sess-pi", text: "已检查完成" }]);
+
+    const toolStartEv = parsePiJsonLine(
+      JSON.stringify({
+        type: "tool_execution_start",
+        toolCallId: "call-1",
+        toolName: "mcp__oasis_studio__inspect_ui_tree",
+        args: { depth: 2 },
+      }),
+      state
+    );
+    expect(toolStartEv[0]).toMatchObject({
+      type: "tool_start",
+      callId: "call-1",
+      toolName: "mcp__oasis_studio__inspect_ui_tree",
+    });
+
+    const toolEndEv = parsePiJsonLine(
+      JSON.stringify({
+        type: "tool_execution_end",
+        toolCallId: "call-1",
+        toolName: "mcp__oasis_studio__inspect_ui_tree",
+        result: { content: [{ type: "text", text: "ok: 3 nodes" }] },
+        isError: false,
+        durationMs: 125,
+      }),
+      state
+    );
+    expect(toolEndEv[0]).toMatchObject({
+      type: "tool_result",
+      callId: "call-1",
+      ok: true,
+      durationMs: 125,
+      summary: "ok: 3 nodes",
+    });
+
+    parsePiJsonLine(
+      JSON.stringify({
+        type: "message_end",
+        message: {
+          role: "assistant",
+          durationMs: 950,
+          usage: { input: 120, output: 18, totalTokens: 138 },
+          stopReason: "stop",
+          content: [{ type: "text", text: "已检查完成" }],
+        },
+      }),
+      state
+    );
+
+    const doneEv = parsePiJsonLine(
+      JSON.stringify({ type: "agent_settled", aborted: false }),
+      state
+    );
+    expect(doneEv).toHaveLength(1);
+    expect(doneEv[0]).toMatchObject({
+      type: "turn_complete",
+      status: "ok",
+      durationMs: 950,
+      engineSessionId: "pi-uuid-99",
+      usage: { input: 120, output: 18, totalTokens: 138 },
+    });
+  });
+});
+
 describe("EngineRegistry extensibility", () => {
-  it("registers codex, claude-code, and agy by default and allows zero-invasive plugin registration", async () => {
+  it("registers codex, claude-code, agy, and pi by default and allows zero-invasive plugin registration", async () => {
     const reg = createDefaultEngineRegistry();
-    expect(reg.list().map((d) => d.id)).toEqual(["codex", "claude-code", "agy"]);
+    expect(reg.list().map((d) => d.id)).toEqual(["codex", "claude-code", "agy", "pi"]);
     expect(reg.get("agy")?.models.length).toBeGreaterThan(0);
+    expect(reg.get("pi")?.models.length).toBeGreaterThan(0);
 
     const customReg = new EngineRegistry();
     let createdCount = 0;

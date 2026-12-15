@@ -8,6 +8,7 @@ import type {
 import { AgyRunner } from "./agy-runner.js";
 import { ClaudeCodeRunner } from "./claude-code-runner.js";
 import { CodexRunner } from "./codex-runner.js";
+import { PiRunner } from "./pi-runner.js";
 
 export const CODEX_MODELS: EngineModelOption[] = [
   { id: "", label: "CLI 默认模型", description: "使用 ~/.codex/config.toml 或账号默认模型", default: true },
@@ -35,6 +36,18 @@ export const AGY_MODELS: EngineModelOption[] = [
   { id: "gemini-4-hydrogen-medium", label: "Gemini 4 Hydrogen (Medium)", description: "轻量高性价比" },
   { id: "claude-sonnet-5-5-medium", label: "Claude Sonnet 5.5 (Medium)", description: "Agy 托管 Claude Sonnet" },
   { id: "claude-opus-5-5-medium", label: "Claude Opus 5.5 (Medium)", description: "Agy 托管 Claude Opus" },
+];
+
+export const PI_MODELS: EngineModelOption[] = [
+  { id: "", label: "CLI 默认模型", description: "使用 ~/.pi/agent/settings.json 默认模型", default: true },
+  { id: "magpie/codex/gpt-6.2-sol", label: "GPT-6.2 Sol (Magpie)", description: "高推理 Codex 模型" },
+  { id: "magpie/codex/gpt-6.3-astra", label: "GPT-6.3 Astra (Magpie)", description: "新一代 Codex 旗舰模型" },
+  { id: "magpie/agy-tui/claude-sonnet-5-5", label: "Claude Sonnet 5.5 (Magpie)", description: "均衡代码与推理" },
+  { id: "magpie/agy-tui/claude-opus-5-5", label: "Claude Opus 5.5 (Magpie)", description: "复杂任务与架构推理" },
+  { id: "google-ai-ultra/gemini-4-neon", label: "Gemini 4 Neon", description: "Google AI Ultra 均衡模型" },
+  { id: "google-ai-ultra/gemini-4-carbon", label: "Gemini 4 Carbon", description: "Google AI Ultra 高精度模型" },
+  { id: "google-ai-ultra/gemini-4-hydrogen", label: "Gemini 4 Hydrogen", description: "Google AI Ultra 轻量模型" },
+  { id: "google-ai-ultra/gemini-3.5-flash-lite", label: "Gemini 3.5 Flash Lite", description: "极速轻量响应" },
 ];
 
 /**
@@ -164,10 +177,33 @@ export function createAgyDescriptor(runner = new AgyRunner()): EngineDescriptor 
   };
 }
 
+export function createPiDescriptor(runner = new PiRunner()): EngineDescriptor {
+  return {
+    id: "pi",
+    label: "Pi",
+    description: "Pi Coding Agent CLI（-p --mode json 流式执行，支持多 Provider 模型透传、--session-id 续跑与扩展动态挂载 MCP）",
+    models: PI_MODELS,
+    defaultModel: "",
+    supportsMcp: true,
+    mcpModeDescription: "通过临时 -e 扩展调用 pi.registerMcpServer 动态挂载内置 /mcp（exposure=direct），并兼容 ~/.pi/agent/mcp.json",
+    detect: async () => {
+      const r = await runner.probe();
+      return {
+        installed: r.installed,
+        version: r.version,
+        binaryPath: r.binaryPath,
+        error: r.error,
+      };
+    },
+    createRunner: () => runner,
+  };
+}
+
 export function createDefaultEngineRegistry(): EngineRegistry {
   const registry = new EngineRegistry();
   registry.register(createCodexDescriptor());
   registry.register(createClaudeCodeDescriptor());
   registry.register(createAgyDescriptor());
+  registry.register(createPiDescriptor());
   return registry;
 }

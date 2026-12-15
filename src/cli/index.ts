@@ -1,3 +1,4 @@
+import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { runInit, runUpdate, syncWorkspaceTemplatesIfNeeded } from "./init.js";
@@ -161,7 +162,7 @@ export async function runCli(argv: string[]): Promise<void> {
     const appUrl = getArgValue("--app-url=");
     const idePortVal = getArgValue("--ide-port=");
     const appPortVal = getArgValue("--app-port=");
-    const workspaceDir = getArgValue("--dir=");
+    const workspaceDir = getArgValue("--cwd=") ?? getArgValue("--dir=");
     const noOpen = argv.includes("--no-open");
 
     await runStudioCommand({
@@ -204,11 +205,12 @@ Oasis Agent Core - Universal UI Editor Bridge & MCP Server
   update            刷新当前工作区的内置规范与 Skills（AGENTS.md/.agents/skills/.trae/components），保留 oasis.config.json
   launch-chrome     拉起独立免弹窗调试 Chrome (指定用户 Profile，免除频繁登录)
   mcp               以当前工作区为上下文，启动标准 MCP (Model Context Protocol) 服务
-  studio            启动本地一体化 Web 工作台（免 CDP 调试端口，内嵌 IDE/App 视图 + Codex/Claude Code 对话流）
+  studio            启动本地一体化 Web 工作台（免 CDP 调试端口，内嵌 IDE/App 视图 + Codex/Claude Code/Agy/Pi 多引擎对话流）
 
 通用选项:
   --port=<number>       指定端口 (mcp/chrome 默认 9222；studio 默认 3800)
   --host=<ip>           (studio) 指定监听地址 (默认 127.0.0.1，支持 0.0.0.0)
+  --cwd=<dir>           (studio) 指定工作区目录（默认 ~/.oasis-studio/workspace；相对路径按当前目录解析）
   --ide-url=<url>       (studio) 指定内嵌 Oasis IDE 目标地址
   --app-url=<url>       (studio) 指定内嵌业务 App / 管理端目标地址
   --no-open             (studio) 启动后不自动打开系统浏览器
@@ -226,9 +228,17 @@ Oasis Agent Core - Universal UI Editor Bridge & MCP Server
   process.exit(1);
 }
 
+function resolveRealPathSafe(p: string): string {
+  try {
+    return fs.realpathSync(p);
+  } catch {
+    return path.resolve(p);
+  }
+}
+
 const isDirectExecution =
-  process.argv[1] &&
-  path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url));
+  Boolean(process.argv[1]) &&
+  resolveRealPathSafe(process.argv[1]) === resolveRealPathSafe(fileURLToPath(import.meta.url));
 if (isDirectExecution) {
   runCli(process.argv).catch((err) => {
     console.error("[agent-core 致命错误]:", err);

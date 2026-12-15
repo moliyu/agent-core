@@ -2,6 +2,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
 import net from "node:net";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { WebSocket, WebSocketServer } from "ws";
@@ -52,6 +53,23 @@ export interface StudioStartResult {
   appProxyUrl: string;
   mcpUrl: string;
   mcpToken: string;
+  workspaceDir: string;
+  envStorePath: string;
+}
+
+export function resolveDefaultStudioWorkspaceDir(): string {
+  return path.join(os.homedir(), ".oasis-studio", "workspace");
+}
+
+export function resolveStudioWorkspaceDir(
+  explicitDir?: string,
+  baseCwd: string = process.cwd()
+): string {
+  const trimmed = typeof explicitDir === "string" ? explicitDir.trim() : "";
+  if (trimmed) {
+    return path.resolve(baseCwd, trimmed);
+  }
+  return resolveDefaultStudioWorkspaceDir();
 }
 
 interface ActiveTurn {
@@ -162,8 +180,9 @@ export class StudioServer {
 
   constructor(private readonly options: StudioServerOptions = {}) {
     this.host = (options.host || "127.0.0.1").trim();
-    const workspace = WorkspaceContext.findAndLoad(options.workspaceDir);
-    this.workspaceDir = options.workspaceDir || workspace.rootDir;
+    this.workspaceDir = resolveStudioWorkspaceDir(options.workspaceDir);
+    fs.mkdirSync(this.workspaceDir, { recursive: true });
+    const workspace = WorkspaceContext.findAndLoad(this.workspaceDir);
     const startupIdeUrl = options.ideUrl ?? workspace.config.editor.url ?? "";
     const startupAppUrl = options.appUrl ?? workspace.config.preview?.url ?? "";
     this.envStore = new StudioEnvironmentStore({
@@ -354,6 +373,8 @@ export class StudioServer {
       appProxyUrl: `http://app.localhost:${this.boundAppPort}`,
       mcpUrl: `http://127.0.0.1:${this.boundPort}/mcp`,
       mcpToken: this.mcpToken,
+      workspaceDir: this.workspaceDir,
+      envStorePath: this.envStore.storagePath,
     };
   }
 

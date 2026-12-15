@@ -41,6 +41,8 @@ export async function runStudioCommand(options: RunStudioOptions = {}): Promise<
   console.log("");
   console.log("🚀 Oasis Studio 本地工作台已启动");
   console.log(`   工作台地址: ${info.studioUrl} (listen ${info.host}:${info.port})`);
+  console.log(`   工作区目录: ${info.workspaceDir}`);
+  console.log(`   环境配置:   ${info.envStorePath}`);
   console.log(`   IDE 反向代理: ${info.ideProxyUrl}${options.ideUrl ? ` -> ${options.ideUrl}` : " (等待在顶部栏配置)"}`);
   console.log(`   App 反向代理: ${info.appProxyUrl}${options.appUrl ? ` -> ${options.appUrl}` : " (等待在顶部栏配置)"}`);
   console.log(`   内置 MCP:     ${info.mcpUrl} (Bearer Token 自动注入 CLI)`);

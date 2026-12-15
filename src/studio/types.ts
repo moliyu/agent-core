@@ -1,7 +1,7 @@
 export type StudioSlotId = "ide" | "app";
 
 /**
- * 可扩展的引擎标识：内置 "codex" | "claude-code" | "agy"，外部也可通过 EngineRegistry 注册新引擎。
+ * 可扩展的引擎标识：内置 "codex" | "claude-code" | "agy" | "pi"，外部也可通过 EngineRegistry 注册新引擎。
  */
 export type AgentEngineId = string;
 
