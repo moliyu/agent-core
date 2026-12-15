@@ -17,6 +17,112 @@ export function buildStudioBridgeScript(options: {
   var STUDIO_PORT = ${JSON.stringify(studioPort)};
   var SLOT_ID = ${JSON.stringify(slotId)};
   var SLOT_TOKEN = ${JSON.stringify(slotToken)};
+  var COOKIE_PREFIX = "__studio_" + SLOT_ID + "__";
+
+  function patchDocumentCookie() {
+    try {
+      if (window.__OASIS_STUDIO_COOKIE_PATCHED__) return;
+      var proto =
+        typeof Document !== "undefined" && Document.prototype
+          ? Document.prototype
+          : Object.getPrototypeOf(document);
+      var desc = proto ? Object.getOwnPropertyDescriptor(proto, "cookie") : null;
+      if (!desc || typeof desc.get !== "function" || typeof desc.set !== "function") {
+        var htmlProto =
+          typeof HTMLDocument !== "undefined" && HTMLDocument.prototype
+            ? HTMLDocument.prototype
+            : null;
+        if (htmlProto) {
+          desc = Object.getOwnPropertyDescriptor(htmlProto, "cookie");
+          if (desc) proto = htmlProto;
+        }
+      }
+      if (
+        !desc ||
+        !desc.configurable ||
+        typeof desc.get !== "function" ||
+        typeof desc.set !== "function"
+      ) {
+        return;
+      }
+      var rawGet = desc.get;
+      var rawSet = desc.set;
+
+      Object.defineProperty(proto, "cookie", {
+        configurable: true,
+        enumerable: Boolean(desc.enumerable),
+        get: function () {
+          var raw = "";
+          try {
+            raw = String(rawGet.call(this) || "");
+          } catch (e) {
+            return "";
+          }
+          if (!raw) return "";
+          var parts = raw.split(";");
+          var out = [];
+          for (var i = 0; i < parts.length; i++) {
+            var item = parts[i].trim();
+            if (!item) continue;
+            var eqIdx = item.indexOf("=");
+            if (eqIdx <= 0) continue;
+            var name = item.slice(0, eqIdx).trim();
+            if (name.indexOf(COOKIE_PREFIX) === 0) {
+              var origName = name.slice(COOKIE_PREFIX.length);
+              if (origName) {
+                out.push(origName + "=" + item.slice(eqIdx + 1));
+              }
+            }
+          }
+          return out.join("; ");
+        },
+        set: function (val) {
+          var str = String(val == null ? "" : val);
+          var parts = str.split(";");
+          var first = (parts[0] || "").trim();
+          if (!first) return;
+          var eqIdx = first.indexOf("=");
+          if (eqIdx > 0) {
+            var name = first.slice(0, eqIdx).trim();
+            var value = first.slice(eqIdx + 1);
+            if (name && name.indexOf(COOKIE_PREFIX) !== 0) {
+              first = COOKIE_PREFIX + name + "=" + value;
+            }
+          } else if (first.indexOf(COOKIE_PREFIX) !== 0) {
+            first = COOKIE_PREFIX + first + "=";
+          }
+          var kept = [first];
+          var hasPath = false;
+          for (var i = 1; i < parts.length; i++) {
+            var attr = parts[i].trim();
+            if (!attr) continue;
+            var lower = attr.toLowerCase();
+            if (lower.indexOf("domain=") === 0) continue;
+            if (lower === "secure") continue;
+            if (lower.indexOf("path=") === 0) {
+              hasPath = true;
+              kept.push("Path=/");
+              continue;
+            }
+            if (lower.indexOf("samesite=") === 0) {
+              var ssVal = lower.slice("samesite=".length).trim();
+              kept.push(ssVal === "none" ? "SameSite=Lax" : attr);
+              continue;
+            }
+            kept.push(attr);
+          }
+          if (!hasPath) {
+            kept.push("Path=/");
+          }
+          rawSet.call(this, kept.join("; "));
+        },
+      });
+      window.__OASIS_STUDIO_COOKIE_PATCHED__ = true;
+    } catch (e) {}
+  }
+
+  patchDocumentCookie();
+
   var ws = null;
   var reconnectDelay = 500;
   var lastStateJson = "";

@@ -185,11 +185,27 @@ function isRuntimeEnvRequest(urlPath: string): boolean {
   );
 }
 
-export function rewriteSetCookieHeader(rawCookie: string): string {
+export function getSlotCookiePrefix(slotId: string): string {
+  return `__studio_${slotId}__`;
+}
+
+export function rewriteSetCookieHeader(rawCookie: string, cookiePrefix = ""): string {
   const parts = rawCookie.split(";").map((p) => p.trim()).filter(Boolean);
   if (parts.length === 0) return rawCookie;
 
-  const kept: string[] = [parts[0]];
+  let firstPart = parts[0];
+  if (cookiePrefix) {
+    const eqIdx = firstPart.indexOf("=");
+    if (eqIdx > 0) {
+      const name = firstPart.slice(0, eqIdx).trim();
+      const value = firstPart.slice(eqIdx + 1);
+      if (name && !name.startsWith(cookiePrefix)) {
+        firstPart = `${cookiePrefix}${name}=${value}`;
+      }
+    }
+  }
+
+  const kept: string[] = [firstPart];
   let hasSameSite = false;
   let hasPath = false;
 
@@ -220,6 +236,37 @@ export function rewriteSetCookieHeader(rawCookie: string): string {
   }
 
   return kept.join("; ");
+}
+
+export function rewriteOutgoingCookieHeader(
+  rawCookieHeader: string | string[] | undefined,
+  cookiePrefix: string
+): string | undefined {
+  if (!rawCookieHeader) return undefined;
+  const raw = Array.isArray(rawCookieHeader) ? rawCookieHeader.join("; ") : rawCookieHeader;
+  if (!raw.trim()) return undefined;
+
+  const kept: string[] = [];
+  for (const part of raw.split(";")) {
+    const item = part.trim();
+    if (!item) continue;
+    const eqIdx = item.indexOf("=");
+    if (eqIdx <= 0) continue;
+    const name = item.slice(0, eqIdx).trim();
+    const value = item.slice(eqIdx + 1);
+    if (!cookiePrefix) {
+      kept.push(`${name}=${value}`);
+      continue;
+    }
+    if (name.startsWith(cookiePrefix)) {
+      const origName = name.slice(cookiePrefix.length);
+      if (origName) {
+        kept.push(`${origName}=${value}`);
+      }
+    }
+  }
+
+  return kept.length > 0 ? kept.join("; ") : undefined;
 }
 
 export function rewriteCspHeader(csp: string, studioPort: number): string {
@@ -297,15 +344,21 @@ export function injectBridgeIntoHtml(html: string): string {
   const tag = `<script src="/__studio_bridge__.js"></script>`;
   if (html.includes("/__studio_bridge__.js")) return html;
 
+  const headOpenMatch = html.match(/<head\b[^>]*>/i);
+  if (headOpenMatch && headOpenMatch.index !== undefined) {
+    const insertAt = headOpenMatch.index + headOpenMatch[0].length;
+    return `${html.slice(0, insertAt)}${tag}${html.slice(insertAt)}`;
+  }
   const headCloseIdx = html.search(/<\/head>/i);
   if (headCloseIdx !== -1) {
     return `${html.slice(0, headCloseIdx)}${tag}${html.slice(headCloseIdx)}`;
   }
-  const bodyCloseIdx = html.search(/<\/body>/i);
-  if (bodyCloseIdx !== -1) {
-    return `${html.slice(0, bodyCloseIdx)}${tag}${html.slice(bodyCloseIdx)}`;
+  const bodyOpenMatch = html.match(/<body\b[^>]*>/i);
+  if (bodyOpenMatch && bodyOpenMatch.index !== undefined) {
+    const insertAt = bodyOpenMatch.index + bodyOpenMatch[0].length;
+    return `${html.slice(0, insertAt)}${tag}${html.slice(insertAt)}`;
   }
-  return `${html}\n${tag}`;
+  return `${tag}\n${html}`;
 }
 
 function shouldCaptureNetwork(
@@ -354,9 +407,11 @@ export class StudioReverseProxy {
   private targetUrlObj: URL | null = null;
   private boundPort: number;
   private readonly bridgeScript: string;
+  private readonly cookiePrefix: string;
 
   constructor(private readonly options: StudioReverseProxyOptions) {
     this.boundPort = options.port;
+    this.cookiePrefix = getSlotCookiePrefix(options.slotId);
     this.bridgeScript = buildStudioBridgeScript({
       studioPort: options.studioPort,
       slotId: options.slotId,
@@ -554,6 +609,13 @@ export class StudioReverseProxy {
         }
         continue;
       }
+      if (lower === "cookie") {
+        const rewritten = rewriteOutgoingCookieHeader(value, this.cookiePrefix);
+        if (rewritten) {
+          outHeaders["cookie"] = rewritten;
+        }
+        continue;
+      }
       outHeaders[key] = value;
     }
     if (reqBody) {
@@ -620,7 +682,7 @@ export class StudioReverseProxy {
 
           if (lower === "set-cookie") {
             const list = Array.isArray(value) ? value : [value];
-            const rewritten = list.map(rewriteSetCookieHeader);
+            const rewritten = list.map((c) => rewriteSetCookieHeader(c, this.cookiePrefix));
             respHeaders["set-cookie"] = rewritten;
             flatRespHeaders["set-cookie"] = rewritten.join("; ");
             continue;
@@ -776,6 +838,11 @@ export class StudioReverseProxy {
           lines.push(`Host: ${upstream.host}`);
         } else if (lower === "origin") {
           lines.push(`Origin: ${upstream.origin}`);
+        } else if (lower === "cookie") {
+          const rewritten = rewriteOutgoingCookieHeader(value, this.cookiePrefix);
+          if (rewritten) {
+            lines.push(`Cookie: ${rewritten}`);
+          }
         } else {
           lines.push(`${name}: ${value}`);
         }

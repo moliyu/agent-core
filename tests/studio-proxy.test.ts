@@ -1,27 +1,33 @@
 import http from "node:http";
+import vm from "node:vm";
 import zlib from "node:zlib";
 import { describe, it, expect, afterEach } from "vitest";
 import { WebSocket, WebSocketServer } from "ws";
 import { ProxyNetworkMonitor } from "../src/bridge/proxy-network-monitor.js";
+import { buildStudioBridgeScript } from "../src/studio/bridge-script.js";
 import {
   STUDIO_UPSTREAM_PREFIX,
   StudioReverseProxy,
   decodeUpstreamOrigin,
   encodeUpstreamOrigin,
+  getSlotCookiePrefix,
   injectBridgeIntoHtml,
   parseUpstreamTunnelPath,
   rewriteCspHeader,
   rewriteLocationHeader,
+  rewriteOutgoingCookieHeader,
   rewriteRuntimeEnvInHtml,
   rewriteRuntimeEnvJs,
   rewriteSetCookieHeader,
 } from "../src/studio/reverse-proxy.js";
 
 describe("StudioReverseProxy header & HTML rewrites", () => {
-  it("rewrites Set-Cookie removing Domain/Secure, downgrading SameSite=None to Lax, and normalizing restricted Path", () => {
+  it("rewrites Set-Cookie removing Domain/Secure, downgrading SameSite=None to Lax, normalizing Path, and prefixing by slot", () => {
     const out = rewriteSetCookieHeader(
-      "JSESSIONID=abc123; Path=/admin; Domain=.example.com; Secure; HttpOnly; SameSite=None"
+      "JSESSIONID=abc123; Path=/admin; Domain=.example.com; Secure; HttpOnly; SameSite=None",
+      "__studio_ide__"
     );
+    expect(out.startsWith("__studio_ide__JSESSIONID=abc123;")).toBe(true);
     expect(out).not.toMatch(/Domain=/i);
     expect(out).not.toMatch(/\bSecure\b/i);
     expect(out).toContain("Path=/");
@@ -29,9 +35,34 @@ describe("StudioReverseProxy header & HTML rewrites", () => {
     expect(out).toContain("SameSite=Lax");
     expect(out).toContain("HttpOnly");
 
+    // Idempotent when already prefixed
+    expect(rewriteSetCookieHeader(out, "__studio_ide__")).toBe(out);
+
+    const appOut = rewriteSetCookieHeader("os_uk=app_tok; HttpOnly", "__studio_app__");
+    expect(appOut.startsWith("__studio_app__os_uk=app_tok;")).toBe(true);
+    expect(appOut).toContain("Path=/");
+    expect(appOut).toContain("SameSite=Lax");
+
     const noPath = rewriteSetCookieHeader("token=xyz; HttpOnly");
+    expect(noPath).toContain("token=xyz");
     expect(noPath).toContain("Path=/");
     expect(noPath).toContain("SameSite=Lax");
+  });
+
+  it("rewrites outgoing Cookie header keeping only current slot prefix and stripping it", () => {
+    const mixed =
+      "__studio_ide__os_uk=ide123; __studio_app__os_uk=app456; __studio_ide__os_portal=dev; plain=dropme";
+
+    expect(rewriteOutgoingCookieHeader(mixed, "__studio_ide__")).toBe(
+      "os_uk=ide123; os_portal=dev"
+    );
+    expect(rewriteOutgoingCookieHeader(mixed, "__studio_app__")).toBe("os_uk=app456");
+    expect(
+      rewriteOutgoingCookieHeader("__studio_app__os_uk=app456; plain=dropme", "__studio_ide__")
+    ).toBeUndefined();
+    expect(rewriteOutgoingCookieHeader(undefined, "__studio_ide__")).toBeUndefined();
+    expect(getSlotCookiePrefix("ide")).toBe("__studio_ide__");
+    expect(getSlotCookiePrefix("app")).toBe("__studio_app__");
   });
 
   it("strips frame-ancestors from CSP and permits studio WS/eval", () => {
@@ -169,11 +200,106 @@ describe("StudioReverseProxy header & HTML rewrites", () => {
     expect(declaredBytes).toBe(Buffer.byteLength(actualPayload, "utf-8"));
   });
 
-  it("injects studio-bridge.js once into HTML", () => {
-    const html = "<html><head><title>Test</title></head><body>Hi</body></html>";
+  it("injects studio-bridge.js once at the very start of <head> before business scripts", () => {
+    const html = '<html><head><script src="/app.js"></script><title>Test</title></head><body>Hi</body></html>';
     const injected = injectBridgeIntoHtml(html);
-    expect(injected).toContain('<script src="/__studio_bridge__.js"></script></head>');
+    expect(injected).toContain(
+      '<head><script src="/__studio_bridge__.js"></script><script src="/app.js"></script>'
+    );
     expect(injectBridgeIntoHtml(injected)).toBe(injected);
+  });
+
+  it("proxies document.cookie per slot in bridge-script with isolation, Path=/ normalization, deletion and fallback", () => {
+    // Shared browser cookie jar simulating localhost shared across ports
+    const jar = new Map<string, string>();
+    const createSlotEnv = (slotId: string, configurable = true) => {
+      class MockDocument {}
+      Object.defineProperty(MockDocument.prototype, "cookie", {
+        configurable,
+        enumerable: true,
+        get() {
+          return [...jar.entries()].map(([k, v]) => `${k}=${v}`).join("; ");
+        },
+        set(raw: string) {
+          const parts = String(raw).split(";").map((p) => p.trim()).filter(Boolean);
+          if (parts.length === 0) return;
+          const eq = parts[0].indexOf("=");
+          if (eq <= 0) return;
+          const name = parts[0].slice(0, eq).trim();
+          const val = parts[0].slice(eq + 1);
+          const attrs = parts.slice(1).map((a) => a.toLowerCase());
+          const expired =
+            attrs.some((a) => a === "max-age=0" || a.startsWith("max-age=-")) ||
+            attrs.some((a) => a.startsWith("expires=") && Date.parse(a.slice(8)) <= Date.now());
+          if (expired) {
+            jar.delete(name);
+          } else {
+            jar.set(name, val);
+          }
+        },
+      });
+
+      const doc = new MockDocument() as unknown as { cookie: string; title: string };
+      doc.title = slotId;
+      const win: Record<string, unknown> = {
+        location: { hostname: "localhost", protocol: "http:", href: `http://localhost/${slotId}` },
+        addEventListener() {},
+      };
+      const ctx = vm.createContext({
+        window: win,
+        document: doc,
+        Document: MockDocument,
+        history: { pushState() {}, replaceState() {} },
+        WebSocket: function () {
+          throw new Error("skip ws");
+        },
+        setTimeout: () => 0,
+        setInterval: () => 0,
+      });
+      const script = buildStudioBridgeScript({
+        studioPort: 3800,
+        slotId,
+        slotToken: `tok-${slotId}`,
+      });
+      vm.runInContext(script, ctx);
+      // Idempotent second run
+      vm.runInContext(script, ctx);
+      return { doc, win };
+    };
+
+    const ideEnv = createSlotEnv("ide");
+    const appEnv = createSlotEnv("app");
+
+    // Seed an unprefixed cookie in shared jar
+    jar.set("unrelated", "1");
+
+    // IDE sets cookies (including Domain/Secure/subpath)
+    ideEnv.doc.cookie = "has-login-info=true; Path=/admin; Domain=.example.com; Secure";
+    ideEnv.doc.cookie = "os_portal=dev_site";
+
+    expect(jar.get("__studio_ide__has-login-info")).toBe("true");
+    expect(jar.get("__studio_ide__os_portal")).toBe("dev_site");
+    expect(ideEnv.doc.cookie).toBe("has-login-info=true; os_portal=dev_site");
+    // App cannot see IDE cookies or unrelated unprefixed cookies
+    expect(appEnv.doc.cookie).toBe("");
+
+    // App sets its own cookies with same key names
+    appEnv.doc.cookie = "has-login-info=false; Path=/app";
+    appEnv.doc.cookie = "os_portal=emp_site";
+    expect(appEnv.doc.cookie).toBe("has-login-info=false; os_portal=emp_site");
+    expect(ideEnv.doc.cookie).toBe("has-login-info=true; os_portal=dev_site");
+
+    // Delete via Max-Age=0 and expired Expires only affects own slot
+    ideEnv.doc.cookie = "has-login-info=; Max-Age=0; Path=/admin";
+    expect(ideEnv.doc.cookie).toBe("os_portal=dev_site");
+    expect(appEnv.doc.cookie).toBe("has-login-info=false; os_portal=emp_site");
+
+    appEnv.doc.cookie = "os_portal=; Expires=Thu, 01 Jan 1970 00:00:00 GMT";
+    expect(appEnv.doc.cookie).toBe("has-login-info=false");
+    expect(ideEnv.doc.cookie).toBe("os_portal=dev_site");
+
+    // Non-configurable cookie descriptor degrades silently without throwing
+    expect(() => createSlotEnv("ide", false)).not.toThrow();
   });
 });
 
@@ -256,6 +382,7 @@ describe("StudioReverseProxy end-to-end HTTP & WS proxy", () => {
     expect(htmlResp.headers.get("x-frame-options")).toBeNull();
     expect(htmlResp.headers.get("content-security-policy")).not.toContain("frame-ancestors");
     const setCookie = htmlResp.headers.get("set-cookie") || "";
+    expect(setCookie).toContain("__studio_ide__sid=xyz");
     expect(setCookie).toContain("SameSite=Lax");
     expect(setCookie).not.toMatch(/Domain=/i);
     const htmlText = await htmlResp.text();
@@ -428,6 +555,7 @@ describe("StudioReverseProxy end-to-end HTTP & WS proxy", () => {
     expect(seenApiHeaders.origin).toBe(apiOrigin);
     expect(loginResp.headers.get("x-frame-options")).toBeNull();
     const cookie = loginResp.headers.get("set-cookie") || "";
+    expect(cookie).toContain("__studio_app__SESSION=s123");
     expect(cookie).toContain("Path=/");
     expect(cookie).not.toContain("Path=/admin");
     expect(cookie).not.toMatch(/Domain=/i);
@@ -464,5 +592,121 @@ describe("StudioReverseProxy end-to-end HTTP & WS proxy", () => {
     });
     expect(reloadWithQueryResp.status).toBe(302);
     expect(reloadWithQueryResp.headers.get("location")).toBe("/app?ac=demoapp");
+  });
+
+  it("isolates cookies end-to-end between IDE and App proxy instances (primary & tunnel)", async () => {
+    let lastIdeUpstreamCookie: string | undefined;
+    let lastAppUpstreamCookie: string | undefined;
+    let lastTunnelUpstreamCookie: string | undefined;
+
+    const ideUpstream = http.createServer((req, res) => {
+      if (req.url === "/login") {
+        res.writeHead(200, {
+          "Content-Type": "application/json",
+          "Set-Cookie": "os_uk=ide_secret; Path=/admin; Secure; SameSite=None",
+        });
+        res.end(JSON.stringify({ slot: "ide" }));
+        return;
+      }
+      lastIdeUpstreamCookie = req.headers.cookie;
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ cookie: req.headers.cookie || null }));
+    });
+    const appUpstream = http.createServer((req, res) => {
+      if (req.url === "/login") {
+        res.writeHead(200, {
+          "Content-Type": "application/json",
+          "Set-Cookie": "os_uk=app_secret; Path=/app; Secure; SameSite=None",
+        });
+        res.end(JSON.stringify({ slot: "app" }));
+        return;
+      }
+      lastAppUpstreamCookie = req.headers.cookie;
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ cookie: req.headers.cookie || null }));
+    });
+    const tunnelApi = http.createServer((req, res) => {
+      lastTunnelUpstreamCookie = req.headers.cookie;
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ cookie: req.headers.cookie || null }));
+    });
+
+    await Promise.all([
+      new Promise<void>((r) => ideUpstream.listen(0, "127.0.0.1", () => r())),
+      new Promise<void>((r) => appUpstream.listen(0, "127.0.0.1", () => r())),
+      new Promise<void>((r) => tunnelApi.listen(0, "127.0.0.1", () => r())),
+    ]);
+    const ideUpPort = (ideUpstream.address() as any).port;
+    const appUpPort = (appUpstream.address() as any).port;
+    const tunnelPort = (tunnelApi.address() as any).port;
+    cleanups.push(
+      () => new Promise<void>((r) => ideUpstream.close(() => r())),
+      () => new Promise<void>((r) => appUpstream.close(() => r())),
+      () => new Promise<void>((r) => tunnelApi.close(() => r()))
+    );
+
+    const ideProxy = new StudioReverseProxy({
+      slotId: "ide",
+      host: "127.0.0.1",
+      port: 0,
+      studioPort: 3800,
+      slotToken: "tok-ide",
+      targetUrl: `http://127.0.0.1:${ideUpPort}`,
+      networkMonitor: new ProxyNetworkMonitor(),
+    });
+    const appProxy = new StudioReverseProxy({
+      slotId: "app",
+      host: "127.0.0.1",
+      port: 0,
+      studioPort: 3800,
+      slotToken: "tok-app",
+      targetUrl: `http://127.0.0.1:${appUpPort}`,
+      networkMonitor: new ProxyNetworkMonitor(),
+    });
+    const [ideProxyPort, appProxyPort] = await Promise.all([ideProxy.start(), appProxy.start()]);
+    cleanups.push(() => ideProxy.stop(), () => appProxy.stop());
+
+    // 1. IDE login sets __studio_ide__os_uk
+    const ideLogin = await fetch(`http://127.0.0.1:${ideProxyPort}/login`);
+    const ideSetCookie = ideLogin.headers.get("set-cookie") || "";
+    expect(ideSetCookie).toContain("__studio_ide__os_uk=ide_secret");
+    const ideCookiePair = ideSetCookie.split(";")[0];
+
+    // 2. Browser sends shared jar (only IDE cookie) to App proxy -> App upstream receives NO cookie
+    const appCheck1 = await fetch(`http://127.0.0.1:${appProxyPort}/whoami`, {
+      headers: { Cookie: `${ideCookiePair}; rogue=1` },
+    });
+    expect(await appCheck1.json()).toEqual({ cookie: null });
+    expect(lastAppUpstreamCookie).toBeUndefined();
+
+    // 3. App login sets __studio_app__os_uk
+    const appLogin = await fetch(`http://127.0.0.1:${appProxyPort}/login`);
+    const appSetCookie = appLogin.headers.get("set-cookie") || "";
+    expect(appSetCookie).toContain("__studio_app__os_uk=app_secret");
+    const appCookiePair = appSetCookie.split(";")[0];
+
+    const sharedBrowserCookie = `${ideCookiePair}; ${appCookiePair}; rogue=1`;
+
+    // 4. Both cookies present in browser jar: IDE upstream only gets os_uk=ide_secret, App upstream only gets os_uk=app_secret
+    const ideCheck = await fetch(`http://127.0.0.1:${ideProxyPort}/whoami`, {
+      headers: { Cookie: sharedBrowserCookie },
+    });
+    expect(await ideCheck.json()).toEqual({ cookie: "os_uk=ide_secret" });
+    expect(lastIdeUpstreamCookie).toBe("os_uk=ide_secret");
+
+    const appCheck2 = await fetch(`http://127.0.0.1:${appProxyPort}/whoami`, {
+      headers: { Cookie: sharedBrowserCookie },
+    });
+    expect(await appCheck2.json()).toEqual({ cookie: "os_uk=app_secret" });
+    expect(lastAppUpstreamCookie).toBe("os_uk=app_secret");
+
+    // 5. Tunnel request on App proxy also strips prefix and filters out IDE cookie
+    const encTunnel = encodeUpstreamOrigin(`http://127.0.0.1:${tunnelPort}`);
+    const tunnelCheck = await fetch(
+      `http://127.0.0.1:${appProxyPort}${STUDIO_UPSTREAM_PREFIX}${encTunnel}/api/me`,
+      { headers: { Cookie: sharedBrowserCookie } }
+    );
+    expect(await tunnelCheck.json()).toEqual({ cookie: "os_uk=app_secret" });
+    expect(lastTunnelUpstreamCookie).toBe("os_uk=app_secret");
   });
 });
