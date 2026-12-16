@@ -6,6 +6,7 @@ import zlib from "node:zlib";
 import { promisify } from "node:util";
 import type { ProxyNetworkMonitor } from "../bridge/proxy-network-monitor.js";
 import { buildStudioBridgeScript } from "./bridge-script.js";
+import type { StudioCookieJar } from "./cookie-jar.js";
 import type { StudioSlotId } from "./types.js";
 
 const gunzip = promisify(zlib.gunzip);
@@ -413,6 +414,7 @@ export interface StudioReverseProxyOptions {
   slotToken: string;
   targetUrl?: string;
   networkMonitor: ProxyNetworkMonitor;
+  cookieJar?: StudioCookieJar;
 }
 
 export class StudioReverseProxy {
@@ -631,13 +633,23 @@ export class StudioReverseProxy {
         continue;
       }
       if (lower === "cookie") {
-        const rewritten = rewriteOutgoingCookieHeader(value, this.cookiePrefix);
-        if (rewritten) {
-          outHeaders["cookie"] = rewritten;
-        }
         continue;
       }
       outHeaders[key] = value;
+    }
+    const strippedBrowserCookies = rewriteOutgoingCookieHeader(
+      req.headers.cookie,
+      this.cookiePrefix
+    );
+    const outgoingCookie = this.options.cookieJar
+      ? this.options.cookieJar.mergeOutgoingCookieHeader(
+          this.options.slotId,
+          primaryTargetOrigin,
+          strippedBrowserCookies
+        )
+      : strippedBrowserCookies;
+    if (outgoingCookie) {
+      outHeaders["cookie"] = outgoingCookie;
     }
     if (reqBody) {
       outHeaders["content-length"] = String(reqBody.length);
@@ -691,6 +703,7 @@ export class StudioReverseProxy {
 
         const respHeaders: http.OutgoingHttpHeaders = {};
         const flatRespHeaders: Record<string, string> = {};
+        const responseTouchedCookieNames = new Set<string>();
 
         for (const [key, value] of Object.entries(proxyRes.headers)) {
           if (value === undefined) continue;
@@ -703,6 +716,16 @@ export class StudioReverseProxy {
 
           if (lower === "set-cookie") {
             const list = Array.isArray(value) ? value : [value];
+            if (this.options.cookieJar) {
+              const touched = this.options.cookieJar.ingestSetCookieHeaders(
+                this.options.slotId,
+                primaryTargetOrigin,
+                list
+              );
+              for (const name of touched) {
+                responseTouchedCookieNames.add(name);
+              }
+            }
             const rewritten = list.map((c) => rewriteSetCookieHeader(c, this.cookiePrefix));
             respHeaders["set-cookie"] = rewritten;
             flatRespHeaders["set-cookie"] = rewritten.join("; ");
@@ -729,6 +752,27 @@ export class StudioReverseProxy {
 
           respHeaders[key] = value;
           flatRespHeaders[lower] = Array.isArray(value) ? value.join(", ") : String(value);
+        }
+
+        if (isHtml && this.options.cookieJar) {
+          const syncHeaders = this.options.cookieJar.getBrowserSyncSetCookieHeaders(
+            this.options.slotId,
+            primaryTargetOrigin,
+            strippedBrowserCookies,
+            this.cookiePrefix,
+            responseTouchedCookieNames
+          );
+          if (syncHeaders.length > 0) {
+            const existing = respHeaders["set-cookie"];
+            const existingList = Array.isArray(existing)
+              ? existing
+              : typeof existing === "string"
+                ? [existing]
+                : [];
+            const combined = [...existingList, ...syncHeaders];
+            respHeaders["set-cookie"] = combined;
+            flatRespHeaders["set-cookie"] = combined.join("; ");
+          }
         }
 
         if (shouldRewriteBody) {
@@ -850,6 +894,18 @@ export class StudioReverseProxy {
     upstreamSocket.on("error", onError);
 
     upstreamSocket.on("connect", () => {
+      const strippedBrowserCookies = rewriteOutgoingCookieHeader(
+        req.headers.cookie,
+        this.cookiePrefix
+      );
+      const outgoingCookie = this.options.cookieJar
+        ? this.options.cookieJar.mergeOutgoingCookieHeader(
+            this.options.slotId,
+            upstream.origin,
+            strippedBrowserCookies
+          )
+        : strippedBrowserCookies;
+
       const lines: string[] = [`${req.method || "GET"} ${req.url || "/"} HTTP/${req.httpVersion}`];
       for (let i = 0; i < req.rawHeaders.length; i += 2) {
         const name = req.rawHeaders[i];
@@ -860,13 +916,13 @@ export class StudioReverseProxy {
         } else if (lower === "origin") {
           lines.push(`Origin: ${upstream.origin}`);
         } else if (lower === "cookie") {
-          const rewritten = rewriteOutgoingCookieHeader(value, this.cookiePrefix);
-          if (rewritten) {
-            lines.push(`Cookie: ${rewritten}`);
-          }
+          continue;
         } else {
           lines.push(`${name}: ${value}`);
         }
+      }
+      if (outgoingCookie) {
+        lines.push(`Cookie: ${outgoingCookie}`);
       }
       lines.push("", "");
       upstreamSocket.write(lines.join("\r\n"));

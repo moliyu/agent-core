@@ -17,6 +17,7 @@ import {
   parseSlashSkillInvocation,
   prependStudioContext,
 } from "./context-snapshot.js";
+import { StudioCookieJar } from "./cookie-jar.js";
 import { StudioEnvironmentStore, resolveStudioHomeDir } from "./env-store.js";
 import { SkillStoreError, StudioSkillStore } from "./skill-store.js";
 import { StudioMcpHttpHandler } from "./mcp-http.js";
@@ -24,6 +25,7 @@ import {
   STUDIO_UPSTREAM_PREFIX,
   StudioReverseProxy,
   encodeUpstreamOrigin,
+  getSlotCookiePrefix,
 } from "./reverse-proxy.js";
 import {
   createDefaultEngineRegistry,
@@ -58,6 +60,7 @@ export interface StudioServerOptions {
   envStorePath?: string;
   sessionsDir?: string;
   attachmentsDir?: string;
+  cookiesDir?: string;
   engineRegistry?: EngineRegistry;
   runners?: Record<AgentEngineId, AgentRunner>;
 }
@@ -325,6 +328,7 @@ export class StudioServer {
   private readonly mcpToken: string;
   private readonly engineRegistry: EngineRegistry;
   private readonly envStore: StudioEnvironmentStore;
+  private readonly cookieJar: StudioCookieJar;
   private readonly sessionStore: StudioSessionStore;
   private readonly skillStore: StudioSkillStore;
   private readonly attachmentsDir: string;
@@ -363,6 +367,9 @@ export class StudioServer {
       storagePath: options.envStorePath,
       startupIdeUrl: startupIdeUrl || undefined,
       startupAppUrl: startupAppUrl || undefined,
+    });
+    this.cookieJar = new StudioCookieJar({
+      cookiesDir: options.cookiesDir,
     });
     const activeEnv = this.envStore.getActive();
     this.ideUrl = activeEnv?.ideUrl ?? startupIdeUrl;
@@ -534,6 +541,7 @@ export class StudioServer {
       slotToken: ideToken,
       targetUrl: this.ideUrl,
       networkMonitor: this.bridgeHub.getNetworkMonitor("ide"),
+      cookieJar: this.cookieJar,
     });
     this.boundIdePort = await this.ideProxy.start();
     this.bridgeHub.registerSlot("ide", this.boundIdePort, this.ideUrl);
@@ -546,6 +554,7 @@ export class StudioServer {
       slotToken: appToken,
       targetUrl: this.appUrl,
       networkMonitor: this.bridgeHub.getNetworkMonitor("app"),
+      cookieJar: this.cookieJar,
     });
     this.boundAppPort = await this.appProxy.start();
     this.bridgeHub.registerSlot("app", this.boundAppPort, this.appUrl);
@@ -1101,6 +1110,42 @@ export class StudioServer {
         this.activeSlot = slotActivateMatch[1] as StudioSlotId;
         this.broadcastState();
         sendJson(res, 200, { ok: true, activeSlot: this.activeSlot });
+        return;
+      }
+
+      const slotClearCookiesMatch = pathname.match(/^\/api\/slots\/(ide|app)\/clear-cookies$/);
+      if (method === "POST" && slotClearCookiesMatch) {
+        const slotId = slotClearCookiesMatch[1] as StudioSlotId;
+        const targetUrl =
+          slotId === "ide"
+            ? this.ideProxy?.targetUrl || this.ideUrl
+            : this.appProxy?.targetUrl || this.appUrl;
+        let targetOrigin = "";
+        if (targetUrl) {
+          try {
+            targetOrigin = new URL(targetUrl).origin;
+          } catch {
+            targetOrigin = targetUrl;
+          }
+        }
+        const clearedNames = targetOrigin
+          ? this.cookieJar.clearBucket(slotId, targetOrigin)
+          : [];
+        if (clearedNames.length > 0) {
+          const prefix = getSlotCookiePrefix(slotId);
+          res.setHeader(
+            "Set-Cookie",
+            clearedNames.map(
+              (name) => `${prefix}${name}=; Path=/; Max-Age=0; SameSite=Lax`
+            )
+          );
+        }
+        sendJson(res, 200, {
+          ok: true,
+          slotId,
+          targetOrigin,
+          clearedCount: clearedNames.length,
+        });
         return;
       }
 
