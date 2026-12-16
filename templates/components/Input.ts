@@ -66,6 +66,8 @@ export interface InputProps {
   multiLanguageFlat?: ExpressionValue<boolean>;
   /** 字段开启多语言且所属表单规则配置为必填时，是否校验所有语言均必填（仅 type 为 Input / TextArea 时生效），默认: false */
   multiLanguageAllRequired?: ExpressionValue<boolean>;
+  /** 编辑态修改多语言后是否立即保存（仅 type 为 Input / TextArea 时生效），默认: true；为 true 时点确定/平铺清空实时调 `updateByBeField` 保存，设为 false 时仅暂存表单 `${fieldName}_i18n` 并随 `updateObj` 原子提交 `i18nData`（防止表单校验失败提前落库，且支持编辑态脚本通过 `form.setFieldsValue({ <field>_i18n: [...] })` 构造回显） */
+  multiLanguageImmediateSave?: ExpressionValue<boolean>;
   /** 最大字符长度，默认: 255 */
   maxLength?: ExpressionValue<number>;
   /** 前置标签 */

@@ -9,7 +9,8 @@
     "2.21.0 (sprint17)",
     "2.22.0 (sprint18)",
     "sit-sprint19 HEAD (2026-12-11)",
-    "feat/gridplus-quick-filter (3a491812, 2026-12-15)"
+    "feat/gridplus-quick-filter (3a491812, 2026-12-15)",
+    "feat/input-i18n-deferred-save (cd94243a, 2026-12-16)"
   ],
   "componentCount": 139,
   "skippedComponents": ["FlexContainer", "GridContainer", "GridContainerItem"],

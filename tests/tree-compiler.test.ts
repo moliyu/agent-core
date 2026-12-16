@@ -93,6 +93,23 @@ describe("Built-in Component Catalog & Batch get_component_def", () => {
     expect(runtimeCtx.found).toBe(true);
     expect(runtimeCtx.code).toContain('filterType?: "inline" | "advance" | "quick" | "config";');
   });
+
+  it("exposes Input multiLanguageImmediateSave in compact/full contracts and get_component_def", async () => {
+    const compactInput = getComponentContract("Input", { detail: "compact" });
+    const fullInput = getComponentContract("Input", { detail: "full" });
+    expect(compactInput.found).toBe(true);
+    expect(compactInput.code).toContain("multiLanguageImmediateSave?: ExpressionValue<boolean>;");
+    expect(compactInput.code).toContain("updateByBeField");
+    expect(compactInput.code).toContain("i18nData");
+    expect(fullInput.found).toBe(true);
+    expect(fullInput.code).toContain("multiLanguageImmediateSave?: ExpressionValue<boolean>;");
+    expect(fullInput.code).toContain("setFieldsValue");
+
+    const defRes = await getComponentDefTool.execute(null as any, {
+      componentTypes: ["Input"],
+    });
+    expect(defRes.definitions.Input).toContain("multiLanguageImmediateSave?: ExpressionValue<boolean>;");
+  });
 });
 
 describe("Deterministic Props Compiler & Tree Validator", () => {
