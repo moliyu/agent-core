@@ -619,6 +619,48 @@ export function compileDeclarativeTree(
           });
         }
       }
+
+      if (
+        customerProp &&
+        typeof customerProp === "object" &&
+        !Array.isArray(customerProp) &&
+        (customerProp as Record<string, unknown>).exportFields !== undefined
+      ) {
+        warnings.push(
+          `${label}.props.customerProperty.exportFields 应配置在顶层 props.exportFields 下，而非 customerProperty 内`
+        );
+      }
+
+      if (normalizedProps.exportFields !== undefined) {
+        const ef = normalizedProps.exportFields;
+        if (!Array.isArray(ef)) {
+          errors.push(
+            `${label}.props.exportFields 必须为 ExportFieldConfig[] 数组（不支持变量表达式）`
+          );
+        } else {
+          ef.forEach((item, idx) => {
+            if (
+              !item ||
+              typeof item !== "object" ||
+              Array.isArray(item) ||
+              typeof (item as Record<string, unknown>).fieldName !== "string" ||
+              !(item as Record<string, unknown>).fieldName?.toString().trim()
+            ) {
+              errors.push(
+                `${label}.props.exportFields[${idx}]: 缺少非空字符串 fieldName`
+              );
+              return;
+            }
+            const record = item as Record<string, unknown>;
+            if (record.desc !== undefined && typeof record.desc !== "string") {
+              errors.push(`${label}.props.exportFields[${idx}].desc 必须为字符串`);
+            }
+            if (record.messageCode !== undefined && typeof record.messageCode !== "string") {
+              errors.push(`${label}.props.exportFields[${idx}].messageCode 必须为字符串`);
+            }
+          });
+        }
+      }
     }
 
     if (node.type === "Form") {

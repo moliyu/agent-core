@@ -10,7 +10,7 @@ export interface ExcelExportColumn {
  * ExcelExport 独立 Excel 数据导出组件
  *
  * @description
- * 触发 BE 数据异步导出（含统一字段选择器的勾选/拖拽排序/偏好记忆、服务端导出支持非表格 BE 字段含 Calculated/MReference、紧凑双栏导出申请审核弹窗与进度下载抽屉），支持独立放置或配合 GridPlus 表格上下文零配置导出（源码: `components/excel/export/index.tsx`）。
+ * 触发 BE 数据异步导出（含统一字段选择器的勾选/拖拽排序/偏好记忆、紧凑双栏导出申请审核弹窗与进度下载抽屉），支持独立放置或配合 GridPlus 表格上下文导出（GridPlus 服务端导出默认仅表格列，需导出非表格 BE 字段含 Calculated/MReference 时在 `GridPlus.exportFields` 白名单中显式配置；源码: `components/excel/export/index.tsx`）。
  */
 export interface ExcelExportProps {
   /** 导出文件名 */

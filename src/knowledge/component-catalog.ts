@@ -283,7 +283,7 @@ export function generateQuickRefMarkdown(): string {
 | **Text** | 文本/标题 | \`text\`, \`fontSize\`, \`fontWeight\`, \`color\` | 叶子节点 |
 | **Button** | 操作按钮 | \`label\`, \`type\`, \`size\`, \`events\` | 叶子节点 |
 | **Tag** | 状态胶囊 | \`text\`, \`color\`, \`bordered\` | 叶子节点 |
-| **GridPlus** | 企业级 BE 表格 | \`alias\`, \`beName\`, \`columns\`, \`customerProperty.quickFilterFields\`, \`globalOperationConfig\` | 自动补按钮默认字段与 \`type: "Varchar"\`；快捷筛选独立于高级搜索；非本地导出零配置支持全量 BE 字段 |
+| **GridPlus** | 企业级 BE 表格 | \`alias\`, \`beName\`, \`columns\`, \`exportFields\`, \`globalOperationConfig\` | 自动补默认字段与 \`Varchar\`；快捷筛选见 \`quickFilterFields\`；导出按 \`exportFields\` 白名单（未配仅表格列） |
 | **Dialog** | 模态弹窗 | \`alias\`, \`headTitle\`, \`width\`, \`showButton\`, \`visible\` | 由独立按钮调 \`context[alias].onOpenDialog()\` 唤起；自身保持 \`showButton: true, visible: false\`；支持 \`slots: { headTitle, footerContent }\` |
 | **Drawer** | 侧滑抽屉 | \`alias\`, \`title\`, \`width\`, \`showButton\`, \`visible\` | 由独立按钮调 \`context[alias].onShowDrawer()\` 唤起；自身保持 \`showButton: true, visible: false\`；支持 \`slots: { DrawerExtra, DrawerFooter }\` |
 | **Form** | 表单容器 | \`alias\`, \`beName\`, \`layout\`, \`columns\`, \`rules\` | \`layout: "vertical"\` 时 MCP 自动补 \`labelWidth: "auto"\`；多列带间距推荐下挂 Grid \`Container\` |
@@ -309,7 +309,7 @@ export function generateQuickRefMarkdown(): string {
 
 ## 五、元数据层级与接口速查（BM / BE / Link / BS）
 - **BM / BE / Link**：\`PageRoot.bmName\` 定业务模块边界，内含 1 个主 BE（\`isPrimary: true\`）及 Link（\`父BE/子BE\`）挂载的子 BE（子表/子表单配 \`beName\` + \`parentBeName\` + \`parentId\`）。
-- **字段性质（\`fieldProperties\`）**：\`GridPlus.columns\` 透传 \`inspect_be\` 的 \`type\`/\`fieldProperties\`/\`joinType\`/\`controlType\`/\`transformCode\`/\`promptName\`；仅 \`Standard\`/\`SReference\`/\`StaticCalculated\` 可排序，\`Calculated\`/\`MReference\` 不可排序筛选（服务端导出支持全量非二进制 BE 字段）；\`Form\` 仅 \`Standard\` 与 \`SReference + extend\`（非 \`systemField\`）可写。
+- **字段性质（\`fieldProperties\`）**：\`GridPlus.columns\` 透传 \`inspect_be\` 的 \`type\`/\`fieldProperties\`/\`joinType\`/\`controlType\`/\`transformCode\`/\`promptName\`；仅 \`Standard\`/\`SReference\`/\`StaticCalculated\` 可排序，\`Calculated\`/\`MReference\` 不可排序筛选（导出限表格列或 \`exportFields\` 白名单）；\`Form\` 仅 \`Standard\` 与 \`SReference + extend\`（非 \`systemField\`）可写。
 - **Prompt / Transform / 迁移项目**：Prompt 查 \`inspect_be.prompts\`，缺失调 \`create_prompt\`；转换值用 \`ensure_transforms\`/\`delete_transforms\`；5 个写工具（\`ensure_messages\`/\`create_prompt\`/\`ensure_transforms\`/\`save_page\`/\`mount_menu\`）成功后仅暂存到 \`.oasis-pending-migration.json\`，收尾先 \`manage_migration_project({ action: "list_pending" })\` 给用户确认（可 \`remove_pending\`/\`clear_pending\`），再 \`sync_pending\` 批量同步。
 - **消息集合（国际化）**：\`PageRoot\` 按 \`bmName\` 加载各 BE 同名集合到 \`context.l\`。先 \`ensure_messages({ bmName })\` 复用，缺失调 \`ensure_messages({ collectionCode, items })\` 补齐中英文（清理用 \`delete_messages\`）：静态属性用 \`{ "_type": "MessageCollection", "value": "<Collection>.<Code>" }\`，脚本用 \`context.l.get('<Collection>.<Code>')\`。
 - **\`request({ url, method, params/data })\`（省 \`/api\`）**：主实体 \`/com/{bm}/{be}/(searchList|searchObj/{id}|addObj|updateObj/{id}|deleteObj/{id})\`；子实体 \`/com/{bm}/{parentBe}/{parentBeId}/{be}/...\`；BE 动作 \`POST /com/be/{be}/action-execute/{actionCode}\`；BS 动作 \`POST /bs/{bsName}/{actionCode}\`。

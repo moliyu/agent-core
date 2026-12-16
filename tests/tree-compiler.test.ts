@@ -72,22 +72,28 @@ describe("Built-in Component Catalog & Batch get_component_def", () => {
     expect(globals.code).toContain("remove: () => void;");
   });
 
-  it("exposes GridPlus customerProperty.quickFilterFields and export field selection in compact/full contracts", async () => {
+  it("exposes GridPlus customerProperty.quickFilterFields and exportFields whitelist in compact/full contracts", async () => {
     const compactGrid = getComponentContract("GridPlus", { detail: "compact" });
     const fullGrid = getComponentContract("GridPlus", { detail: "full" });
     expect(compactGrid.found).toBe(true);
     expect(compactGrid.code).toContain("quickFilterFields?: GridPlusFilter[];");
+    expect(compactGrid.code).toContain("export interface ExportFieldConfig");
+    expect(compactGrid.code).toContain("exportFields?: ExportFieldConfig[];");
     expect(compactGrid.code).toContain("enableInlineGlobalFilter");
     expect(compactGrid.code).toContain("Popover");
     expect(fullGrid.found).toBe(true);
+    expect(fullGrid.code).toContain("exportFields?: ExportFieldConfig[];");
+    expect(fullGrid.code).toContain("白名单");
     expect(fullGrid.code).toContain("Calculated");
     expect(fullGrid.code).toContain("MReference");
     expect(fullGrid.code).toContain("双栏");
+    expect(fullGrid.code).not.toContain("自动展示全量可用 BE 字段");
 
     const defRes = await getComponentDefTool.execute(null as any, {
       componentTypes: ["GridPlus"],
     });
     expect(defRes.definitions.GridPlus).toContain("quickFilterFields?: GridPlusFilter[];");
+    expect(defRes.definitions.GridPlus).toContain("exportFields?: ExportFieldConfig[];");
 
     const runtimeCtx = getComponentContract("runtime-context", { detail: "full" });
     expect(runtimeCtx.found).toBe(true);
@@ -773,6 +779,135 @@ describe("apply_ui_tree & Slim batch_edit_ui_tree", () => {
     expect(missingFieldName.ok).toBe(false);
     expect(
       missingFieldName.errors.some((e) => e.includes("quickFilterFields[0]") && e.includes("fieldName"))
+    ).toBe(true);
+  });
+
+  it("validates GridPlus exportFields whitelist structure and warns on customerProperty placement", () => {
+    const validWhitelist = compileDeclarativeTree(
+      [
+        {
+          type: "GridPlus",
+          props: {
+            alias: "orderGrid",
+            metaData: { beName: "Order" },
+            columns: [{ fieldName: "OrderNo", displayName: "订单号" }],
+            exportFields: [
+              { fieldName: "OrderNo", desc: "订单号", messageCode: "Order.OrderNo" },
+              { fieldName: "Remark" },
+              { fieldName: "TotalAmount", desc: "", messageCode: "" },
+            ],
+          },
+        },
+      ],
+      { rootProps: { bmName: "OrderBM" } }
+    );
+    expect(validWhitelist.ok).toBe(true);
+    expect(validWhitelist.errors).toEqual([]);
+    expect(validWhitelist.warnings).toEqual([]);
+    expect(((validWhitelist.compiledNodes[0] as any).props.exportFields as any[])[0].fieldName).toBe(
+      "OrderNo"
+    );
+
+    const validEmptyWhitelist = compileDeclarativeTree(
+      [
+        {
+          type: "GridPlus",
+          props: {
+            alias: "orderGrid",
+            metaData: { beName: "Order" },
+            columns: [{ fieldName: "OrderNo", displayName: "订单号" }],
+            exportFields: [],
+          },
+        },
+      ],
+      { rootProps: { bmName: "OrderBM" } }
+    );
+    expect(validEmptyWhitelist.ok).toBe(true);
+    expect(validEmptyWhitelist.errors).toEqual([]);
+    expect(validEmptyWhitelist.warnings).toEqual([]);
+
+    const nestedMisplaced = compileDeclarativeTree(
+      [
+        {
+          type: "GridPlus",
+          props: {
+            alias: "orderGrid",
+            metaData: { beName: "Order" },
+            columns: [{ fieldName: "OrderNo", displayName: "订单号" }],
+            customerProperty: {
+              exportFields: [{ fieldName: "OrderNo" }],
+            },
+          },
+        },
+      ],
+      { rootProps: { bmName: "OrderBM" } }
+    );
+    expect(nestedMisplaced.ok).toBe(true);
+    expect(
+      nestedMisplaced.warnings.some((w) => w.includes("customerProperty.exportFields"))
+    ).toBe(true);
+
+    const invalidNotArray = compileDeclarativeTree(
+      [
+        {
+          type: "GridPlus",
+          props: {
+            alias: "orderGrid",
+            metaData: { beName: "Order" },
+            columns: [{ fieldName: "OrderNo", displayName: "订单号" }],
+            exportFields: { _type: "JSExpression", value: "return [];" },
+          },
+        },
+      ],
+      { rootProps: { bmName: "OrderBM" } }
+    );
+    expect(invalidNotArray.ok).toBe(false);
+    expect(
+      invalidNotArray.errors.some((e) => e.includes("props.exportFields") && e.includes("数组"))
+    ).toBe(true);
+
+    const missingFieldName = compileDeclarativeTree(
+      [
+        {
+          type: "GridPlus",
+          props: {
+            alias: "orderGrid",
+            metaData: { beName: "Order" },
+            columns: [{ fieldName: "OrderNo", displayName: "订单号" }],
+            exportFields: [{ fieldName: "   ", desc: "空白" }, { desc: "无字段名" }],
+          },
+        },
+      ],
+      { rootProps: { bmName: "OrderBM" } }
+    );
+    expect(missingFieldName.ok).toBe(false);
+    expect(
+      missingFieldName.errors.some((e) => e.includes("exportFields[0]") && e.includes("fieldName"))
+    ).toBe(true);
+    expect(
+      missingFieldName.errors.some((e) => e.includes("exportFields[1]") && e.includes("fieldName"))
+    ).toBe(true);
+
+    const invalidOptionalTypes = compileDeclarativeTree(
+      [
+        {
+          type: "GridPlus",
+          props: {
+            alias: "orderGrid",
+            metaData: { beName: "Order" },
+            columns: [{ fieldName: "OrderNo", displayName: "订单号" }],
+            exportFields: [{ fieldName: "OrderNo", desc: 123, messageCode: true }],
+          },
+        },
+      ],
+      { rootProps: { bmName: "OrderBM" } }
+    );
+    expect(invalidOptionalTypes.ok).toBe(false);
+    expect(
+      invalidOptionalTypes.errors.some((e) => e.includes("exportFields[0].desc"))
+    ).toBe(true);
+    expect(
+      invalidOptionalTypes.errors.some((e) => e.includes("exportFields[0].messageCode"))
     ).toBe(true);
   });
 });
