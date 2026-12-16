@@ -1,4 +1,3 @@
-import { spawn } from "node:child_process";
 import type {
   AgentProbeResult,
   AgentRunRequest,
@@ -8,6 +7,7 @@ import type {
 import {
   createNdjsonLineBuffer,
   probeBinary,
+  spawnCli,
   terminateProcessGroup,
 } from "./process-utils.js";
 
@@ -301,7 +301,7 @@ export class CodexRunner implements AgentRunner {
     const parseState = createCodexParseState(req.sessionId, req.model);
 
     return new Promise((resolve) => {
-      const child = spawn(this.binary, args, {
+      const child = spawnCli(this.binary, args, {
         cwd: req.cwd,
         detached: process.platform !== "win32",
         stdio: ["ignore", "pipe", "pipe"],

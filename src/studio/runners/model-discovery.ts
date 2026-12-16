@@ -1,11 +1,8 @@
-import { execFile } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { promisify } from "node:util";
 import type { EngineModelListResult, EngineModelOption } from "../types.js";
-
-const execFileAsync = promisify(execFile);
+import { execCli } from "./process-utils.js";
 
 export const DEFAULT_MODEL_DISCOVERY_TIMEOUT_MS = 4000;
 export const AGY_MODEL_DISCOVERY_TIMEOUT_MS = 12_000;
@@ -357,7 +354,7 @@ export async function discoverAgyModels(options?: {
   const defaultOption = createCliDefaultModelOption("使用 Agy CLI 默认模型");
 
   try {
-    const { stdout } = await execFileAsync(binary, ["models"], {
+    const { stdout } = await execCli(binary, ["models"], {
       timeout: timeoutMs,
       maxBuffer: 1024 * 1024,
     });
@@ -389,7 +386,7 @@ export async function discoverPiModels(options?: {
   );
 
   try {
-    const { stdout } = await execFileAsync(binary, ["--list-models"], {
+    const { stdout } = await execCli(binary, ["--list-models"], {
       timeout: timeoutMs,
       maxBuffer: 1024 * 1024,
     });

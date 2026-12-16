@@ -1,4 +1,3 @@
-import { spawn } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
@@ -12,6 +11,7 @@ import type {
 import {
   createNdjsonLineBuffer,
   probeBinary,
+  spawnCli,
   terminateProcessGroup,
 } from "./process-utils.js";
 
@@ -347,7 +347,7 @@ export class AgyRunner implements AgentRunner {
     const parseState = createAgyParseState(req.sessionId, req.model);
 
     return new Promise((resolve) => {
-      const child = spawn(bin, args, {
+      const child = spawnCli(bin, args, {
         cwd: req.cwd,
         detached: process.platform !== "win32",
         stdio: ["ignore", "pipe", "pipe"],
