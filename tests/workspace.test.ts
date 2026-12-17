@@ -43,7 +43,7 @@ describe("Workspace & CLI Init", () => {
     expect(quickRef).toContain("pageAlias.publish");
     expect(quickRef).toContain("pageAlias.invoke");
     expect(quickRef).toContain("router.remove()");
-    expect(quickRef.length).toBeLessThan(10000);
+    expect(quickRef.length).toBeLessThan(11000);
 
     const traeRule = fs.readFileSync(path.join(tmpDir, ".trae/rules/oasis.md"), "utf-8");
     expect(traeRule).toContain("alwaysApply: true");

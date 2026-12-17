@@ -17,7 +17,7 @@
    - **Prompt / 动作编排（BEAction） / 事件钩子 / 审计与附件配置**。
 3. **Link（父子关联）**：定义 `父BE` 与 `子BE` 的关联规则，命名惯例为 **`父BE/子BE`**（如 `Order/OrderItem`、`TZOrganizationApplication/TZApplicationRole`），配置 `父BE字段`（通常为 `Id`）↔ `子BE字段`（外键如 `OrderId`）或**中间表**（M:N 关联）。
    - 页面中配置子表/子表单（`GridPlus` / `Form` / `SubForm`）时，`parentBeName` 即为 Link 中 `/` 左侧的父 BE，`parentId` 绑定父记录主键；手写接口时路径前缀变为 `/com/{bm}/{parentBe}/{parentBeId}/{be}/...`。
-4. **BS（业务服务，Business Service）与动作统一视图**：不绑定单张表的通用业务服务（如 `FlowService`、`UnitPickerService`、`AsyncExportBS`），其公开动作可通过 `POST /bs/{bsName}/{actionCode}` 调用（BE 级动作则通过 `POST /com/be/{be}/action-execute/{actionCode}` 调用）。
+4. **BS（业务服务，Business Service）与动作统一视图**：不绑定单张表的通用业务服务（如 `FlowService`、`UnitPickerService`、`AsyncExportBS`），其公开动作可通过 `POST /bs/{bsName}/{actionCode}` 调用（需 `isOpen=true`，权限码 `BS:{bsName}:{actionCode}`）；BE 级动作 `POST /com/be/{be}/action-execute/{actionCode}` 为管理端调试/测试入口，业务页面优先用 BS 或标准 CRUD。
 
 ---
 
@@ -57,6 +57,25 @@
     }
   };
 
+  // searchList：condition 键成对（-operator + -value，两位数字码），page 必须 >= 1
+  const loadList = async (keyword) => {
+    const res = await request({
+      url: "/com/TZConsumerLeads/TZConsumerLeads/searchList",
+      method: "GET",
+      params: {
+        tzParams: JSON.stringify({
+          resultFld: "Id,Name,Mobile,Status",
+          condition: keyword ? { "Name-operator": "07", "Name-value": keyword } : {},
+          sort: { Id: "ASC" },
+          page: 1,
+          limit: 20,
+          resultCount: true,
+        }),
+      },
+    });
+    return res?.data?.root || [];
+  };
+
   const leadId = router?.searchParams?.get("Id") || router?.searchParams?.get("id") || "";
   context.updateContext((draft) => {
     draft.leadDetail = {};
@@ -91,8 +110,22 @@
 | **修改单条** | `POST /com/{bm}/{be}/updateObj/{id}` | Body：`{ dataset, data: { "Id-value": id, "ModificationNumber-value": ver, "FieldName-value": "..." } }`（必须带版本号 `ModificationNumber-value`） |
 | **删除单条** | `POST /com/{bm}/{be}/deleteObj/{id}` | Body/Query：`{ dataset }` |
 | **批量删除** | `POST /com/{bm}/{be}/batchDeleteObj` | Body：`{ data: "id1,id2", dataset }` |
-| **BE Action** | `POST /com/be/{be}/action-execute/{actionCode}` | BE 级自定义后端动作（源码或脚本），入参与响应按实际 Action 定义 |
-| **BS Action** | `POST /bs/{bsName}/{actionCode}` | 业务服务（BS）公开动作（如 `POST /bs/UnitPickerService/config`），入参与响应按实际服务定义 |
+| **BE Action** | `POST /com/be/{be}/action-execute/{actionCode}` | 管理端调试/测试入口，业务页面优先使用 BS 或标准 CRUD，调用前需确认生产可用性；入参与响应按实际 Action 定义 |
+| **BS Action** | `POST /bs/{bsName}/{actionCode}` | 业务服务（BS）公开动作（如 `POST /bs/UnitPickerService/config`）。权限码固定为 `BS:{bsName}:{actionCode}`；必须配置 `isOpen=true` 才对外开放（否则 403「当前接口未开放」）；框架层不自动开启事务；遇 403 先查 `BS:` 权限再查 `isOpen` |
+
+### 1.3 后端查询与写入契约红线
+
+#### 查询红线（`searchList` / `promptSearch`）
+1. `condition` 键必须成对：`{ "<Field>-operator": "07", "<Field>-value": "keyword" }`；**漏传任意 `-operator` 会静默清空整批条件，导致查全表**。
+2. 操作符必须是两位数字码 `01`-`16`：`01`=EQ、`02`=NE、`03`/`04`/`05`/`06`=GT/LT/GE/LE、`07`=LIKE、`08`=START_WITH、`09`=END_WITH、`10`=IN、`11`=IS_NULL、`12`=IS_NOT_NULL、`13`=NOT_IN、`14`=BETWEEN；传英文报 `PARM_ERROR`，未知码静默回退 `EQ`。
+3. `11`/`12`（空/非空）必须配对 `<Field>-value: ""`；`10`/`13`（IN/NOT_IN）传数组且务必先 `.filter(Boolean)`（含 `null`/`""` 整条条件被丢弃）；加密字段仅允许 `01`。
+4. `page` 必须 `>= 1`（`promptSearch` 传 `page: 0` 会产生负数偏移）；`resultFld` 必填（为空报 `SEARCH_FLD_IS_NULL`）；未传 `sort` 时后端默认兜底 `Id ASC`。
+5. 字段能力：`Calculated`/`Vertical` 字段不可筛选、排序；`MReference` 可排序，筛选仅经典 `condition` 模式支持。
+
+#### 写入红线（`updateObj` / `deleteObj`）
+1. `updateObj` 原生支持 `i18nData` 且默认 `updateI18n: "Y"`：非默认语言下普通 `updateObj` 仅更新 `{TABLE}_I18N`、不改主表；需改主表时注意语言上下文或显式 `updateI18n`。
+2. **禁止用 `updateByBeField` 做常规业务更新**（绕过乐观锁 `ModificationNumber`、BE Hook 与只读检查），仅用于多语言弹窗单字段翻译保存。
+3. `deleteObj` 会按 Link 级联删除子 BE（`DEEP_DELETE`），删除前确认影响范围。
 
 ---
 

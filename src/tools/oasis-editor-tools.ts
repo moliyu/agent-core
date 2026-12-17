@@ -2248,29 +2248,58 @@ export const inspectBeTool: AgentToolDefinition = {
         return await b.request(req);
       };
 
+      const warnings = [];
+      let bmListTruncated = false;
+      const PROMPT_PAGE_LIMIT = 500;
+      const errText = (e) => (e && e.message ? e.message : String(e));
+      const checkResp = (label, resp) => {
+        if (resp && resp.ok === false) {
+          let detail = "";
+          try { detail = JSON.stringify(resp.data).slice(0, 200); } catch {}
+          warnings.push(label + " 查询失败（HTTP " + (resp.status ?? "?") + (detail ? ": " + detail : "") + "），结果可能为空或不完整");
+          return false;
+        }
+        return true;
+      };
+      const checkTotal = (label, resp, rows) => {
+        const total = Number(resp?.data?.total);
+        if (Number.isFinite(total) && total > rows.length) {
+          warnings.push(label + "已截断（返回 " + rows.length + " / 总计 " + total + "，受后端 maxPrompt/limit 限制）");
+          return true;
+        }
+        return false;
+      };
+
       const fetchAllBms = async () => {
         try {
           const resp = await bridgeRequest({
             url: "/com/TZMessageCollection/TZMessageCollection/promptSearch/BmConfiguration?tzParams=" +
-              encodeURIComponent(JSON.stringify({ sort: {}, condition: {}, resultCount: false })),
+              encodeURIComponent(JSON.stringify({ sort: {}, condition: {}, page: 1, limit: PROMPT_PAGE_LIMIT, resultCount: true })),
             method: "GET",
           });
+          checkResp("BM 列表", resp);
           const rows = Array.isArray(resp?.data?.root)
             ? resp.data.root
             : Array.isArray(resp?.data)
               ? resp.data
               : [];
+          if (checkTotal("BM 列表", resp, rows)) bmListTruncated = true;
           return rows.map((r) => ({
             name: r.Name || r.name || "",
             module: r.Module || r.module || "",
             comments: r.Comments || r.comments || "",
           })).filter((x) => x.name);
-        } catch {
+        } catch (e) {
+          warnings.push("BM 列表 查询失败（" + errText(e) + "），结果可能为空或不完整");
           return [];
         }
       };
 
       const out = {};
+      const finish = () => {
+        if (warnings.length > 0) out.warnings = warnings;
+        return out;
+      };
 
       if (${JSON.stringify(transformCode)}) {
         const tc = ${JSON.stringify(transformCode)};
@@ -2314,7 +2343,7 @@ export const inspectBeTool: AgentToolDefinition = {
           out.primaryBeName = primaryEntity.name;
         }
         out.nextStepHint = "已获取业务模块 " + bm + " 下的全部业务实体（isPrimary: true 为主 BE；子 BE 已从 link 拆出 parentBeName，配置子表/子表单时填 beName + parentBeName + parentId）。下一步可调 inspect_be({ bmName: '" + bm + "', beName: '<实体名>' }) 查看字段、数据集与已有 Prompt，并调 ensure_messages({ bmName: '" + bm + "' }) 查看可用消息集合，搭页面时请在 apply_ui_tree 传入 rootProps: { bmName: '" + bm + "' }。";
-        return out;
+        return finish();
       }
 
       // 模式 2：传入 beName -> 查字段 + 数据集 + 过滤器 + 推荐 bmName
@@ -2332,17 +2361,21 @@ export const inspectBeTool: AgentToolDefinition = {
 
         const dsResp = await bridgeRequest({
           url: "/com/TZMessageCollection/TZMessageCollection/promptSearch/DatasetConfiguration?tzParams=" +
-            encodeURIComponent(JSON.stringify({ sort: {}, condition: { "BeName-operator": "01", "BeName-value": bn }, resultCount: false })),
+            encodeURIComponent(JSON.stringify({ sort: {}, condition: { "BeName-operator": "01", "BeName-value": bn }, page: 1, limit: PROMPT_PAGE_LIMIT, resultCount: true })),
           method: "GET",
-        }).catch(() => null);
+        }).catch((e) => { warnings.push("Dataset 列表 查询失败（" + errText(e) + "），结果可能为空或不完整"); return null; });
+        checkResp("Dataset 列表", dsResp);
         const rawDatasets = Array.isArray(dsResp?.data?.root) ? dsResp.data.root : [];
+        if (checkTotal("Dataset 列表", dsResp, rawDatasets)) out.truncated = true;
 
         const filterResp = await bridgeRequest({
           url: "/com/TZMessageCollection/TZMessageCollection/promptSearch/FilterConfiguration?tzParams=" +
-            encodeURIComponent(JSON.stringify({ sort: {}, condition: { "BeName-operator": "01", "BeName-value": bn }, resultCount: false })),
+            encodeURIComponent(JSON.stringify({ sort: {}, condition: { "BeName-operator": "01", "BeName-value": bn }, page: 1, limit: PROMPT_PAGE_LIMIT, resultCount: true })),
           method: "GET",
-        }).catch(() => null);
+        }).catch((e) => { warnings.push("Filter 列表 查询失败（" + errText(e) + "），结果可能为空或不完整"); return null; });
+        checkResp("Filter 列表", filterResp);
         const rawFilters = Array.isArray(filterResp?.data?.root) ? filterResp.data.root : [];
+        if (checkTotal("Filter 列表", filterResp, rawFilters)) out.truncated = true;
 
         const promptResp = await bridgeRequest({
           url: "/prompt/TZPrompt/TZPrompt/searchList?tzParams=" +
@@ -2355,7 +2388,8 @@ export const inspectBeTool: AgentToolDefinition = {
               resultCount: false,
             })),
           method: "GET",
-        }).catch(() => null);
+        }).catch((e) => { warnings.push("Prompt 列表 查询失败（" + errText(e) + "），结果可能为空或不完整"); return null; });
+        checkResp("Prompt 列表", promptResp);
         const rawPrompts = Array.isArray(promptResp?.data?.root) ? promptResp.data.root : [];
 
         let suggestedBmNames = [];
@@ -2444,7 +2478,7 @@ export const inspectBeTool: AgentToolDefinition = {
             row: sResp?.data?.root?.[0] ?? null,
           };
         }
-        return out;
+        return finish();
       }
 
       // 模式 3：不传 bmName/beName -> 按中英文关键字筛选全部业务模型（BM）列表
@@ -2466,6 +2500,7 @@ export const inspectBeTool: AgentToolDefinition = {
         if (${JSON.stringify(offset)} > 0) out.offset = ${JSON.stringify(offset)};
         out.returnedCount = sliced.length;
         out.businessModels = sliced;
+        if (bmListTruncated) out.truncated = true;
         if (hasMore) {
           out.truncated = true;
           out.nextOffset = ${JSON.stringify(offset)} + sliced.length;
@@ -2475,7 +2510,7 @@ export const inspectBeTool: AgentToolDefinition = {
           : "请先从 businessModels 选定业务模型 bmName（对应 ROOT.bmName），再调用 inspect_be({ bmName }) 获取该模型下全部主/子业务实体（BE）。";
       }
 
-      return out;
+      return finish();
     })()`);
   },
 };

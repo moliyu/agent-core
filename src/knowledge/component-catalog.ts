@@ -309,10 +309,15 @@ export function generateQuickRefMarkdown(): string {
 
 ## 五、元数据层级与接口速查（BM / BE / Link / BS）
 - **BM / BE / Link**：\`PageRoot.bmName\` 定业务模块边界，内含 1 个主 BE（\`isPrimary: true\`）及 Link（\`父BE/子BE\`）挂载的子 BE（子表/子表单配 \`beName\` + \`parentBeName\` + \`parentId\`）。
-- **字段性质（\`fieldProperties\`）**：\`GridPlus.columns\` 透传 \`inspect_be\` 的 \`type\`/\`fieldProperties\`/\`joinType\`/\`controlType\`/\`transformCode\`/\`promptName\`；仅 \`Standard\`/\`SReference\`/\`StaticCalculated\` 可排序，\`Calculated\`/\`MReference\` 不可排序筛选（导出限表格列或 \`exportFields\` 白名单）；\`Form\` 仅 \`Standard\` 与 \`SReference + extend\`（非 \`systemField\`）可写。
+- **字段性质（\`fieldProperties\`）**：\`GridPlus.columns\` 透传 \`inspect_be\` 的 \`type\`/\`fieldProperties\`/\`joinType\`/\`controlType\`/\`transformCode\`/\`promptName\`。后端字段能力矩阵：
+  - \`Standard\`/\`ForeignId\`/\`SReference\`：可筛选、排序、导出；仅 \`Standard\` 与带 \`extend\` 的非 \`systemField\` \`SReference\` 可写（\`Form\`）。
+  - \`MReference\`：**可排序**；经典 \`condition\` 可筛选，GridPlus 高级搜索/快捷筛选（\`conditionBuilder\`）不支持。
+  - \`StaticCalculated\`：可筛选、排序、导出；只读。\`Calculated\`：筛选 NPE、排序非法 SQL，仅可导出；只读。
+  - \`Vertical\`（纵表字段）：\`searchList\` 不加载（列恒空）、筛选被忽略、不可排序导出，仅 \`searchObj\` 可见。
+  - 多语言列排序不回退主表值；加密字段仅支持 \`01\`（EQ）筛选。
 - **Prompt / Transform / 迁移项目**：Prompt 查 \`inspect_be.prompts\`，缺失调 \`create_prompt\`；转换值用 \`ensure_transforms\`/\`delete_transforms\`；5 个写工具（\`ensure_messages\`/\`create_prompt\`/\`ensure_transforms\`/\`save_page\`/\`mount_menu\`）成功后仅暂存到 \`.oasis-pending-migration.json\`，收尾先 \`manage_migration_project({ action: "list_pending" })\` 给用户确认（可 \`remove_pending\`/\`clear_pending\`），再 \`sync_pending\` 批量同步。
 - **消息集合（国际化）**：\`PageRoot\` 按 \`bmName\` 加载各 BE 同名集合到 \`context.l\`。先 \`ensure_messages({ bmName })\` 复用，缺失调 \`ensure_messages({ collectionCode, items })\` 补齐中英文（清理用 \`delete_messages\`）：静态属性用 \`{ "_type": "MessageCollection", "value": "<Collection>.<Code>" }\`，脚本用 \`context.l.get('<Collection>.<Code>')\`。
-- **\`request({ url, method, params/data })\`（省 \`/api\`）**：主实体 \`/com/{bm}/{be}/(searchList|searchObj/{id}|addObj|updateObj/{id}|deleteObj/{id})\`；子实体 \`/com/{bm}/{parentBe}/{parentBeId}/{be}/...\`；BE 动作 \`POST /com/be/{be}/action-execute/{actionCode}\`；BS 动作 \`POST /bs/{bsName}/{actionCode}\`。
+- **\`request({ url, method, params/data })\`（省 \`/api\`）**：主实体 \`/com/{bm}/{be}/(searchList|searchObj/{id}|addObj|updateObj/{id}|deleteObj/{id})\`；子实体 \`/com/{bm}/{parentBe}/{parentBeId}/{be}/...\`；BE 动作 \`POST /com/be/{be}/action-execute/{actionCode}\`（管理端调试入口，业务页优先 BS/标准 CRUD，需确认生产可用）；BS 动作 \`POST /bs/{bsName}/{actionCode}\`（权限码 \`BS:{bsName}:{actionCode}\`；须 \`isOpen=true\` 否则 403；不自动开事务；403 先查权限再查 \`isOpen\`）。\`condition\` 键必须成对（Field-operator + Field-value，两位数字码 01-16，漏传会静默查全表），细则见 DATA_AND_API §1.3。
 
 ---
 

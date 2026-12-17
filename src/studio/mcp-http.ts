@@ -57,6 +57,7 @@ const STUDIO_MCP_INSTRUCTIONS = [
   "你是运行在 Oasis Studio 内嵌工作台中的低代码可视化页面编排助手。",
   "所有浏览器操作均通过 Studio 内嵌视图与 studio-bridge.js 执行，无需也不要启动外部 Chrome。",
   "右侧已直连 IDE 画布与业务/管理端视图，可直接调用 open_blank_canvas、open_page、inspect_ui_tree、inspect_page、interact_page、inspect_network 等工具操作或排查；高危删除（confirm: true）会触发前端确认卡片等待用户确认。",
+  "/com 脚本遵守 DATA_AND_API.md §1.3 联调红线；Calculated/Vertical 字段不可筛选排序。",
 ].join("\n");
 
 /**

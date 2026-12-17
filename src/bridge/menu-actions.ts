@@ -82,6 +82,8 @@ export interface MountMenuResult {
   navigated?: boolean;
   /** 若本次自动将识别到的应用地址回写到了 oasis.config.json 的 preview.url，此处返回该地址 */
   savedPreviewUrl?: string;
+  /** 非阻断告警（如菜单缓存刷新失败），菜单写入本身已成功 */
+  warnings?: string[];
 }
 
 export interface RawMenuNode {
@@ -590,7 +592,8 @@ export async function mountMenu(
     };
 
     if (existingItem) {
-      await apiFetch(`/infra/menu/refresh/${encodeURIComponent(treeId)}`, "GET").catch(() => null);
+      const refreshWarning = await refreshMenuCache(apiFetch, treeId);
+      const warnings: string[] = refreshWarning ? [refreshWarning] : [];
       const existingTitle = getNodeTitle(existingItem) || title;
       const existingPath = getNodePath(existingItem);
       const appBaseUrl = await resolveAppBaseUrl();
@@ -627,6 +630,7 @@ export async function mountMenu(
         reloaded: !navigated && shouldReload,
         navigated,
         ...(savedPreviewUrl ? { savedPreviewUrl } : {}),
+        ...(warnings.length ? { warnings } : {}),
         message: `页面 (${pageId}) 已挂载在应用「${appCode}」的菜单「${existingTitle}」下，已刷新菜单缓存${navigated ? `并直接跳转到 ${pageUrl}` : shouldReload ? "并重新加载应用页" : ""}，无需重复创建。${savedPreviewUrl ? `（已自动记住 preview.url: ${savedPreviewUrl}）` : ""}`,
       };
     }
@@ -752,7 +756,8 @@ export async function mountMenu(
     const createdMenuId = extractCreatedId(nodeResp.data);
 
     // 8. 刷新菜单缓存并直达新页面（或按需仅刷新当前页）
-    await apiFetch(`/infra/menu/refresh/${encodeURIComponent(treeId)}`, "GET").catch(() => null);
+    const refreshWarning = await refreshMenuCache(apiFetch, treeId);
+    const warnings: string[] = refreshWarning ? [refreshWarning] : [];
     const appBaseUrl = await resolveAppBaseUrl();
     const pageUrl = buildAppPageUrl(appBaseUrl, menuPath, appCode);
     let navigated = false;
@@ -789,6 +794,7 @@ export async function mountMenu(
       reloaded: !navigated && shouldReload,
       navigated,
       ...(savedPreviewUrl ? { savedPreviewUrl } : {}),
+      ...(warnings.length ? { warnings } : {}),
       message: `已成功将页面 (${pageId}) 挂载到应用「${appCode}」的「${resolvedParentName} -> ${title}」并刷新菜单缓存${navigated ? `，已直接跳转到 ${pageUrl}` : shouldReload ? "与页面" : ""}。${savedPreviewUrl ? `（已自动记住 preview.url: ${savedPreviewUrl}）` : ""}`,
     };
   } finally {
@@ -859,6 +865,25 @@ export interface DeleteMenuResult {
   targetId?: string;
   targetUrl?: string;
   reloaded?: boolean;
+  /** 非阻断告警（如菜单缓存刷新失败），菜单删除本身已成功 */
+  warnings?: string[];
+}
+
+/** 刷新菜单缓存；失败不阻断已成功的写入，返回告警文案（成功返回 null） */
+async function refreshMenuCache(
+  apiFetch: (path: string, method?: "GET" | "POST") => Promise<PageFetchResult>,
+  treeId: string
+): Promise<string | null> {
+  const hint = "前台可能需要手动刷新后才可见";
+  try {
+    const res = await apiFetch(`/infra/menu/refresh/${encodeURIComponent(treeId)}`, "GET");
+    if (isBusinessError(res)) {
+      return `菜单缓存刷新失败（HTTP ${res.status}: ${JSON.stringify(res.data).slice(0, 200)}），${hint}`;
+    }
+    return null;
+  } catch (e) {
+    return `菜单缓存刷新失败（${e instanceof Error ? e.message : String(e)}），${hint}`;
+  }
 }
 
 function getNodeParentId(node: RawMenuNode): string {
@@ -1267,7 +1292,8 @@ export async function deleteMenu(
     }
 
     // 8. 刷新菜单缓存并按需重载应用标签页
-    await apiFetch(`/infra/menu/refresh/${encodeURIComponent(treeId)}`, "GET").catch(() => null);
+    const refreshWarning = await refreshMenuCache(apiFetch, treeId);
+    const warnings: string[] = refreshWarning ? [refreshWarning] : [];
     if (shouldReload) {
       await pageBridge.reload(false).catch(() => {});
       await new Promise((r) => setTimeout(r, 1000));
@@ -1284,6 +1310,7 @@ export async function deleteMenu(
       targetId: appTab.id,
       targetUrl: appState.url || appTab.url,
       reloaded: shouldReload,
+      ...(warnings.length ? { warnings } : {}),
       message: `已从应用「${appCode}」永久删除 ${targets.length} 个菜单节点：${deletedSummary}，并已刷新菜单缓存${shouldReload ? "与页面" : ""}。`,
     };
   } finally {

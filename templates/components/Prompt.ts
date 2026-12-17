@@ -11,7 +11,10 @@ import type { FormValidationRule } from "./Form.js";
  * @usageGuidelines
  * - `promptName` 为确定的业务 PT 资源名称（默认: `"csrEmpPrompt"`）；
  * - 支持非空 `alias` 发布 `onOpenDialog()`、`onHideDialog()`、`setDisabledOptions(options)` 到 Page Context；
- * - 动态级联时：`config` 与 `remoteForm` 均使用 `JSExpression` 绑定对应级联键。
+ * - 动态级联时：`config` 与 `remoteForm` 均使用 `JSExpression` 绑定对应级联键；
+ * - 鉴权校验的是调用方 `{bm}:{be}:retrieve`，遇 403 查调用方 BE 权限，而非 PT 目标 BE；
+ * - 脚本手调 `promptSearch` 时 `page` 必须 `>= 1`，服务端强制覆盖 `resultFld` 与 PT `Dataset`，且仅支持经典 `condition`（不支持 `conditionBuilder`）；
+ * - 回显传 `initValue: true` 时服务端自动剥离 PT `Dataset` 与 `SEARCHSPEC`（已停用记录可正常回显）。
  */
 export interface PromptProps {
   /** 编辑器节点内部标识，保留原有值即可 */
@@ -42,7 +45,10 @@ export interface PromptProps {
   maxCount?: ExpressionValue<number>;
   /** 最多展示标签数，默认: 5 */
   maxTagCount?: ExpressionValue<number>;
-  /** 指定资源所属 BE（为空时使用页面默认 BE） */
+  /**
+   * 调用方上下文 BE：用于组装 `/com/{bm}/{be}/promptSearch/{pt}` 与 `{bm}:{be}:retrieve` 鉴权，
+   * 并非 PT 的目标 BE；为空时默认当前页面 BE
+   */
   beName?: ExpressionValue<string>;
   /** 指定资源所属父 BE */
   parentBeName?: ExpressionValue<string>;

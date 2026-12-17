@@ -18,8 +18,15 @@ export type GridPlusFieldType =
   | "Character"
   | "Varchar";
 
-/** BE 字段性质 */
+/**
+ * BE 字段性质（排序 / 筛选 / 列表展示约束）
+ * - `Standard` / `ForeignId` / `SReference` / `StaticCalculated`：可排序、可筛选；
+ * - `MReference`：可排序；经典 `condition` 模式可筛选，但 GridPlus 搜索配置（`conditionBuilder`）中不可筛选；
+ * - `Calculated`：不可筛选（NPE）、不可排序（非法 SQL），仅可导出；
+ * - `Vertical`：后端纵表字段，`searchList` 列表不加载（列恒为空）、筛选被忽略、不可排序导出，仅 `searchObj` 详情可见。
+ */
 export type GridPlusFieldProperty =
+  | "Vertical"
   | "SReference"
   | "MReference"
   | "Calculated"
