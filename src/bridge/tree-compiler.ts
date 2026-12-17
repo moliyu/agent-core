@@ -624,6 +624,18 @@ export function compileDeclarativeTree(
         customerProp &&
         typeof customerProp === "object" &&
         !Array.isArray(customerProp) &&
+        (customerProp as Record<string, unknown>).enableMultiSort !== undefined &&
+        typeof (customerProp as Record<string, unknown>).enableMultiSort !== "boolean"
+      ) {
+        errors.push(
+          `${label}.props.customerProperty.enableMultiSort 必须为布尔值（默认 false，不支持变量表达式）`
+        );
+      }
+
+      if (
+        customerProp &&
+        typeof customerProp === "object" &&
+        !Array.isArray(customerProp) &&
         (customerProp as Record<string, unknown>).exportFields !== undefined
       ) {
         warnings.push(

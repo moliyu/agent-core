@@ -77,6 +77,7 @@ describe("Built-in Component Catalog & Batch get_component_def", () => {
     const fullGrid = getComponentContract("GridPlus", { detail: "full" });
     expect(compactGrid.found).toBe(true);
     expect(compactGrid.code).toContain("quickFilterFields?: GridPlusFilter[];");
+    expect(compactGrid.code).toContain("enableMultiSort?: boolean;");
     expect(compactGrid.code).toContain("export interface ExportFieldConfig");
     expect(compactGrid.code).toContain("exportFields?: ExportFieldConfig[];");
     expect(compactGrid.code).toContain("enableInlineGlobalFilter");
@@ -94,9 +95,11 @@ describe("Built-in Component Catalog & Batch get_component_def", () => {
     });
     expect(defRes.definitions.GridPlus).toContain("quickFilterFields?: GridPlusFilter[];");
     expect(defRes.definitions.GridPlus).toContain("exportFields?: ExportFieldConfig[];");
+    expect(defRes.definitions.GridPlus).toContain("enableMultiSort?: boolean;");
 
     const runtimeCtx = getComponentContract("runtime-context", { detail: "full" });
     expect(runtimeCtx.found).toBe(true);
+    expect(runtimeCtx.code).toContain("enableMultiSort?: boolean;");
     expect(runtimeCtx.code).toContain('filterType?: "inline" | "advance" | "quick" | "config";');
   });
 
@@ -780,6 +783,43 @@ describe("apply_ui_tree & Slim batch_edit_ui_tree", () => {
     expect(
       missingFieldName.errors.some((e) => e.includes("quickFilterFields[0]") && e.includes("fieldName"))
     ).toBe(true);
+  });
+
+  it("validates GridPlus customerProperty.enableMultiSort as boolean and keeps default off", () => {
+    const grid = (customerProperty?: unknown) =>
+      compileDeclarativeTree(
+        [
+          {
+            type: "GridPlus",
+            props: {
+              alias: "orderGrid",
+              metaData: { beName: "Order" },
+              columns: [{ fieldName: "OrderNo", displayName: "订单号" }],
+              ...(customerProperty === undefined ? {} : { customerProperty }),
+            },
+          },
+        ],
+        { rootProps: { bmName: "OrderBM" } }
+      );
+
+    const enabled = grid({ enableMultiSort: true });
+    expect(enabled.ok).toBe(true);
+    expect(((enabled.compiledNodes[0] as any).props.customerProperty).enableMultiSort).toBe(true);
+
+    const disabled = grid({ enableMultiSort: false });
+    expect(disabled.ok).toBe(true);
+    expect(((disabled.compiledNodes[0] as any).props.customerProperty).enableMultiSort).toBe(false);
+
+    const omitted = grid({ enableInlineGlobalFilter: false });
+    expect(omitted.ok).toBe(true);
+    expect(((omitted.compiledNodes[0] as any).props.customerProperty).enableMultiSort).toBeUndefined();
+
+    const invalid = grid({ enableMultiSort: "true" });
+    expect(invalid.ok).toBe(false);
+    expect(invalid.errors.some((e) => e.includes("customerProperty.enableMultiSort") && e.includes("布尔"))).toBe(true);
+
+    const expr = grid({ enableMultiSort: { _type: "JSExpression", value: "return true;" } });
+    expect(expr.ok).toBe(false);
   });
 
   it("validates GridPlus exportFields whitelist structure and warns on customerProperty placement", () => {

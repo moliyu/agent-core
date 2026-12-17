@@ -209,6 +209,8 @@ export interface GridPlusContext {
   datasetId: string;
   dataset: unknown[];
   sort: unknown[];
+  /** 是否启用多字段排序（来自 `customerProperty.enableMultiSort`，默认 `false`：单列排序，点击列排序覆盖整个 `sort`） */
+  enableMultiSort?: boolean;
   /** 当前生效的筛选模式 */
   filterType?: "inline" | "advance" | "quick" | "config";
   searchParams: Record<string, unknown>;

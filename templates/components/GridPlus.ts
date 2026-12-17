@@ -332,6 +332,13 @@ export interface GridPlusCustomerProperty {
    * - 语义解耦：与高级搜索完全独立、互不回显，以最后一次触发的搜索为准（查询模式 `filterType: "quick"`）。
    */
   quickFilterFields?: GridPlusFilter[];
+  /**
+   * 是否启用多字段排序，默认: `false`（不支持变量表达式）。
+   * - 关闭（默认）：点击列排序图标仅当前列生效（底层 `sortMode: 'single'`），会覆盖 `metaData.defaultQueryParams` 的初始排序与其他列排序；取消排序清空为 `[]`（请求 `sort: {}`）；
+   * - 开启：保持多字段累加排序（`sortMode: 'multiple'`）；
+   * - 首次加载始终应用 `metaData.defaultQueryParams` 的初始排序（即使排序字段不在表格显示列中，只要是可排序 BE 字段）；运行时 `GridPlusContext` 透出 `enableMultiSort`。
+   */
+  enableMultiSort?: boolean;
   isRowSelection?: ExpressionValue<boolean>;
   isCrossPageSelection?: ExpressionValue<boolean>;
   /** 跨页多选稳定唯一字段，默认: "Id" */
@@ -430,12 +437,15 @@ export interface ExportFieldConfig {
  *    - 位于 `customerProperty` 分组，与 `enableInlineGlobalFilter` 完全独立（无需开启高级搜索即可生效），不支持 `JSExpression` 包装；
  *    - 仅 1 个普通文本字段（`controlType: "string"` 且非 `IN`/`NOT_IN`）时直接原位 `<Input>` 直输，多字段或单非文本字段时弹 Popover 浮层；
  *    - 与高级搜索完全解耦、互不回显，以最后一次搜索为准；若某字段同时配置在 `filter` 中，运行时优先继承 `filter` 的微调配置。
- * 6. **导出字段白名单（`exportFields`）**：
+ * 6. **多字段排序（`customerProperty.enableMultiSort`，默认 `false`）**：
+ *    - 默认关闭：点击列排序（`asc`/`desc`）直接覆盖整个 `sort`（含 `defaultQueryParams` 初始排序），仅当前列生效，取消排序请求 `sort: {}`；开启后多字段累加排序；
+ *    - 首次加载仍应用 `metaData.defaultQueryParams` 的初始排序；值必须为布尔字面量，不支持 `JSExpression`。
+ * 7. **导出字段白名单（`exportFields`）**：
  *    - 在 `globalOperationConfig.buttons` 中开启 `operationType: "export"` 即可启用统一导出字段选择器（支持勾选、拖拽排序、本地偏好记忆与审核导出紧凑双栏布局）；
  *    - **白名单规则（方案 A）**：不再运行态自动放开全量 BE 字段，改由顶层属性 `exportFields`（`ExportFieldConfig[]`，不支持 `JSExpression`；IDE 通过「快速配置 → 配置导出字段」配置，自动排除二进制类型）显式声明允许导出的字段：
  *      - 未配置（空/省略）：默认仅允许导出当前表格列；
  *      - 已配置（非空）：服务端导出（查询后 / 已勾选 / 审核导出）严格仅展示并允许导出白名单内字段（与表格列有交集时，表格列排前默认勾选、非表格列含 `Calculated`/`MReference` 排后默认不勾选；无交集时兜底全选白名单字段）；当前页本地导出仅展示表格列（有交集时取交集，无交集时回退表格列）。
- * 7. **编辑器托管字段**：`quickSettings`、`formProperty` 由编辑器初始化写入，Agent 不应主动构造。
+ * 8. **编辑器托管字段**：`quickSettings`、`formProperty` 由编辑器初始化写入，Agent 不应主动构造。
  */
 export interface GridPlusProps {
   /** 编辑器节点内部标识，保留原有值即可 */

@@ -261,7 +261,10 @@ Oasis 中 `Container` 的 `flexRatio` 默认值为 `1`（相当于 CSS `flex: 1 
 4. **快捷筛选（`customerProperty.quickFilterFields`）**：
    - 位于 `customerProperty` 分组，独立于 `enableInlineGlobalFilter`（未开启高级搜索也可生效），类型为 `GridPlusFilter[]`（不支持变量表达式）；
    - 单文本字段（`controlType: "string"` 且非 `IN`/`NOT_IN`）原位 `<Input>` 直输，多字段或单非文本字段弹 Popover 浮层；与高级搜索完全解耦、互不回显、以最后一次搜索为准。
-5. **导出字段白名单（`exportFields`）**：
+5. **多字段排序（`customerProperty.enableMultiSort`，默认 `false`）**：
+   - 默认关闭：点击列排序仅当前列生效并覆盖 `defaultQueryParams` 初始排序与其他列排序，取消排序请求 `sort: {}`；开启后多字段累加排序；首次加载仍应用 `defaultQueryParams` 初始排序；
+   - 值必须为布尔字面量（不支持变量表达式）；运行时 `GridPlusContext` 透出 `enableMultiSort`。
+6. **导出字段白名单（`exportFields`）**：
    - 在 `globalOperationConfig.buttons` 中开启 `operationType: "export"` 即可启用统一导出字段选择器（勾选、拖拽排序、偏好记忆、审核导出紧凑双栏布局）；
    - 通过顶层属性 `exportFields`（`ExportFieldConfig[]`，不支持变量表达式）显式声明允许导出的字段白名单（不再自动放开全部 BE 字段）：未配置时默认仅允许导出当前表格列；已配置时服务端导出（查询后 / 已勾选 / 审核导出）严格仅展示并允许导出白名单内字段（表格列排前默认勾选，非表格列含 `Calculated`/`MReference` 排后默认不勾选；无交集兜底全选白名单字段）。
 
