@@ -2123,7 +2123,7 @@ export const openPageTool: AgentToolDefinition = {
   name: "open_page",
   executionMode: "ide_lifecycle",
   description:
-    "在 Oasis IDE 中按页面名称打开已有页面进入画布编辑态（自动展开页面列表、过滤并双击打开，并在打开后自动尝试锁定页面避免保存报未锁定错误）。支持直接传入 editorUrl 切换目标环境 IDE。",
+    "在 Oasis IDE 中按页面名称打开已有页面进入画布编辑态（自动展开页面列表、过滤并双击打开，并在打开后自动尝试锁定页面避免保存报未锁定错误）。若目标页已在画布打开且需从服务端强制刷新最新定义，可传 reload: true；支持直接传入 editorUrl 切换目标环境 IDE。",
   parameters: z.object({
     name: z.string().min(1).describe("要打开的已有页面名称（如 '测试人员管理'）"),
     device: z.string().optional().default("default").describe("适用设备，默认 'default'"),
@@ -2132,6 +2132,11 @@ export const openPageTool: AgentToolDefinition = {
       .optional()
       .default(true)
       .describe("打开后是否自动调用锁定接口，默认 true"),
+    reload: z
+      .boolean()
+      .optional()
+      .default(false)
+      .describe("是否强制从服务端重新加载页面定义（默认 false；当画布已被他人更新或需丢弃本地未保存态重拉时设为 true）"),
     editorUrl: z
       .string()
       .optional()
@@ -2151,6 +2156,7 @@ export const openPageTool: AgentToolDefinition = {
       name: args.name,
       device: args.device,
       autoLock: args.autoLock,
+      reload: args.reload,
       editorUrl: overrideEditorUrl || workspace?.config.editor.url,
       editorUsername: workspace?.config.editor.username,
       editorPassword: workspace?.config.editor.password,

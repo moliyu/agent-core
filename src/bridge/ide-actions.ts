@@ -1611,6 +1611,8 @@ export interface OpenExistingPageOptions extends OpenBlankCanvasOptions {
   device?: string;
   /** 打开后是否自动调用锁定接口，避免后续保存报“页面并未被锁定”（默认 true） */
   autoLock?: boolean;
+  /** 当目标页面已在当前画布打开时，是否强制从服务端重新加载（默认 false） */
+  reload?: boolean;
 }
 
 export interface OpenExistingPageResult {
@@ -1619,6 +1621,7 @@ export interface OpenExistingPageResult {
   device: string;
   nodeCount: number;
   locked: boolean;
+  reloaded?: boolean;
   hiddenNodeCount?: number;
   confirmedDialogs?: string[];
   message: string;
@@ -1667,22 +1670,129 @@ export async function openExistingPage(
       .catch(() => false);
   };
 
+  const pollIntervalMs = options.pollIntervalMs ?? 300;
+  const timeoutMs = options.timeoutMs ?? 15000;
+  let didReload = false;
+
   if (currentInfo.currentName === targetName && currentInfo.nodeCount > 0) {
-    const reveal = await waitForCanvasReveal(pageBridge, { timeoutMs: 15000 });
-    const locked = await tryLockPage();
-    const hiddenWarning =
-      reveal.snapshotAvailable && reveal.hiddenNodes.length > 0
-        ? `（警告：仍有 ${reveal.hiddenNodes.length} 个节点处于 CraftJS hidden=true 状态，保存前请检查折叠区/页签可见性）`
-        : "";
-    return {
-      success: true,
-      name: targetName,
-      device,
-      nodeCount: reveal.snapshotAvailable ? reveal.nodeCount : currentInfo.nodeCount,
-      locked,
-      ...(reveal.snapshotAvailable ? { hiddenNodeCount: reveal.hiddenNodes.length } : {}),
-      message: `页面「${targetName}」已在当前画布打开（共 ${reveal.snapshotAvailable ? reveal.nodeCount : currentInfo.nodeCount} 个节点）${locked ? "，已确保锁定" : ""}。${hiddenWarning}`,
-    };
+    if (options.reload === true) {
+      const reloadToken = `reload_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+      await pageBridge
+        .evaluate(`(window.__AGENT_CORE_RELOAD_TOKEN__ = ${JSON.stringify(reloadToken)}, true)`)
+        .catch(() => false);
+      await pageBridge.reload(true);
+      didReload = true;
+
+      const reloadStart = Date.now();
+      let restoredNodeCount = 0;
+      let restoredTarget = false;
+      let landedWithoutTarget = false;
+
+      while (Date.now() - reloadStart < timeoutMs) {
+        await new Promise((r) => setTimeout(r, pollIntervalMs));
+        const probe = await pageBridge
+          .evaluate<{
+            stale: boolean;
+            sessionOk: boolean;
+            hasPageRoot: boolean;
+            pageName: string;
+            nodeCount: number;
+            hasPageTree: boolean;
+          }>(`(() => {
+            if (window.__AGENT_CORE_RELOAD_TOKEN__ === ${JSON.stringify(reloadToken)}) {
+              return { stale: true, sessionOk: false, hasPageRoot: false, pageName: "", nodeCount: 0, hasPageTree: false };
+            }
+            const isVisible = (el) => {
+              if (!el) return false;
+              const r = el.getBoundingClientRect();
+              return r.width > 0 && r.height > 0;
+            };
+            const b = window.__OASIS_UI_EDITOR_BRIDGE__;
+            const session = b?.getSession?.();
+            const sessionOk = Boolean(session?.ok);
+            const hasPageRoot = Boolean(document.querySelector(".tz-page-root"));
+            const pageName = String(session?.data?.page?.name || "");
+            const snap = b?.getSnapshot?.()?.data;
+            const nodeCount = snap?.serializedNodes ? Object.keys(snap.serializedNodes).length : 0;
+            const hasPageTree = Array.from(
+              document.querySelectorAll('[class*="pageTreeWrapper"], .p-tree, .p-menubar, [role="menubar"]')
+            ).some(isVisible);
+            return { stale: false, sessionOk, hasPageRoot, pageName, nodeCount, hasPageTree };
+          })()`)
+          .catch((err) => {
+            if (isFatalCdpError(err)) {
+              throw err;
+            }
+            return {
+              stale: false,
+              sessionOk: false,
+              hasPageRoot: false,
+              pageName: "",
+              nodeCount: 0,
+              hasPageTree: false,
+            };
+          });
+
+        if (probe.stale) continue;
+
+        if (probe.sessionOk && probe.hasPageRoot && probe.pageName === targetName && probe.nodeCount > 0) {
+          restoredTarget = true;
+          restoredNodeCount = probe.nodeCount;
+          break;
+        }
+
+        if (
+          (!probe.hasPageRoot && probe.hasPageTree) ||
+          (probe.sessionOk && probe.hasPageRoot && probe.pageName && probe.pageName !== targetName)
+        ) {
+          landedWithoutTarget = true;
+          break;
+        }
+      }
+
+      if (restoredTarget) {
+        const reveal = await waitForCanvasReveal(pageBridge, { timeoutMs });
+        const locked = await tryLockPage();
+        const finalNodeCount = reveal.snapshotAvailable ? reveal.nodeCount : restoredNodeCount;
+        const hiddenWarning =
+          reveal.snapshotAvailable && reveal.hiddenNodes.length > 0
+            ? `（警告：仍有 ${reveal.hiddenNodes.length} 个节点处于 CraftJS hidden=true 状态，保存前请检查折叠区/页签可见性）`
+            : "";
+        return {
+          success: true,
+          name: targetName,
+          device,
+          nodeCount: finalNodeCount,
+          locked,
+          reloaded: true,
+          ...(reveal.snapshotAvailable ? { hiddenNodeCount: reveal.hiddenNodes.length } : {}),
+          message: `已从服务端重新加载页面「${targetName}」（共 ${finalNodeCount} 个节点）${locked ? "，已确保锁定" : ""}。${hiddenWarning}`,
+        };
+      }
+
+      if (!landedWithoutTarget) {
+        throw new Error(
+          `强制重载页面「${targetName}」后，${Math.round(timeoutMs / 1000)} 秒内 IDE 未恢复就绪，请检查浏览器状态后重试。`
+        );
+      }
+      // 重载后停留在欢迎页或其他页面，继续走下方第 3–5 步页面列表打开逻辑
+    } else {
+      const reveal = await waitForCanvasReveal(pageBridge, { timeoutMs });
+      const locked = await tryLockPage();
+      const hiddenWarning =
+        reveal.snapshotAvailable && reveal.hiddenNodes.length > 0
+          ? `（警告：仍有 ${reveal.hiddenNodes.length} 个节点处于 CraftJS hidden=true 状态，保存前请检查折叠区/页签可见性）`
+          : "";
+      return {
+        success: true,
+        name: targetName,
+        device,
+        nodeCount: reveal.snapshotAvailable ? reveal.nodeCount : currentInfo.nodeCount,
+        locked,
+        ...(reveal.snapshotAvailable ? { hiddenNodeCount: reveal.hiddenNodes.length } : {}),
+        message: `页面「${targetName}」已在当前画布打开（共 ${reveal.snapshotAvailable ? reveal.nodeCount : currentInfo.nodeCount} 个节点）${locked ? "，已确保锁定" : ""}；未重新拉取服务端定义，如需强制刷新请传 reload: true。${hiddenWarning}`,
+      };
+    }
   }
 
   // 3. 确保「页面列表」面板可见（若不可见，通过顶栏【视图 -> 页面列表】展开）
@@ -1777,8 +1887,6 @@ export async function openExistingPage(
   }
 
   // 5. 轮询等待画布加载目标页面完成；期间持续检测并确认异步弹出的锁定/载入替换确认弹窗
-  const pollIntervalMs = options.pollIntervalMs ?? 300;
-  const timeoutMs = options.timeoutMs ?? 15000;
   const confirmCooldownMs = options.confirmCooldownMs ?? 1500;
   const confirmState: ConfirmDialogPollState = {
     lastSignature: "",
@@ -1832,11 +1940,14 @@ export async function openExistingPage(
         device,
         nodeCount: finalNodeCount,
         locked,
+        ...(didReload ? { reloaded: true } : {}),
         ...(reveal.snapshotAvailable ? { hiddenNodeCount: reveal.hiddenNodes.length } : {}),
         ...(confirmState.confirmedDialogs.length > 0
           ? { confirmedDialogs: confirmState.confirmedDialogs }
           : {}),
-        message: `已成功打开已有页面「${targetName}」（共 ${finalNodeCount} 个节点）${locked ? "并自动锁定" : ""}。${hiddenWarning}`,
+        message: didReload
+          ? `已从服务端重新加载并打开页面「${targetName}」（共 ${finalNodeCount} 个节点）${locked ? "并自动锁定" : ""}。${hiddenWarning}`
+          : `已成功打开已有页面「${targetName}」（共 ${finalNodeCount} 个节点）${locked ? "并自动锁定" : ""}。${hiddenWarning}`,
       };
     }
 

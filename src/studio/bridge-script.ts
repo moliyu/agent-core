@@ -939,8 +939,13 @@ export function buildStudioBridgeScript(options: {
         setTimeout(function () { sendState(false); }, 100);
         value = { backed: true };
       } else if (method === "reload") {
-        window.location.reload();
-        value = { reloaded: true };
+        if (ws && ws.readyState === 1) {
+          ws.send(JSON.stringify({ type: "rpc_result", id: id, ok: true, value: { reloaded: true } }));
+        }
+        setTimeout(function () {
+          window.location.reload();
+        }, 50);
+        return;
       } else if (method === "dispatchClick") {
         value = runDispatchClick(Number(params.x || 0), Number(params.y || 0));
       } else if (method === "studio_start_picker") {

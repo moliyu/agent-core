@@ -17,6 +17,7 @@ function createMockPageBridge(handlers: {
   onSend?: (method: string, params?: any) => Promise<any>;
   onEvaluate: (expr: string) => Promise<any>;
   onWaitForFunction?: () => Promise<any>;
+  onReload?: (ignoreCache?: boolean) => Promise<void>;
 }) {
   return {
     connection: {
@@ -27,6 +28,7 @@ function createMockPageBridge(handlers: {
     },
     evaluate: vi.fn(handlers.onEvaluate),
     waitForFunction: vi.fn(handlers.onWaitForFunction ?? (async () => true)),
+    reload: vi.fn(handlers.onReload ?? (async () => {})),
   } as any;
 }
 
@@ -542,6 +544,139 @@ describe("ensureIdeReady", () => {
     expect(res.nodeCount).toBe(12);
     expect(res.locked).toBe(true);
     expect(lockCalled).toBe(true);
+    expect(bridge.reload).not.toHaveBeenCalled();
+    expect(res.message).toContain("reload: true");
+  });
+
+  it("openExistingPage forces server reload when target page is already open and reload=true", async () => {
+    let reloaded = false;
+    let reloadPollCount = 0;
+    let lockCalled = false;
+    const bridge = createMockPageBridge({
+      onReload: async () => {
+        reloaded = true;
+      },
+      onEvaluate: async (expr: string) => {
+        if (expr.includes("getAvailability")) {
+          return { href: "https://sitsprint18ide.tranzvision.com.cn/", bridgeReady: true };
+        }
+        if (expr.includes("tz-page-root") && expr.includes("hasPageTree")) {
+          reloadPollCount++;
+          if (reloadPollCount === 1) {
+            return {
+              stale: false,
+              sessionOk: false,
+              hasPageRoot: false,
+              pageName: "",
+              nodeCount: 0,
+              hasPageTree: false,
+            };
+          }
+          return {
+            stale: false,
+            sessionOk: true,
+            hasPageRoot: true,
+            pageName: "自动上传",
+            nodeCount: 5,
+            hasPageTree: true,
+          };
+        }
+        if (expr.includes("__AGENT_CORE_RELOAD_TOKEN__")) {
+          return true;
+        }
+        if (expr.includes("currentName")) {
+          return { currentName: "自动上传", nodeCount: 3 };
+        }
+        if (expr.includes("serializedNodes") && expr.includes("hiddenNodes")) {
+          return { snapshotAvailable: true, nodeCount: 5, hiddenNodes: [] };
+        }
+        if (expr.includes("/lock?rid=")) {
+          lockCalled = true;
+          return true;
+        }
+        return {};
+      },
+    });
+
+    const res = await openExistingPage(bridge, {
+      name: "自动上传",
+      reload: true,
+      pollIntervalMs: 5,
+      timeoutMs: 1000,
+    });
+    expect(reloaded).toBe(true);
+    expect(bridge.reload).toHaveBeenCalledWith(true);
+    expect(res.success).toBe(true);
+    expect(res.reloaded).toBe(true);
+    expect(res.name).toBe("自动上传");
+    expect(res.nodeCount).toBe(5);
+    expect(res.locked).toBe(true);
+    expect(lockCalled).toBe(true);
+    expect(res.message).toContain("已从服务端重新加载");
+  });
+
+  it("openExistingPage falls back to page list open flow when reload=true lands on welcome page", async () => {
+    let reloaded = false;
+    let clickedTree = false;
+    const bridge = createMockPageBridge({
+      onReload: async () => {
+        reloaded = true;
+      },
+      onEvaluate: async (expr: string) => {
+        if (expr.includes("getAvailability")) {
+          return { href: "https://sitsprint18ide.tranzvision.com.cn/", bridgeReady: true };
+        }
+        if (expr.includes("tz-page-root") && expr.includes("hasPageTree")) {
+          return {
+            stale: false,
+            sessionOk: false,
+            hasPageRoot: false,
+            pageName: "",
+            nodeCount: 0,
+            hasPageTree: true,
+          };
+        }
+        if (expr.includes("__AGENT_CORE_RELOAD_TOKEN__")) {
+          return true;
+        }
+        if (expr.includes("currentName")) {
+          return { currentName: "自动上传", nodeCount: 3 };
+        }
+        if (expr.includes("PageList_wrapper")) {
+          clickedTree = true;
+          return { ok: true, matched: "自动上传" };
+        }
+        if (expr.includes("hasPageTree")) {
+          return true;
+        }
+        if (expr.includes("role=\"dialog\"") || expr.includes("p-confirm-dialog")) {
+          return { clicked: false };
+        }
+        if (expr.includes("matched:")) {
+          return { matched: clickedTree, nodeCount: 6 };
+        }
+        if (expr.includes("serializedNodes") && expr.includes("hiddenNodes")) {
+          return { snapshotAvailable: true, nodeCount: 6, hiddenNodes: [] };
+        }
+        if (expr.includes("/lock?rid=")) {
+          return true;
+        }
+        return {};
+      },
+    });
+
+    const res = await openExistingPage(bridge, {
+      name: "自动上传",
+      reload: true,
+      pollIntervalMs: 5,
+      timeoutMs: 1000,
+    });
+    expect(reloaded).toBe(true);
+    expect(bridge.reload).toHaveBeenCalledWith(true);
+    expect(clickedTree).toBe(true);
+    expect(res.success).toBe(true);
+    expect(res.reloaded).toBe(true);
+    expect(res.nodeCount).toBe(6);
   });
 
   it("deletePage returns confirmation_required when confirm is not true and does not call DELETE", async () => {

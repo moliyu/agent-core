@@ -157,6 +157,9 @@ function createBridgeDomHarness(opts: {
 
   const href = opts.href || "http://localhost:3801/editor/page-1";
   const parsedUrl = new URL(href);
+  const events: string[] = [];
+  const scheduledTimeouts: Array<{ fn: () => void; ms: number }> = [];
+  const origWsSend = FakeWebSocket.prototype.send;
   const windowObj: Record<string, any> = {
     location: {
       href,
@@ -165,7 +168,9 @@ function createBridgeDomHarness(opts: {
       host: parsedUrl.host,
       hostname: parsedUrl.hostname,
       assign: () => {},
-      reload: () => {},
+      reload: () => {
+        events.push("location.reload");
+      },
     },
     history: {
       pushState: () => {},
@@ -173,11 +178,22 @@ function createBridgeDomHarness(opts: {
       back: () => {},
     },
     addEventListener: () => {},
-    WebSocket: FakeWebSocket,
+    WebSocket: class extends FakeWebSocket {
+      override send(raw: string) {
+        const parsed = JSON.parse(raw);
+        if (parsed.type === "rpc_result") {
+          events.push("ws.send:rpc_result");
+        }
+        origWsSend.call(this, raw);
+      }
+    },
     URL,
     document: documentObj,
     console: { error: () => {} },
-    setTimeout: () => 0,
+    setTimeout: (fn: () => void, ms = 0) => {
+      scheduledTimeouts.push({ fn, ms });
+      return scheduledTimeouts.length;
+    },
     setInterval: () => 0,
   };
   if (opts.ideSnapshotNodes) {
@@ -231,10 +247,31 @@ function createBridgeDomHarness(opts: {
     return state;
   };
 
-  return { body, sentMessages, sendRpc, dispatchDocEvent };
+  return { body, sentMessages, sendRpc, dispatchDocEvent, events, scheduledTimeouts };
 }
 
 describe("Studio Batch 2: Element Picker (bridge-script)", () => {
+  it("sends rpc_result before scheduling delayed window.location.reload on reload RPC", async () => {
+    const harness = createBridgeDomHarness({ slotId: "ide" });
+    await Promise.resolve(); // flush ws.onopen
+    harness.scheduledTimeouts.length = 0;
+
+    harness.sendRpc("rpc-reload-1", "reload");
+
+    const rpcResults = harness.sentMessages.filter(
+      (m) => m.type === "rpc_result" && m.id === "rpc-reload-1"
+    );
+    expect(rpcResults).toHaveLength(1);
+    expect(rpcResults[0]).toMatchObject({ ok: true, value: { reloaded: true } });
+    // 同步阶段已回包，尚未触发 location.reload
+    expect(harness.events).toEqual(["ws.send:rpc_result"]);
+
+    const reloadTimer = harness.scheduledTimeouts.find((t) => t.ms === 50);
+    expect(reloadTimer).toBeDefined();
+    reloadTimer!.fn();
+    expect(harness.events).toEqual(["ws.send:rpc_result", "location.reload"]);
+  });
+
   it("intercepts click in capture phase without firing target button, extracts CraftJS nodeId & componentName, and exits picker", async () => {
     const harness = createBridgeDomHarness({
       slotId: "ide",

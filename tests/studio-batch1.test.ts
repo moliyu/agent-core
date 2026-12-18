@@ -16,6 +16,7 @@ import {
 import {
   getStudioVisibleTools,
   STUDIO_BLOCKED_CDP_TOOLS,
+  STUDIO_MCP_INSTRUCTIONS,
 } from "../src/studio/mcp-http.js";
 import { EngineRegistry } from "../src/studio/runners/engine-registry.js";
 import { StudioServer } from "../src/studio/server.js";
@@ -95,6 +96,12 @@ describe("Studio Batch 1: MCP CDP tool filtering", () => {
       expect(names.has(toolName)).toBe(true);
     }
     expect(visible.length).toBe(25);
+  });
+
+  it("documents open_page({ name, reload: true }) in STUDIO_MCP_INSTRUCTIONS for canvas reload", () => {
+    expect(STUDIO_MCP_INSTRUCTIONS).toContain("open_page({ name, reload: true })");
+    expect(STUDIO_MCP_INSTRUCTIONS).toContain("evaluate_browser");
+    expect(STUDIO_MCP_INSTRUCTIONS).toContain("location.reload()");
   });
 
   it("rejects direct calls to blocked CDP tools on Studio /mcp with clear embedded-view guidance", async () => {

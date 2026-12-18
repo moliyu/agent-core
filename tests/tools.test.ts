@@ -665,4 +665,71 @@ describe("oasis-editor-tools tests", () => {
       openPageTool.execute(null as any, { name: "Demo" }, { workspace: fakeWorkspace })
     ).rejects.toThrow(/PageBridge/);
   });
+
+  // >100ms: openPageTool.execute 使用默认 300ms 重载轮询间隔，不修改产品默认行为
+  it("open_page schema defaults reload to false and forwards reload=true to openExistingPage", async () => {
+    const parsedDefault = openPageTool.parameters.parse({ name: "自动上传" });
+    expect(parsedDefault.reload).toBe(false);
+    const parsedReload = openPageTool.parameters.parse({ name: "自动上传", reload: true });
+    expect(parsedReload.reload).toBe(true);
+
+    const reloadFn = vi.fn(async () => {});
+    const pageBridge = {
+      targetId: "tab-reload-1",
+      targetUrl: "https://ide.example.com/",
+      reload: reloadFn,
+      evaluate: vi.fn(async (expr: string) => {
+        if (expr.includes("getAvailability")) {
+          return { href: "https://ide.example.com/", bridgeReady: true };
+        }
+        if (expr.includes("tz-page-root") && expr.includes("hasPageTree")) {
+          return {
+            stale: false,
+            sessionOk: true,
+            hasPageRoot: true,
+            pageName: "自动上传",
+            nodeCount: 4,
+            hasPageTree: true,
+          };
+        }
+        if (expr.includes("__AGENT_CORE_RELOAD_TOKEN__")) {
+          return true;
+        }
+        if (expr.includes("currentName")) {
+          return { currentName: "自动上传", nodeCount: 3 };
+        }
+        if (expr.includes("/lock?rid=")) {
+          return true;
+        }
+        return {};
+      }),
+      waitForFunction: vi.fn(async () => true),
+      callWindowMethod: vi.fn(async (path: string) => {
+        if (path.endsWith(".getAvailability")) {
+          return { ok: true, data: { available: true } };
+        }
+        if (path.endsWith(".getSnapshot")) {
+          return {
+            ok: true,
+            data: {
+              selectedNodeId: "ROOT",
+              serializedNodes: {
+                ROOT: { type: { resolvedName: "Page" }, props: {}, nodes: [] },
+              },
+            },
+          };
+        }
+        return { ok: true, data: {} };
+      }),
+    } as any;
+
+    const res = await openPageTool.execute(
+      null as any,
+      { name: "自动上传", device: "default", autoLock: false, reload: true },
+      { pageBridge }
+    );
+    expect(reloadFn).toHaveBeenCalledWith(true);
+    expect(res.reloaded).toBe(true);
+    expect(res.success).toBe(true);
+  });
 });
