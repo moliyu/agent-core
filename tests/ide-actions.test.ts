@@ -1253,4 +1253,210 @@ describe("confirm dialog handling in openExistingPage and openBlankCanvas", () =
       openExistingPage(bridge, { name: "断连页", pollIntervalMs: 5, timeoutMs: 2000 })
     ).rejects.toThrow(/WebSocket is not open/i);
   });
+
+  it("openExistingPage double-clicks inner .p-treenode-content instead of outer li[role=treeitem] in nested PrimeReact tree", async () => {
+    let outerDblClicks = 0;
+    let innerDblClicks = 0;
+    let pageLoaded = false;
+
+    const innerContent: any = {
+      tagName: "DIV",
+      className: "p-treenode-content",
+      innerText: "PageA",
+      textContent: "PageA",
+      getBoundingClientRect: () => ({ width: 180, height: 28 }),
+      scrollIntoView: vi.fn(),
+      matches: (sel: string) => sel === ".p-treenode-content",
+      querySelector: () => null,
+      dispatchEvent: vi.fn((ev: any) => {
+        if (ev?.type === "dblclick") {
+          innerDblClicks += 1;
+          pageLoaded = true;
+        }
+        return true;
+      }),
+    };
+
+    const outerTreeItem: any = {
+      tagName: "LI",
+      className: "p-treenode",
+      innerText: "PageA",
+      textContent: "PageA",
+      getBoundingClientRect: () => ({ width: 200, height: 30 }),
+      scrollIntoView: vi.fn(),
+      matches: (sel: string) => sel === '[role="treeitem"]',
+      querySelector: (sel: string) => (sel === ".p-treenode-content" ? innerContent : null),
+      dispatchEvent: vi.fn((ev: any) => {
+        if (ev?.type === "dblclick") {
+          outerDblClicks += 1;
+        }
+        return true;
+      }),
+    };
+
+    const treeContainer: any = {
+      getBoundingClientRect: () => ({ width: 260, height: 500 }),
+      querySelectorAll: (sel: string) => {
+        if (sel === "input") return [];
+        const parts = sel.split(",").map((s) => s.trim());
+        const out: any[] = [];
+        // 模拟真实 DOM 文档序：外层 li[role="treeitem"] 永远排在内层 .p-treenode-content 前面
+        if (parts.includes('[role="treeitem"]')) out.push(outerTreeItem);
+        if (parts.includes(".p-treenode-content")) out.push(innerContent);
+        return out;
+      },
+    };
+
+    const mockDocument = {
+      querySelectorAll: (sel: string) => {
+        if (sel.includes("PageList_wrapper") || sel.includes("pageTreeWrapper")) {
+          return [treeContainer];
+        }
+        return [];
+      },
+    };
+    const mockWindow = {
+      HTMLInputElement: { prototype: {} },
+    };
+    class MockMouseEvent {
+      type: string;
+      bubbles: boolean;
+      cancelable: boolean;
+      constructor(type: string, init?: { bubbles?: boolean; cancelable?: boolean }) {
+        this.type = type;
+        this.bubbles = Boolean(init?.bubbles);
+        this.cancelable = Boolean(init?.cancelable);
+      }
+    }
+
+    const bridge = createMockPageBridge({
+      onEvaluate: async (expr: string) => {
+        if (expr.includes("getAvailability")) {
+          return { href: "https://ide.example.com/", bridgeReady: true };
+        }
+        if (expr.includes("currentName")) {
+          return { currentName: "OtherPage", nodeCount: 4 };
+        }
+        if (expr.includes("hasPageTree")) {
+          return true;
+        }
+        if (expr.includes('new MouseEvent("dblclick"')) {
+          const fn = new Function("window", "document", "MouseEvent", `return (${expr});`);
+          return await fn(mockWindow, mockDocument, MockMouseEvent);
+        }
+        if (expr.includes("acceptLabelRe")) {
+          return { found: false, clicked: false };
+        }
+        if (expr.includes("matched:") && expr.includes("serializedNodes")) {
+          return { matched: pageLoaded, nodeCount: pageLoaded ? 12 : 4 };
+        }
+        if (expr.includes("hiddenNodes")) {
+          return { snapshotAvailable: true, nodeCount: 12, hiddenNodes: [] };
+        }
+        if (expr.includes("/lock?rid=")) {
+          return true;
+        }
+        return {};
+      },
+    });
+
+    const res = await openExistingPage(bridge, {
+      name: "PageA",
+      pollIntervalMs: 5,
+      timeoutMs: 80,
+      autoLock: false,
+    });
+
+    expect(res.success).toBe(true);
+    expect(res.name).toBe("PageA");
+    expect(res.nodeCount).toBe(12);
+    expect(innerDblClicks).toBe(1);
+    expect(outerDblClicks).toBe(0);
+  });
+
+  it("openExistingPage falls back to [role=treeitem] when .p-treenode-content is absent and drills down if child exists", async () => {
+    let fallbackDblClicks = 0;
+    let pageLoaded = false;
+
+    const fallbackItem: any = {
+      tagName: "LI",
+      innerText: "FallbackPage",
+      getBoundingClientRect: () => ({ width: 200, height: 30 }),
+      scrollIntoView: vi.fn(),
+      matches: () => false,
+      querySelector: () => null,
+      dispatchEvent: vi.fn((ev: any) => {
+        if (ev?.type === "dblclick") {
+          fallbackDblClicks += 1;
+          pageLoaded = true;
+        }
+        return true;
+      }),
+    };
+
+    const treeContainer: any = {
+      getBoundingClientRect: () => ({ width: 260, height: 500 }),
+      querySelectorAll: (sel: string) => {
+        if (sel === "input") return [];
+        if (sel === ".p-treenode-content") return [];
+        if (sel.includes('[role="treeitem"]')) return [fallbackItem];
+        return [];
+      },
+    };
+
+    const mockDocument = {
+      querySelectorAll: (sel: string) => {
+        if (sel.includes("PageList_wrapper") || sel.includes("pageTreeWrapper")) {
+          return [treeContainer];
+        }
+        return [];
+      },
+    };
+    const mockWindow = { HTMLInputElement: { prototype: {} } };
+    class MockMouseEvent {
+      type: string;
+      constructor(type: string) {
+        this.type = type;
+      }
+    }
+
+    const bridge = createMockPageBridge({
+      onEvaluate: async (expr: string) => {
+        if (expr.includes("getAvailability")) {
+          return { href: "https://ide.example.com/", bridgeReady: true };
+        }
+        if (expr.includes("currentName")) {
+          return { currentName: "OtherPage", nodeCount: 4 };
+        }
+        if (expr.includes("hasPageTree")) {
+          return true;
+        }
+        if (expr.includes('new MouseEvent("dblclick"')) {
+          const fn = new Function("window", "document", "MouseEvent", `return (${expr});`);
+          return await fn(mockWindow, mockDocument, MockMouseEvent);
+        }
+        if (expr.includes("acceptLabelRe")) {
+          return { found: false, clicked: false };
+        }
+        if (expr.includes("matched:") && expr.includes("serializedNodes")) {
+          return { matched: pageLoaded, nodeCount: pageLoaded ? 6 : 4 };
+        }
+        if (expr.includes("hiddenNodes")) {
+          return { snapshotAvailable: true, nodeCount: 6, hiddenNodes: [] };
+        }
+        return {};
+      },
+    });
+
+    const res = await openExistingPage(bridge, {
+      name: "FallbackPage",
+      pollIntervalMs: 5,
+      timeoutMs: 80,
+      autoLock: false,
+    });
+
+    expect(res.success).toBe(true);
+    expect(res.name).toBe("FallbackPage");
+    expect(fallbackDblClicks).toBe(1);
+  });
 });

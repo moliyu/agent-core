@@ -1741,9 +1741,13 @@ export async function openExistingPage(
       await new Promise((r) => setTimeout(r, 450));
     }
 
-    const candidates = Array.from(
-      treeContainer.querySelectorAll('.p-treenode-content, [role="treeitem"]')
+    const contentCandidates = Array.from(
+      treeContainer.querySelectorAll(".p-treenode-content")
     ).filter(isVisible);
+    const candidates =
+      contentCandidates.length > 0
+        ? contentCandidates
+        : Array.from(treeContainer.querySelectorAll('[role="treeitem"]')).filter(isVisible);
 
     const exact = candidates.find((el) => {
       const txt = norm(el.innerText);
@@ -1755,10 +1759,17 @@ export async function openExistingPage(
       return { ok: false, reason: "在页面列表中未找到页面「" + target + "」" };
     }
 
-    partial.scrollIntoView({ block: "center", inline: "nearest" });
-    partial.dispatchEvent(new MouseEvent("dblclick", { bubbles: true, cancelable: true }));
+    const dblClickTarget =
+      (typeof partial.matches === "function" && partial.matches(".p-treenode-content")
+        ? partial
+        : typeof partial.querySelector === "function"
+          ? partial.querySelector(".p-treenode-content")
+          : null) || partial;
 
-    return { ok: true, matched: norm(partial.innerText) };
+    dblClickTarget.scrollIntoView({ block: "center", inline: "nearest" });
+    dblClickTarget.dispatchEvent(new MouseEvent("dblclick", { bubbles: true, cancelable: true }));
+
+    return { ok: true, matched: norm(dblClickTarget.innerText) };
   })()`);
 
   if (!clickResult.ok) {
