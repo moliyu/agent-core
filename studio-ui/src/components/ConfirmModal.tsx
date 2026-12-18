@@ -1,4 +1,5 @@
 import React, { useEffect } from "react";
+import { isImeKeyEvent } from "../ime";
 
 export interface ConfirmModalProps {
   open: boolean;
@@ -24,6 +25,7 @@ export function ConfirmModal({
   useEffect(() => {
     if (!open) return;
     const onKey = (e: KeyboardEvent) => {
+      if (isImeKeyEvent(e)) return;
       if (e.key === "Escape") onCancel();
     };
     window.addEventListener("keydown", onKey);
