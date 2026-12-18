@@ -1,4 +1,5 @@
 import React, { useEffect } from "react";
+import { isImeKeyEvent } from "../ime";
 import type { EnvFormDraft, StudioEnvironment } from "../types";
 
 export interface EnvModalProps {
@@ -35,6 +36,7 @@ export function EnvModal({
   useEffect(() => {
     if (!open) return;
     const onKey = (e: KeyboardEvent) => {
+      if (isImeKeyEvent(e)) return;
       if (e.key === "Escape") {
         onClose();
       }

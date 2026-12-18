@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
+import { isImeKeyEvent } from "../ime";
 import type { WorkspaceSkill } from "../types";
 
 export interface SkillsModalProps {
@@ -50,6 +51,7 @@ export function SkillsModal({
   useEffect(() => {
     if (!open) return;
     const onKey = (e: KeyboardEvent) => {
+      if (isImeKeyEvent(e)) return;
       if (e.key === "Escape") {
         onClose();
       }

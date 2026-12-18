@@ -1,5 +1,32 @@
 import React, { useEffect, useRef, useState } from "react";
+import {
+  createImeCompositionGuard,
+  type ImeCompositionGuard,
+  type ImeKeyEventLike,
+} from "../ime";
 import type { StudioSlotId, StudioSlotSnapshot } from "../types";
+
+export interface PreviewUrlKeyDownContext {
+  imeGuard: ImeCompositionGuard;
+  onSubmit: () => void;
+  onCancel: () => void;
+}
+
+export function handlePreviewUrlKeyDown(
+  e: ImeKeyEventLike & { preventDefault: () => void },
+  ctx: PreviewUrlKeyDownContext
+): void {
+  if (ctx.imeGuard.isImeEvent(e)) {
+    return;
+  }
+  if (e.key === "Enter") {
+    e.preventDefault();
+    ctx.onSubmit();
+  } else if (e.key === "Escape") {
+    e.preventDefault();
+    ctx.onCancel();
+  }
+}
 
 export interface PreviewPaneProps {
   activeSlot: StudioSlotId;
@@ -43,6 +70,7 @@ export function PreviewPane({
   const [urlInputValue, setUrlInputValue] = useState(activeDisplayPath);
   const [urlInputFocused, setUrlInputFocused] = useState(false);
   const skipBlurResetRef = useRef(false);
+  const imeGuardRef = useRef<ImeCompositionGuard>(createImeCompositionGuard());
 
   useEffect(() => {
     if (!urlInputFocused) {
@@ -95,6 +123,7 @@ export function PreviewPane({
           value={urlInputValue}
           onFocus={() => setUrlInputFocused(true)}
           onBlur={() => {
+            imeGuardRef.current.reset();
             setUrlInputFocused(false);
             if (skipBlurResetRef.current) {
               skipBlurResetRef.current = false;
@@ -103,23 +132,28 @@ export function PreviewPane({
             }
           }}
           onChange={(e) => setUrlInputValue(e.target.value)}
+          onCompositionStart={() => imeGuardRef.current.onCompositionStart()}
+          onCompositionEnd={() => imeGuardRef.current.onCompositionEnd()}
           onKeyDown={(e) => {
-            if (e.key === "Enter") {
-              e.preventDefault();
-              skipBlurResetRef.current = true;
-              setUrlInputFocused(false);
-              void onNavigateUrl(urlInputValue).then((nextUrl) => {
-                if (typeof nextUrl === "string" && nextUrl) {
-                  setUrlInputValue(nextUrl);
-                }
-              });
-              e.currentTarget.blur();
-            } else if (e.key === "Escape") {
-              e.preventDefault();
-              setUrlInputFocused(false);
-              setUrlInputValue(activeDisplayPath);
-              e.currentTarget.blur();
-            }
+            const inputEl = e.currentTarget;
+            handlePreviewUrlKeyDown(e, {
+              imeGuard: imeGuardRef.current,
+              onSubmit: () => {
+                skipBlurResetRef.current = true;
+                setUrlInputFocused(false);
+                void onNavigateUrl(urlInputValue).then((nextUrl) => {
+                  if (typeof nextUrl === "string" && nextUrl) {
+                    setUrlInputValue(nextUrl);
+                  }
+                });
+                inputEl.blur();
+              },
+              onCancel: () => {
+                setUrlInputFocused(false);
+                setUrlInputValue(activeDisplayPath);
+                inputEl.blur();
+              },
+            });
           }}
         />
 

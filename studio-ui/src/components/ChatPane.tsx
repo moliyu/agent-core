@@ -1,4 +1,10 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
+import {
+  createImeCompositionGuard,
+  isImeKeyEvent,
+  type ImeCompositionGuard,
+  type ImeKeyEventLike,
+} from "../ime";
 import type {
   AgentEngineId,
   AgentProbeResult,
@@ -64,6 +70,52 @@ export function formatPickedElementChipLabel(el: PickedElementInfo): string {
     return `@${name} "${shortText}"`;
   }
   return `@${name}`;
+}
+
+export interface ChatComposerKeyDownContext {
+  imeGuard: ImeCompositionGuard;
+  showSlashMenu: boolean;
+  slashItemCount: number;
+  slashHighlightIdx: number;
+  onHighlightChange: (updater: (idx: number) => number) => void;
+  onDismissSlash: () => void;
+  onPickSlash: (index: number) => void;
+  onSend: () => void;
+}
+
+export function handleChatComposerKeyDown(
+  e: ImeKeyEventLike & { shiftKey?: boolean; preventDefault: () => void },
+  ctx: ChatComposerKeyDownContext
+): void {
+  if (ctx.imeGuard.isImeEvent(e)) {
+    return;
+  }
+  if (ctx.showSlashMenu) {
+    if (e.key === "ArrowDown") {
+      e.preventDefault();
+      ctx.onHighlightChange((idx) => (idx + 1) % ctx.slashItemCount);
+      return;
+    }
+    if (e.key === "ArrowUp") {
+      e.preventDefault();
+      ctx.onHighlightChange((idx) => (idx - 1 + ctx.slashItemCount) % ctx.slashItemCount);
+      return;
+    }
+    if (e.key === "Escape") {
+      e.preventDefault();
+      ctx.onDismissSlash();
+      return;
+    }
+    if ((e.key === "Tab" || (e.key === "Enter" && !e.shiftKey)) && ctx.slashItemCount > 0) {
+      e.preventDefault();
+      ctx.onPickSlash(ctx.slashHighlightIdx);
+      return;
+    }
+  }
+  if (e.key === "Enter" && !e.shiftKey) {
+    e.preventDefault();
+    ctx.onSend();
+  }
 }
 
 export interface ChatPaneProps {
@@ -157,6 +209,7 @@ export function ChatPane({
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const imeGuardRef = useRef<ImeCompositionGuard>(createImeCompositionGuard());
   const [slashDismissed, setSlashDismissed] = useState(false);
   const [slashHighlightIdx, setSlashHighlightIdx] = useState(0);
 
@@ -242,6 +295,7 @@ export function ChatPane({
   useEffect(() => {
     if (!showSessionMenu) return;
     const onKey = (e: KeyboardEvent) => {
+      if (isImeKeyEvent(e)) return;
       if (e.key === "Escape") onCloseSessionMenu();
     };
     const onClickOutside = (e: MouseEvent) => {
@@ -662,37 +716,24 @@ export function ChatPane({
           value={promptInput}
           onChange={(e) => onPromptChange(e.target.value)}
           onPaste={handlePaste}
-          onKeyDown={(e) => {
-            if (showSlashMenu) {
-              if (e.key === "ArrowDown") {
-                e.preventDefault();
-                setSlashHighlightIdx((idx) => (idx + 1) % filteredSlashItems.length);
-                return;
-              }
-              if (e.key === "ArrowUp") {
-                e.preventDefault();
-                setSlashHighlightIdx(
-                  (idx) => (idx - 1 + filteredSlashItems.length) % filteredSlashItems.length
-                );
-                return;
-              }
-              if (e.key === "Escape") {
-                e.preventDefault();
-                setSlashDismissed(true);
-                return;
-              }
-              if ((e.key === "Tab" || (e.key === "Enter" && !e.shiftKey)) && filteredSlashItems.length > 0) {
-                e.preventDefault();
-                const picked = filteredSlashItems[slashHighlightIdx] || filteredSlashItems[0];
-                executeSlashItem(picked);
-                return;
-              }
-            }
-            if (e.key === "Enter" && !e.shiftKey) {
-              e.preventDefault();
-              onSend();
-            }
-          }}
+          onCompositionStart={() => imeGuardRef.current.onCompositionStart()}
+          onCompositionEnd={() => imeGuardRef.current.onCompositionEnd()}
+          onBlur={() => imeGuardRef.current.reset()}
+          onKeyDown={(e) =>
+            handleChatComposerKeyDown(e, {
+              imeGuard: imeGuardRef.current,
+              showSlashMenu,
+              slashItemCount: filteredSlashItems.length,
+              slashHighlightIdx,
+              onHighlightChange: setSlashHighlightIdx,
+              onDismissSlash: () => setSlashDismissed(true),
+              onPickSlash: (idx) => {
+                const picked = filteredSlashItems[idx] || filteredSlashItems[0];
+                if (picked) executeSlashItem(picked);
+              },
+              onSend,
+            })
+          }
         />
 
         {customModelMode && (
