@@ -1363,3 +1363,15 @@ textarea:focus-visible {
   border-radius: var(--radius-sm);
   padding: 6px 8px;
 }
+
+.studio-auth-banner {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  padding: 8px 16px;
+  background: var(--danger-subtle);
+  border-bottom: 1px solid var(--danger-fg);
+  color: var(--fg-default);
+  font-size: 13px;
+}

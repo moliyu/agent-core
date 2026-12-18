@@ -75,6 +75,7 @@ export interface StudioStartResult {
   appProxyUrl: string;
   mcpUrl: string;
   mcpToken: string;
+  authToken: string;
   workspaceDir: string;
   envStorePath: string;
   sessionsDir: string;
@@ -177,6 +178,94 @@ export function isAllowedLocalHostHeader(hostHeader: string | undefined): boolea
     hostname === "::1" ||
     hostname.endsWith(".localhost")
   );
+}
+
+export function timingSafeTokenEqual(provided: string, expected: string): boolean {
+  if (!provided || !expected) return false;
+  const a = Buffer.from(provided, "utf-8");
+  const b = Buffer.from(expected, "utf-8");
+  if (a.length !== b.length) return false;
+  return crypto.timingSafeEqual(a, b);
+}
+
+export function isJsonContentType(header: string | string[] | undefined): boolean {
+  const raw = Array.isArray(header) ? header[0] : header;
+  if (typeof raw !== "string") return false;
+  const mediaType = raw.split(";")[0].trim().toLowerCase();
+  return mediaType === "application/json";
+}
+
+function hasRequestBody(req: http.IncomingMessage): boolean {
+  const contentLength = req.headers["content-length"];
+  if (contentLength !== undefined) {
+    const val = Array.isArray(contentLength) ? contentLength[0] : contentLength;
+    const parsed = Number(String(val).trim());
+    if (!Number.isFinite(parsed) || parsed > 0) return true;
+  }
+  if (req.headers["transfer-encoding"] !== undefined) {
+    return true;
+  }
+  return false;
+}
+
+export function isAllowedStudioOrigin(
+  req: http.IncomingMessage,
+  listenHost: string,
+  boundPort: number
+): { ok: true } | { ok: false; reason: string } {
+  const secFetchSiteRaw = req.headers["sec-fetch-site"];
+  const secFetchSite = (
+    Array.isArray(secFetchSiteRaw) ? secFetchSiteRaw[0] : secFetchSiteRaw || ""
+  )
+    .trim()
+    .toLowerCase();
+  if (secFetchSite === "cross-site") {
+    return { ok: false, reason: "Forbidden: cross-site request blocked" };
+  }
+
+  if (req.headers.origin !== undefined) {
+    const originRaw = (
+      Array.isArray(req.headers.origin) ? req.headers.origin[0] : req.headers.origin
+    ).trim();
+    if (!originRaw || originRaw.toLowerCase() === "null") {
+      return { ok: false, reason: "Forbidden: untrusted Origin header" };
+    }
+    let parsedOrigin: URL;
+    try {
+      parsedOrigin = new URL(originRaw);
+    } catch {
+      return { ok: false, reason: "Forbidden: invalid Origin header" };
+    }
+    const normalized = parsedOrigin.origin.toLowerCase();
+    if (isLoopbackHost(listenHost)) {
+      const allowed = new Set([
+        `http://127.0.0.1:${boundPort}`,
+        `http://localhost:${boundPort}`,
+        `http://[::1]:${boundPort}`,
+      ]);
+      if (!allowed.has(normalized)) {
+        return { ok: false, reason: "Forbidden: untrusted Origin header" };
+      }
+    } else {
+      const reqHost = (req.headers.host || "").trim().toLowerCase();
+      if (!reqHost) {
+        return { ok: false, reason: "Forbidden: missing Host header for Origin check" };
+      }
+      if (normalized !== `http://${reqHost}` && normalized !== `https://${reqHost}`) {
+        return { ok: false, reason: "Forbidden: untrusted Origin header" };
+      }
+    }
+  }
+
+  return { ok: true };
+}
+
+export function injectStudioTokenMeta(html: string, token: string): string {
+  const metaTag = `<meta name="oasis-studio-token" content="${token}" />`;
+  if (/<\/head>/i.test(html)) {
+    return html.replace(/<\/head>/i, `    ${metaTag}\n  </head>`);
+  }
+  return `${metaTag}\n${html}`;
 }
 
 async function findAvailablePort(
@@ -288,13 +377,32 @@ function sanitizeAttachments(raw: unknown): AttachmentRef[] {
       path: filePath,
       mimeType,
       size,
-      url: typeof obj.url === "string" && obj.url.trim() ? obj.url.trim() : `/api/attachments/${id}`,
+      url: `/api/attachments/${id}`,
     });
   }
   return out;
 }
 
-async function readJsonBody(req: http.IncomingMessage, maxBytes = 2 * 1024 * 1024): Promise<any> {
+async function readJsonBody(
+  req: http.IncomingMessage,
+  maxBytes = 2 * 1024 * 1024,
+  opts?: { allowEmptyWithoutContentType?: boolean }
+): Promise<any> {
+  const hasCt = req.headers["content-type"] !== undefined;
+  if (hasCt) {
+    if (!isJsonContentType(req.headers["content-type"])) {
+      const err: any = new Error("Unsupported Media Type: Content-Type must be application/json");
+      err.statusCode = 415;
+      throw err;
+    }
+  } else if (!hasRequestBody(req) && opts?.allowEmptyWithoutContentType) {
+    return {};
+  } else {
+    const err: any = new Error("Unsupported Media Type: Content-Type must be application/json");
+    err.statusCode = 415;
+    throw err;
+  }
+
   const chunks: Buffer[] = [];
   let total = 0;
   for await (const chunk of req) {
@@ -325,6 +433,7 @@ export class StudioServer {
   private readonly host: string;
   private readonly workspaceDir: string;
   private readonly staticUiDir: string;
+  private readonly authToken: string;
   private readonly mcpToken: string;
   private readonly engineRegistry: EngineRegistry;
   private readonly envStore: StudioEnvironmentStore;
@@ -376,7 +485,8 @@ export class StudioServer {
     this.appUrl = activeEnv?.appUrl ?? startupAppUrl;
     this.staticUiDir =
       options.staticUiDir || path.resolve(__dirname, "..", "studio-ui");
-    this.mcpToken = crypto.randomBytes(24).toString("hex");
+    this.authToken = crypto.randomBytes(32).toString("hex");
+    this.mcpToken = crypto.randomBytes(32).toString("hex");
 
     if (options.engineRegistry) {
       this.engineRegistry = options.engineRegistry;
@@ -453,6 +563,7 @@ export class StudioServer {
     this.mcpHandler = new StudioMcpHttpHandler({
       workspaceDir: this.workspaceDir,
       mcpToken: this.mcpToken,
+      authToken: this.authToken,
       bridgeHub: this.bridgeHub,
       approvalGate: this.approvalGate,
       getActiveSessionId: () => this.activeTurn?.sessionId || this.sessionId,
@@ -502,6 +613,24 @@ export class StudioServer {
       if (reqUrl.pathname === "/ws/ui") {
         if (isLoopbackHost(this.host) && !isAllowedLocalHostHeader(req.headers.host)) {
           socket.write("HTTP/1.1 403 Forbidden\r\n\r\n");
+          socket.destroy();
+          return;
+        }
+        const originCheck = isAllowedStudioOrigin(req, this.host, this.boundPort);
+        if (!originCheck.ok) {
+          socket.write("HTTP/1.1 403 Forbidden\r\n\r\n");
+          socket.destroy();
+          return;
+        }
+        const headerToken = Array.isArray(req.headers["x-studio-token"])
+          ? req.headers["x-studio-token"][0]
+          : req.headers["x-studio-token"] || "";
+        const queryToken = reqUrl.searchParams.get("token") || "";
+        if (
+          !timingSafeTokenEqual(headerToken.trim(), this.authToken) &&
+          !timingSafeTokenEqual(queryToken.trim(), this.authToken)
+        ) {
+          socket.write("HTTP/1.1 401 Unauthorized\r\n\r\n");
           socket.destroy();
           return;
         }
@@ -582,6 +711,7 @@ export class StudioServer {
       appProxyUrl: `http://localhost:${this.boundAppPort}`,
       mcpUrl: `http://127.0.0.1:${this.boundPort}/mcp`,
       mcpToken: this.mcpToken,
+      authToken: this.authToken,
       workspaceDir: this.workspaceDir,
       envStorePath: this.envStore.storagePath,
       sessionsDir: this.sessionStore.sessionsDir,
@@ -630,6 +760,10 @@ export class StudioServer {
       appSlot.token = appToken;
       appSlot.proxyPort = this.boundAppPort;
     }
+  }
+
+  public getAuthToken(): string {
+    return this.authToken;
   }
 
   public getBridgeHub(): StudioBridgeHub {
@@ -830,12 +964,28 @@ export class StudioServer {
 
     // 1. 内置 Streamable HTTP MCP 端点
     if (pathname === "/mcp") {
+      const originCheck = isAllowedStudioOrigin(req, this.host, this.boundPort);
+      if (!originCheck.ok) {
+        sendJson(res, 403, { error: originCheck.reason });
+        return;
+      }
+      if (!this.mcpHandler.isAuthorizedRequest(req)) {
+        sendJson(res, 401, { error: "Unauthorized: invalid Studio MCP token" });
+        return;
+      }
+      if (method === "POST" && !isJsonContentType(req.headers["content-type"])) {
+        sendJson(res, 415, {
+          error: "Unsupported Media Type: Content-Type must be application/json",
+        });
+        return;
+      }
       try {
         const parsedBody = method === "POST" ? await readJsonBody(req) : undefined;
         await this.mcpHandler.handleRequest(req, res, parsedBody);
       } catch (err: any) {
         if (!res.headersSent) {
-          sendJson(res, 500, { error: err?.message || String(err) });
+          const status = typeof err?.statusCode === "number" ? err.statusCode : 500;
+          sendJson(res, status, { error: err?.message || String(err) });
         }
       }
       return;
@@ -843,6 +993,40 @@ export class StudioServer {
 
     // 2. Studio REST API
     if (pathname.startsWith("/api/")) {
+      const originCheck = isAllowedStudioOrigin(req, this.host, this.boundPort);
+      if (!originCheck.ok) {
+        sendJson(res, 403, { error: originCheck.reason });
+        return;
+      }
+
+      const allowQueryToken =
+        method === "GET" &&
+        (pathname === "/api/events" ||
+          pathname === "/api/chat/events" ||
+          /^\/api\/attachments\/[^/]+$/.test(pathname));
+      const headerTokenRaw = Array.isArray(req.headers["x-studio-token"])
+        ? req.headers["x-studio-token"][0]
+        : req.headers["x-studio-token"] || "";
+      const headerOk = timingSafeTokenEqual(headerTokenRaw.trim(), this.authToken);
+      const queryOk =
+        allowQueryToken &&
+        timingSafeTokenEqual((reqUrl.searchParams.get("token") || "").trim(), this.authToken);
+      if (!headerOk && !queryOk) {
+        sendJson(res, 401, { error: "Unauthorized: invalid or missing X-Studio-Token" });
+        return;
+      }
+
+      if (
+        (method === "POST" || method === "PUT" || method === "PATCH" || method === "DELETE") &&
+        (req.headers["content-type"] !== undefined || hasRequestBody(req)) &&
+        !isJsonContentType(req.headers["content-type"])
+      ) {
+        sendJson(res, 415, {
+          error: "Unsupported Media Type: Content-Type must be application/json",
+        });
+        return;
+      }
+
       await this.handleApiRequest(method, pathname, reqUrl, req, res);
       return;
     }
@@ -889,8 +1073,8 @@ export class StudioServer {
       }
 
       if (method === "POST" && pathname === "/api/skills") {
+        const body = await readJsonBody(req);
         try {
-          const body = await readJsonBody(req);
           const created = this.skillStore.createSkill({
             id: body.id,
             name: body.name,
@@ -909,8 +1093,8 @@ export class StudioServer {
       }
 
       if (method === "POST" && pathname === "/api/skills/import-path") {
+        const body = await readJsonBody(req);
         try {
-          const body = await readJsonBody(req);
           const result = this.skillStore.importFromPath(
             typeof body.sourcePath === "string" ? body.sourcePath : "",
             Boolean(body.overwrite)
@@ -926,8 +1110,8 @@ export class StudioServer {
       }
 
       if (method === "POST" && pathname === "/api/skills/import-files") {
+        const body = await readJsonBody(req, MAX_ATTACHMENT_BODY_BYTES);
         try {
-          const body = await readJsonBody(req, MAX_ATTACHMENT_BODY_BYTES);
           const result = this.skillStore.importFromFiles(
             {
               skillId: typeof body.skillId === "string" ? body.skillId : undefined,
@@ -954,8 +1138,8 @@ export class StudioServer {
       if (skillItemMatch) {
         const skillId = decodeURIComponent(skillItemMatch[1]);
         if (method === "PUT") {
+          const body = await readJsonBody(req);
           try {
-            const body = await readJsonBody(req);
             const updated = this.skillStore.updateSkill(skillId, body.content);
             const skills = this.skillStore.listSkills();
             this.broadcastUi({ type: "skills_updated", skills });
@@ -1149,7 +1333,7 @@ export class StudioServer {
         return;
       }
 
-      if (method === "GET" && pathname === "/api/events") {
+      if (method === "GET" && (pathname === "/api/events" || pathname === "/api/chat/events")) {
         res.writeHead(200, {
           "Content-Type": "text/event-stream; charset=utf-8",
           "Cache-Control": "no-cache, no-transform",
@@ -1168,7 +1352,8 @@ export class StudioServer {
         try {
           body = await readJsonBody(req, MAX_ATTACHMENT_BODY_BYTES);
         } catch (err: any) {
-          const status = err?.statusCode === 413 ? 413 : 400;
+          const status =
+            err?.statusCode === 413 || err?.statusCode === 415 ? err.statusCode : 400;
           sendJson(res, status, { error: err?.message || "解析附件请求失败" });
           return;
         }
@@ -1246,7 +1431,9 @@ export class StudioServer {
       const slotPickerMatch = pathname.match(/^\/api\/slots\/(ide|app)\/picker$/);
       if (method === "POST" && slotPickerMatch) {
         const slotId = slotPickerMatch[1] as StudioSlotId;
-        const body = await readJsonBody(req).catch(() => ({}));
+        const body = await readJsonBody(req, 2 * 1024 * 1024, {
+          allowEmptyWithoutContentType: true,
+        });
         const active = Boolean(body.active);
         try {
           await this.bridgeHub.callSlot(
@@ -1384,7 +1571,9 @@ export class StudioServer {
       }
 
       if (method === "POST" && pathname === "/api/sessions/new") {
-        const body = await readJsonBody(req).catch(() => ({}));
+        const body = await readJsonBody(req, 2 * 1024 * 1024, {
+          allowEmptyWithoutContentType: true,
+        });
         const created = this.createAndActivateNewSession(
           typeof body.engine === "string" ? body.engine : undefined,
           typeof body.model === "string" ? body.model : undefined
@@ -1698,7 +1887,8 @@ export class StudioServer {
 
       sendJson(res, 404, { error: `未知 API 路由: ${method} ${pathname}` });
     } catch (err: any) {
-      sendJson(res, 500, { error: err?.message || String(err) });
+      const status = typeof err?.statusCode === "number" ? err.statusCode : 500;
+      sendJson(res, status, { error: err?.message || String(err) });
     }
   }
 
@@ -1720,9 +1910,19 @@ export class StudioServer {
 
     const ext = path.extname(filePath).toLowerCase();
     const contentType = MIME_TYPES[ext] || "application/octet-stream";
+    if (ext === ".html") {
+      const html = fs.readFileSync(filePath, "utf-8");
+      const injected = injectStudioTokenMeta(html, this.authToken);
+      res.writeHead(200, {
+        "Content-Type": contentType,
+        "Cache-Control": "no-store",
+      });
+      res.end(injected);
+      return;
+    }
     res.writeHead(200, {
       "Content-Type": contentType,
-      "Cache-Control": ext === ".html" ? "no-store" : "public, max-age=3600",
+      "Cache-Control": "public, max-age=3600",
     });
     fs.createReadStream(filePath).pipe(res);
   }

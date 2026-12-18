@@ -423,11 +423,12 @@ describe("Studio Batch 2: Image attachments & Codex --image passthrough", () => 
     });
     servers.push(server);
     const info = await server.start();
+    const authHeaders = { "X-Studio-Token": server.getAuthToken() };
 
     // 1. 非法 MIME 拒绝
     const badResp = await fetch(`${info.studioUrl}/api/attachments`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: { "Content-Type": "application/json", ...authHeaders },
       body: JSON.stringify({
         name: "evil.svg",
         mimeType: "image/svg+xml",
@@ -439,7 +440,7 @@ describe("Studio Batch 2: Image attachments & Codex --image passthrough", () => 
     // 2. 合法 PNG 上传落盘
     const okResp = await fetch(`${info.studioUrl}/api/attachments`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: { "Content-Type": "application/json", ...authHeaders },
       body: JSON.stringify({
         name: "demo-shot.png",
         mimeType: "image/png",
@@ -456,7 +457,7 @@ describe("Studio Batch 2: Image attachments & Codex --image passthrough", () => 
     expect(att.size).toBe(Buffer.from(TINY_PNG_BASE64, "base64").length);
 
     // 3. GET 回读缩略图内容一致
-    const getResp = await fetch(`${info.studioUrl}${att.url}`);
+    const getResp = await fetch(`${info.studioUrl}${att.url}`, { headers: authHeaders });
     expect(getResp.status).toBe(200);
     expect(getResp.headers.get("content-type")).toBe("image/png");
     const bytes = Buffer.from(await getResp.arrayBuffer());
@@ -553,10 +554,11 @@ describe("Studio Batch 2: Image attachments & Codex --image passthrough", () => 
     });
     servers.push(server);
     const info = await server.start();
+    const authHeaders = { "X-Studio-Token": server.getAuthToken() };
 
     const attResp = await fetch(`${info.studioUrl}/api/attachments`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: { "Content-Type": "application/json", ...authHeaders },
       body: JSON.stringify({
         name: "bug.png",
         mimeType: "image/png",
@@ -578,7 +580,7 @@ describe("Studio Batch 2: Image attachments & Codex --image passthrough", () => 
 
     const chatResp = await fetch(`${info.studioUrl}/api/chat`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: { "Content-Type": "application/json", ...authHeaders },
       body: JSON.stringify({
         prompt: "把这个表格改成紧凑样式",
         engine: "mock-codex",

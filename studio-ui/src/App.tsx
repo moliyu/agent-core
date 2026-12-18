@@ -5,6 +5,7 @@ import { EnvModal } from "./components/EnvModal";
 import { HeaderBar } from "./components/HeaderBar";
 import { PreviewPane } from "./components/PreviewPane";
 import { SkillsModal } from "./components/SkillsModal";
+import { appendStudioTokenToUrl, onStudioUnauthorized, studioFetch } from "./studioAuth";
 import type {
   AgentEngineId,
   AgentProbeResult,
@@ -54,8 +55,23 @@ function readFileAsBase64(file: File): Promise<string> {
   });
 }
 
+function withTokenizedAttachmentUrl(att: AttachmentRef): AttachmentRef {
+  if (!att?.url) return att;
+  return { ...att, url: appendStudioTokenToUrl(att.url) };
+}
+
+function withTokenizedMessages(list: ChatTurnMessage[]): ChatTurnMessage[] {
+  return list.map((msg) =>
+    Array.isArray(msg.attachments) && msg.attachments.length > 0
+      ? { ...msg, attachments: msg.attachments.map(withTokenizedAttachmentUrl) }
+      : msg
+  );
+}
+
 export function App() {
   const [studioState, setStudioState] = useState<StudioStatePayload | null>(null);
+  const [authExpired, setAuthExpired] = useState(false);
+  const authExpiredRef = useRef(false);
   const [showSettings, setShowSettings] = useState(false);
 
   // 环境管理 Modal
@@ -154,14 +170,26 @@ export function App() {
       }
     };
 
-    fetch("/api/state")
-      .then((r) => r.json())
-      .then((data: StudioStatePayload) => {
-        if (!closed) applyState(data);
+    const unsubscribeAuth = onStudioUnauthorized(() => {
+      authExpiredRef.current = true;
+      setAuthExpired(true);
+      if (reconnectTimer !== null) {
+        window.clearTimeout(reconnectTimer);
+        reconnectTimer = null;
+      }
+      try {
+        ws?.close();
+      } catch {}
+    });
+
+    studioFetch("/api/state")
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data: StudioStatePayload | null) => {
+        if (!closed && data) applyState(data);
       })
       .catch(() => {});
 
-    fetch("/api/skills")
+    studioFetch("/api/skills")
       .then((r) => (r.ok ? r.json() : null))
       .then((data: { skills?: WorkspaceSkill[]; skillsDir?: string } | null) => {
         if (closed || !data) return;
@@ -171,9 +199,9 @@ export function App() {
       .catch(() => {});
 
     const connectWs = () => {
-      if (closed) return;
+      if (closed || authExpiredRef.current) return;
       const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
-      ws = new WebSocket(`${proto}//${window.location.host}/ws/ui`);
+      ws = new WebSocket(appendStudioTokenToUrl(`${proto}//${window.location.host}/ws/ui`));
       ws.onmessage = (ev) => {
         let msg: any;
         try {
@@ -227,7 +255,7 @@ export function App() {
         }
       };
       ws.onclose = () => {
-        if (!closed) {
+        if (!closed && !authExpiredRef.current) {
           reconnectTimer = window.setTimeout(connectWs, 1200);
         }
       };
@@ -237,6 +265,7 @@ export function App() {
 
     return () => {
       closed = true;
+      unsubscribeAuth();
       if (reconnectTimer !== null) window.clearTimeout(reconnectTimer);
       try {
         ws?.close();
@@ -250,11 +279,13 @@ export function App() {
     if (!sid || loadedSessionIdRef.current === sid) return;
     loadedSessionIdRef.current = sid;
     let cancelled = false;
-    fetch(`/api/sessions/${encodeURIComponent(sid)}`)
+    studioFetch(`/api/sessions/${encodeURIComponent(sid)}`)
       .then((r) => (r.ok ? r.json() : null))
       .then((data: { session?: StudioSessionRecord } | null) => {
         if (cancelled || !data?.session) return;
-        setMessages(Array.isArray(data.session.messages) ? data.session.messages : []);
+        setMessages(
+          Array.isArray(data.session.messages) ? withTokenizedMessages(data.session.messages) : []
+        );
         if (data.session.engine) {
           setEngine(data.session.engine);
           if (data.session.model) {
@@ -342,7 +373,7 @@ export function App() {
     if (refreshingEngines) return;
     setRefreshingEngines(true);
     try {
-      const resp = await fetch("/api/engines/refresh", { method: "POST" });
+      const resp = await studioFetch("/api/engines/refresh", { method: "POST" });
       if (resp.ok) {
         const data = await resp.json();
         if (data?.state) setStudioState(data.state);
@@ -534,7 +565,7 @@ export function App() {
 
   const openSkillsModal = () => {
     setShowSkillsModal(true);
-    fetch("/api/skills")
+    studioFetch("/api/skills")
       .then((r) => (r.ok ? r.json() : null))
       .then((data: { skills?: WorkspaceSkill[]; skillsDir?: string } | null) => {
         if (!data) return;
@@ -569,7 +600,7 @@ export function App() {
 
   const handleActivateEnv = async (envId: string) => {
     if (!envId) return;
-    await fetch(`/api/environments/${encodeURIComponent(envId)}/activate`, {
+    await studioFetch(`/api/environments/${encodeURIComponent(envId)}/activate`, {
       method: "POST",
     });
   };
@@ -584,7 +615,7 @@ export function App() {
     setEnvSaving(true);
     try {
       if (envDraft.id) {
-        const resp = await fetch(`/api/environments/${encodeURIComponent(envDraft.id)}`, {
+        const resp = await studioFetch(`/api/environments/${encodeURIComponent(envDraft.id)}`, {
           method: "PUT",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
@@ -603,7 +634,7 @@ export function App() {
           await handleActivateEnv(envDraft.id);
         }
       } else {
-        const resp = await fetch("/api/environments", {
+        const resp = await studioFetch("/api/environments", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
@@ -639,7 +670,7 @@ export function App() {
   };
 
   const handleDuplicateEnv = async (env: StudioEnvironment) => {
-    const resp = await fetch("/api/environments", {
+    const resp = await studioFetch("/api/environments", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -665,7 +696,7 @@ export function App() {
   };
 
   const handleDeleteEnv = async (envId: string) => {
-    const resp = await fetch(`/api/environments/${encodeURIComponent(envId)}`, {
+    const resp = await studioFetch(`/api/environments/${encodeURIComponent(envId)}`, {
       method: "DELETE",
     });
     if (resp.ok) {
@@ -689,13 +720,13 @@ export function App() {
   };
 
   const handleSwitchSlot = async (slotId: StudioSlotId) => {
-    await fetch(`/api/slots/${slotId}/activate`, { method: "POST" });
+    await studioFetch(`/api/slots/${slotId}/activate`, { method: "POST" });
   };
 
   const handleTogglePicker = async () => {
     const nextActive = !pickerActiveBySlot[activeSlot];
     try {
-      const resp = await fetch(`/api/slots/${activeSlot}/picker`, {
+      const resp = await studioFetch(`/api/slots/${activeSlot}/picker`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ active: nextActive }),
@@ -710,7 +741,7 @@ export function App() {
 
   const handleBackSlot = async () => {
     try {
-      await fetch(`/api/slots/${activeSlot}/navigate`, {
+      await studioFetch(`/api/slots/${activeSlot}/navigate`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ action: "back" }),
@@ -721,7 +752,7 @@ export function App() {
   const handleReloadSlot = async () => {
     setMountedSlots((prev) => (prev[activeSlot] ? prev : { ...prev, [activeSlot]: true }));
     try {
-      const resp = await fetch(`/api/slots/${activeSlot}/navigate`, {
+      const resp = await studioFetch(`/api/slots/${activeSlot}/navigate`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ action: "reload" }),
@@ -747,7 +778,7 @@ export function App() {
     if (!trimmed) return activeDisplayPath;
     setMountedSlots((prev) => (prev[activeSlot] ? prev : { ...prev, [activeSlot]: true }));
     try {
-      const resp = await fetch(`/api/slots/${activeSlot}/navigate`, {
+      const resp = await studioFetch(`/api/slots/${activeSlot}/navigate`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ action: "goto", url: trimmed }),
@@ -774,7 +805,7 @@ export function App() {
       const uploaded: AttachmentRef[] = [];
       for (const file of files) {
         const dataBase64 = await readFileAsBase64(file);
-        const resp = await fetch("/api/attachments", {
+        const resp = await studioFetch("/api/attachments", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
@@ -788,7 +819,7 @@ export function App() {
           setAttachmentError(err.error || "图片上传失败");
           continue;
         }
-        const ref = (await resp.json()) as AttachmentRef;
+        const ref = withTokenizedAttachmentUrl((await resp.json()) as AttachmentRef);
         uploaded.push(ref);
       }
       if (uploaded.length > 0) {
@@ -836,7 +867,7 @@ export function App() {
       },
     ]);
 
-    const resp = await fetch("/api/chat/send", {
+    const resp = await studioFetch("/api/chat/send", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -860,12 +891,12 @@ export function App() {
   };
 
   const handleStop = async () => {
-    await fetch("/api/chat/stop", { method: "POST" });
+    await studioFetch("/api/chat/stop", { method: "POST" });
   };
 
   const handleReset = async () => {
     const effectiveModel = selectedModel.trim() || undefined;
-    const resp = await fetch("/api/sessions/new", {
+    const resp = await studioFetch("/api/sessions/new", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ engine, model: effectiveModel }),
@@ -886,7 +917,7 @@ export function App() {
     if (!targetId) return;
     setShowSessionMenu(false);
     if (targetId === studioState?.sessionId) return;
-    const resp = await fetch(`/api/sessions/${encodeURIComponent(targetId)}`);
+    const resp = await studioFetch(`/api/sessions/${encodeURIComponent(targetId)}`);
     if (!resp.ok) return;
     const data = (await resp.json().catch(() => null)) as {
       session?: StudioSessionRecord;
@@ -894,7 +925,9 @@ export function App() {
     if (!data?.session) return;
     loadedSessionIdRef.current = data.session.id;
     activeAssistantIdRef.current = null;
-    setMessages(Array.isArray(data.session.messages) ? data.session.messages : []);
+    setMessages(
+      Array.isArray(data.session.messages) ? withTokenizedMessages(data.session.messages) : []
+    );
     if (data.session.engine) {
       setEngine(data.session.engine);
       if (data.session.model) {
@@ -908,7 +941,7 @@ export function App() {
 
   const handleDeleteSession = async (targetId: string) => {
     if (!targetId) return;
-    const resp = await fetch(`/api/sessions/${encodeURIComponent(targetId)}`, {
+    const resp = await studioFetch(`/api/sessions/${encodeURIComponent(targetId)}`, {
       method: "DELETE",
     });
     if (!resp.ok) return;
@@ -918,16 +951,24 @@ export function App() {
     if (data?.activeSession && data.activeSession.id !== loadedSessionIdRef.current) {
       loadedSessionIdRef.current = data.activeSession.id;
       activeAssistantIdRef.current = null;
-      setMessages(Array.isArray(data.activeSession.messages) ? data.activeSession.messages : []);
+      setMessages(
+        Array.isArray(data.activeSession.messages)
+          ? withTokenizedMessages(data.activeSession.messages)
+          : []
+      );
     } else if (targetId === studioState?.sessionId && data?.activeSession) {
       loadedSessionIdRef.current = data.activeSession.id;
       activeAssistantIdRef.current = null;
-      setMessages(Array.isArray(data.activeSession.messages) ? data.activeSession.messages : []);
+      setMessages(
+        Array.isArray(data.activeSession.messages)
+          ? withTokenizedMessages(data.activeSession.messages)
+          : []
+      );
     }
   };
 
   const handleApproval = async (approvalId: string, approved: boolean) => {
-    await fetch(`/api/approvals/${encodeURIComponent(approvalId)}`, {
+    await studioFetch(`/api/approvals/${encodeURIComponent(approvalId)}`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -957,6 +998,19 @@ export function App() {
         onToggleSettings={() => setShowSettings((v) => !v)}
         onChangePermissionProfile={setPermissionProfile}
       />
+
+      {authExpired && (
+        <div className="studio-auth-banner" role="alert" data-testid="studio-auth-expired-banner">
+          <span>Studio 服务已重启，请刷新页面重新连接</span>
+          <button
+            type="button"
+            className="btn btn-sm btn-primary"
+            onClick={() => window.location.reload()}
+          >
+            刷新页面
+          </button>
+        </div>
+      )}
 
       <main className="workspace-split">
         <ChatPane

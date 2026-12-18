@@ -308,15 +308,16 @@ describe("StudioServer Skills REST API & Slash Skill Prompt Injection", () => {
     activeServers.push(server);
     const started = await server.start();
     const base = started.studioUrl;
+    const authHeaders = { "X-Studio-Token": server.getAuthToken() };
 
     // 1. GET /api/skills -> 空列表
-    const list1 = await fetch(`${base}/api/skills`).then((r) => r.json());
+    const list1 = await fetch(`${base}/api/skills`, { headers: authHeaders }).then((r) => r.json());
     expect(list1.skills).toEqual([]);
 
     // 2. POST /api/skills -> 创建
     const createResp = await fetch(`${base}/api/skills`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: { "Content-Type": "application/json", ...authHeaders },
       body: JSON.stringify({
         id: "demo-rule",
         description: "测试规则",
@@ -331,7 +332,7 @@ describe("StudioServer Skills REST API & Slash Skill Prompt Injection", () => {
     // 3. PUT /api/skills/:id -> 更新
     const putResp = await fetch(`${base}/api/skills/demo-rule`, {
       method: "PUT",
-      headers: { "Content-Type": "application/json" },
+      headers: { "Content-Type": "application/json", ...authHeaders },
       body: JSON.stringify({
         content: "---\nname: demo-rule\ndescription: 更新测试规则\n---\n\n请严格执行 V2 规则。\n",
       }),
@@ -343,7 +344,7 @@ describe("StudioServer Skills REST API & Slash Skill Prompt Injection", () => {
     // 4. POST /api/skills/import-path -> 本地导入
     const impPathResp = await fetch(`${base}/api/skills/import-path`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: { "Content-Type": "application/json", ...authHeaders },
       body: JSON.stringify({ sourcePath: externalDir, overwrite: false }),
     });
     expect(impPathResp.status).toBe(200);
@@ -353,7 +354,7 @@ describe("StudioServer Skills REST API & Slash Skill Prompt Injection", () => {
     // 5. POST /api/skills/import-files -> 上传导入
     const impFilesResp = await fetch(`${base}/api/skills/import-files`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: { "Content-Type": "application/json", ...authHeaders },
       body: JSON.stringify({
         files: [
           {
@@ -371,7 +372,7 @@ describe("StudioServer Skills REST API & Slash Skill Prompt Injection", () => {
     // 6. POST /api/chat/send 触发 /demo-rule -> runner 收到 <invoked_skill>，会话记录保留原样
     const sendResp = await fetch(`${base}/api/chat/send`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: { "Content-Type": "application/json", ...authHeaders },
       body: JSON.stringify({
         prompt: "/demo-rule 帮我检查页面",
         engine: "codex",
@@ -386,14 +387,19 @@ describe("StudioServer Skills REST API & Slash Skill Prompt Injection", () => {
     expect(capturedPrompt).toContain("请严格执行 V2 规则。");
     expect(capturedPrompt).toContain("/demo-rule 帮我检查页面");
 
-    const sessResp = await fetch(`${base}/api/sessions/${encodeURIComponent(sendData.sessionId)}`);
+    const sessResp = await fetch(`${base}/api/sessions/${encodeURIComponent(sendData.sessionId)}`, {
+      headers: authHeaders,
+    });
     const sessData = await sessResp.json();
     const userMsg = sessData.session.messages.find((m: any) => m.role === "user");
     expect(userMsg.text).toBe("/demo-rule 帮我检查页面");
     expect(userMsg.text).not.toContain("<invoked_skill");
 
     // 7. DELETE /api/skills/:id
-    const delResp = await fetch(`${base}/api/skills/upload-rule`, { method: "DELETE" });
+    const delResp = await fetch(`${base}/api/skills/upload-rule`, {
+      method: "DELETE",
+      headers: authHeaders,
+    });
     expect(delResp.status).toBe(200);
     const delData = await delResp.json();
     expect(delData.skills.map((s: any) => s.id).sort()).toEqual(["demo-rule", "legacy-rule"]);

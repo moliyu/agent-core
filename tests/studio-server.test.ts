@@ -117,7 +117,10 @@ describe("StudioServer integration", () => {
     const info = await server.start();
 
     // 1. /api/state
-    const stateResp = await fetch(`http://127.0.0.1:${info.port}/api/state`);
+    const authHeaders = { "X-Studio-Token": server.getAuthToken() };
+    const stateResp = await fetch(`http://127.0.0.1:${info.port}/api/state`, {
+      headers: authHeaders,
+    });
     expect(stateResp.status).toBe(200);
     const state = (await stateResp.json()) as any;
     expect(state.ideUrl).toBe("http://127.0.0.1:5173");
@@ -212,7 +215,9 @@ describe("StudioServer integration", () => {
     const info = await server.start();
     expect(info.host).toBe("0.0.0.0");
 
-    const resp = await fetch(`http://127.0.0.1:${info.port}/api/state`);
+    const resp = await fetch(`http://127.0.0.1:${info.port}/api/state`, {
+      headers: { "X-Studio-Token": server.getAuthToken() },
+    });
     expect(resp.status).toBe(200);
     const body = (await resp.json()) as any;
     expect(body.host).toBe("0.0.0.0");
@@ -232,16 +237,17 @@ describe("StudioServer integration", () => {
     servers.push(server);
     const info = await server.start();
     const base = `http://127.0.0.1:${info.port}`;
+    const authHeaders = { "X-Studio-Token": server.getAuthToken() };
 
     // 启动参数自动同步为默认环境
-    const list1 = (await (await fetch(`${base}/api/environments`)).json()) as any;
+    const list1 = (await (await fetch(`${base}/api/environments`, { headers: authHeaders })).json()) as any;
     expect(list1.environments).toHaveLength(1);
     expect(list1.environments[0].ideUrl).toBe("http://127.0.0.1:5173");
 
     // 新增 SIT 环境并激活
     const createResp = await fetch(`${base}/api/environments`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: { "Content-Type": "application/json", ...authHeaders },
       body: JSON.stringify({
         name: "SIT 环境",
         ideUrl: "https://sit-ide.example.com",
@@ -259,7 +265,7 @@ describe("StudioServer integration", () => {
     // 更新该环境
     const updateResp = await fetch(`${base}/api/environments/${created.environment.id}`, {
       method: "PUT",
-      headers: { "Content-Type": "application/json" },
+      headers: { "Content-Type": "application/json", ...authHeaders },
       body: JSON.stringify({
         name: "SIT 联调环境",
         ideUrl: "https://sit2-ide.example.com",
@@ -279,6 +285,7 @@ describe("StudioServer integration", () => {
     const defaultId = list1.environments[0].id;
     const actResp = await fetch(`${base}/api/environments/${defaultId}/activate`, {
       method: "POST",
+      headers: authHeaders,
     });
     expect(actResp.status).toBe(200);
     const actData = (await actResp.json()) as any;
@@ -286,6 +293,7 @@ describe("StudioServer integration", () => {
 
     const delResp = await fetch(`${base}/api/environments/${created.environment.id}`, {
       method: "DELETE",
+      headers: authHeaders,
     });
     expect(delResp.status).toBe(200);
     const delData = (await delResp.json()) as any;
@@ -354,14 +362,18 @@ describe("StudioServer integration", () => {
     servers.push(server);
     const info = await server.start();
     const base = `http://127.0.0.1:${info.port}`;
+    const authHeaders = { "X-Studio-Token": server.getAuthToken() };
 
-    const engResp = (await (await fetch(`${base}/api/engines?refresh=1`)).json()) as any;
+    const engResp = (await (await fetch(`${base}/api/engines?refresh=1`, { headers: authHeaders })).json()) as any;
     expect(engResp.engines).toHaveLength(1);
     expect(engResp.engines[0].id).toBe("agy");
     expect(engResp.engines[0].models.map((m: any) => m.id)).toContain("mock-model-a");
 
     // POST /api/engines/refresh 强制重新探测
-    const refreshResp = await fetch(`${base}/api/engines/refresh`, { method: "POST" });
+    const refreshResp = await fetch(`${base}/api/engines/refresh`, {
+      method: "POST",
+      headers: authHeaders,
+    });
     expect(refreshResp.status).toBe(200);
     const refreshData = (await refreshResp.json()) as any;
     expect(refreshData.ok).toBe(true);
@@ -370,14 +382,14 @@ describe("StudioServer integration", () => {
     );
 
     // GET /api/state?refresh=1 强制重新探测并返回最新 state
-    const stateRefreshResp = (await (await fetch(`${base}/api/state?refresh=1`)).json()) as any;
+    const stateRefreshResp = (await (await fetch(`${base}/api/state?refresh=1`, { headers: authHeaders })).json()) as any;
     expect(stateRefreshResp.engines[0].models.map((m: any) => m.id)).toContain(
       `mock-model-r${probeRound}`
     );
 
     const sendResp = await fetch(`${base}/api/chat/send`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: { "Content-Type": "application/json", ...authHeaders },
       body: JSON.stringify({
         prompt: "测试模型透传",
         engine: "agy",
@@ -443,7 +455,11 @@ describe("StudioServer integration", () => {
     expect(info1.envStorePath).toBe(envPath1);
     expect(fs.existsSync(expectedDefault)).toBe(true);
 
-    const state1 = (await (await fetch(`http://127.0.0.1:${info1.port}/api/state`)).json()) as any;
+    const state1 = (await (
+      await fetch(`http://127.0.0.1:${info1.port}/api/state`, {
+        headers: { "X-Studio-Token": defaultServer.getAuthToken() },
+      })
+    ).json()) as any;
     expect(state1.workspaceDir).toBe(expectedDefault);
 
     const customBase = fs.mkdtempSync(path.join(os.tmpdir(), "studio-cwd-test-"));

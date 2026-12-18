@@ -995,11 +995,15 @@ describe("StudioReverseProxy end-to-end HTTP & WS proxy", () => {
     cleanups.push(() => server.stop());
 
     const base = `http://127.0.0.1:${info.port}`;
+    const authHeaders = {
+      "Content-Type": "application/json",
+      "X-Studio-Token": server.getAuthToken(),
+    };
 
     // Disconnected bridge: goto falls back to iframe, back returns 409, invalid url returns 400
     const gotoDisc = await fetch(`${base}/api/slots/app/navigate`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: authHeaders,
       body: JSON.stringify({
         action: "goto",
         url: "https://sitsprint19.tranzvision.com.cn/app?ac=demoapp",
@@ -1016,14 +1020,14 @@ describe("StudioReverseProxy end-to-end HTTP & WS proxy", () => {
 
     const backDisc = await fetch(`${base}/api/slots/app/navigate`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: authHeaders,
       body: JSON.stringify({ action: "back" }),
     });
     expect(backDisc.status).toBe(409);
 
     const badGoto = await fetch(`${base}/api/slots/app/navigate`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: authHeaders,
       body: JSON.stringify({ action: "goto", url: "javascript:alert(1)" }),
     });
     expect(badGoto.status).toBe(400);
@@ -1054,7 +1058,7 @@ describe("StudioReverseProxy end-to-end HTTP & WS proxy", () => {
     // Connected bridge: goto, back, reload all route through bridge RPC
     const gotoConn = await fetch(`${base}/api/slots/app/navigate`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: authHeaders,
       body: JSON.stringify({ action: "goto", url: "/app?ac=demoapp" }),
     });
     expect(gotoConn.status).toBe(200);
@@ -1068,7 +1072,7 @@ describe("StudioReverseProxy end-to-end HTTP & WS proxy", () => {
 
     const backConn = await fetch(`${base}/api/slots/app/navigate`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: authHeaders,
       body: JSON.stringify({ action: "back" }),
     });
     expect(backConn.status).toBe(200);
@@ -1076,7 +1080,7 @@ describe("StudioReverseProxy end-to-end HTTP & WS proxy", () => {
 
     const reloadConn = await fetch(`${base}/api/slots/app/navigate`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: authHeaders,
       body: JSON.stringify({ action: "reload" }),
     });
     expect(reloadConn.status).toBe(200);

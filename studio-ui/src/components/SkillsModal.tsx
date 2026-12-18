@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
+import { studioFetch } from "../studioAuth";
 import type { WorkspaceSkill } from "../types";
 
 export interface SkillsModalProps {
@@ -92,7 +93,7 @@ export function SkillsModal({
     setNotice("");
     setBusy(true);
     try {
-      const resp = await fetch(`/api/skills/${encodeURIComponent(selectedSkill.id)}`, {
+      const resp = await studioFetch(`/api/skills/${encodeURIComponent(selectedSkill.id)}`, {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ content: editorContent }),
@@ -124,7 +125,7 @@ export function SkillsModal({
     setNotice("");
     setBusy(true);
     try {
-      const resp = await fetch("/api/skills", {
+      const resp = await studioFetch("/api/skills", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -164,7 +165,7 @@ export function SkillsModal({
     setNotice("");
     setBusy(true);
     try {
-      const resp = await fetch(`/api/skills/${encodeURIComponent(id)}`, {
+      const resp = await studioFetch(`/api/skills/${encodeURIComponent(id)}`, {
         method: "DELETE",
       });
       const data = await resp.json().catch(() => ({}));
@@ -205,7 +206,7 @@ export function SkillsModal({
     setNotice("");
     setBusy(true);
     try {
-      const resp = await fetch("/api/skills/import-path", {
+      const resp = await studioFetch("/api/skills/import-path", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -258,7 +259,7 @@ export function SkillsModal({
         setError("未读取到有效文件");
         return;
       }
-      const resp = await fetch("/api/skills/import-files", {
+      const resp = await studioFetch("/api/skills/import-files", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({

@@ -20,6 +20,7 @@ import type { StudioSlotId } from "./types.js";
 export interface StudioMcpHttpOptions {
   workspaceDir: string;
   mcpToken: string;
+  authToken?: string;
   bridgeHub: StudioBridgeHub;
   approvalGate: StudioApprovalGate;
   getActiveSessionId?: () => string | undefined;
@@ -325,17 +326,58 @@ export class StudioMcpHttpHandler {
     return server;
   }
 
+  public isAuthorizedRequest(req: http.IncomingMessage): boolean {
+    const timingSafeEqualStr = (provided: string, expected: string): boolean => {
+      if (!provided || !expected) return false;
+      const a = Buffer.from(provided, "utf-8");
+      const b = Buffer.from(expected, "utf-8");
+      if (a.length !== b.length) return false;
+      return crypto.timingSafeEqual(a, b);
+    };
+
+    const validTokens = [this.options.mcpToken];
+    if (this.options.authToken && this.options.authToken !== this.options.mcpToken) {
+      validTokens.push(this.options.authToken);
+    }
+
+    const authRaw = Array.isArray(req.headers.authorization)
+      ? req.headers.authorization[0]
+      : req.headers.authorization;
+    if (typeof authRaw === "string") {
+      const match = authRaw.trim().match(/^Bearer\s+(.+)$/i);
+      if (match) {
+        const bearer = match[1].trim();
+        if (validTokens.some((tok) => timingSafeEqualStr(bearer, tok))) {
+          return true;
+        }
+      }
+    }
+
+    const studioTokenRaw = Array.isArray(req.headers["x-studio-token"])
+      ? req.headers["x-studio-token"][0]
+      : req.headers["x-studio-token"];
+    if (typeof studioTokenRaw === "string") {
+      const token = studioTokenRaw.trim();
+      if (validTokens.some((tok) => timingSafeEqualStr(token, tok))) {
+        return true;
+      }
+    }
+
+    return false;
+  }
+
   public async handleRequest(
     req: http.IncomingMessage,
     res: http.ServerResponse,
     parsedBody?: unknown
   ): Promise<void> {
-    // 独立 Bearer Token 鉴权
-    const authHeader = String(req.headers.authorization || "");
-    const expected = `Bearer ${this.options.mcpToken}`;
-    if (authHeader !== expected) {
-      res.writeHead(401, { "Content-Type": "application/json; charset=utf-8" });
-      res.end(JSON.stringify({ error: "Unauthorized: invalid Studio MCP Bearer token" }));
+    // 独立 Bearer / X-Studio-Token 鉴权（timing-safe）
+    if (!this.isAuthorizedRequest(req)) {
+      res.writeHead(401, {
+        "Content-Type": "application/json; charset=utf-8",
+        "Cache-Control": "no-store",
+      });
+      res.end(JSON.stringify({ error: "Unauthorized: invalid Studio MCP token" }));
       return;
     }
 

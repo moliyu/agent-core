@@ -453,6 +453,7 @@ describe("StudioCookieJar", () => {
     // Clear IDE slot cookies via Studio API
     const clearResp = await fetch(`${info.studioUrl}/api/slots/ide/clear-cookies`, {
       method: "POST",
+      headers: { "X-Studio-Token": server.getAuthToken() },
     });
     expect(clearResp.status).toBe(200);
     const clearJson = (await clearResp.json()) as { ok: boolean; clearedCount: number };

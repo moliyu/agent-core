@@ -480,6 +480,7 @@ describe("Studio Batch 1: SessionStore persistence & StudioServer restart", () =
     servers.push(server1);
     const info1 = await server1.start();
     const base1 = `http://127.0.0.1:${info1.port}`;
+    const authHeaders1 = { "X-Studio-Token": server1.getAuthToken() };
 
     // 模拟 1 条控制台报错和 1 条失败接口，确认会注入给 runner
     server1.getBridgeHub().recordConsoleError("ide", { message: "TypeError: boom" });
@@ -491,7 +492,7 @@ describe("Studio Batch 1: SessionStore persistence & StudioServer restart", () =
 
     const send1 = await fetch(`${base1}/api/chat/send`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: { "Content-Type": "application/json", ...authHeaders1 },
       body: JSON.stringify({ prompt: "帮我看下当前页面报错", engine: "mock", model: "m1" }),
     });
     expect(send1.status).toBe(202);
@@ -507,7 +508,9 @@ describe("Studio Batch 1: SessionStore persistence & StudioServer restart", () =
     expect(received1[0].prompt).toContain("帮我看下当前页面报错");
 
     // 持久化与 GET /api/sessions/:id 中只保存用户原始提问，不含 <studio_context>
-    const loaded1 = (await (await fetch(`${base1}/api/sessions/${firstSessionId}`)).json()) as any;
+    const loaded1 = (await (
+      await fetch(`${base1}/api/sessions/${firstSessionId}`, { headers: authHeaders1 })
+    ).json()) as any;
     expect(loaded1.session.title).toBe("帮我看下当前页面报错");
     expect(loaded1.session.messages).toHaveLength(2);
     expect(loaded1.session.messages[0].text).toBe("帮我看下当前页面报错");
@@ -534,9 +537,10 @@ describe("Studio Batch 1: SessionStore persistence & StudioServer restart", () =
     servers.push(server2);
     const info2 = await server2.start();
     const base2 = `http://127.0.0.1:${info2.port}`;
+    const authHeaders2 = { "X-Studio-Token": server2.getAuthToken() };
 
     // 启动后自动选中最近一条历史会话
-    const listResp = (await (await fetch(`${base2}/api/sessions`)).json()) as any;
+    const listResp = (await (await fetch(`${base2}/api/sessions`, { headers: authHeaders2 })).json()) as any;
     expect(listResp.activeSessionId).toBe(firstSessionId);
     expect(listResp.sessions).toHaveLength(1);
     expect(listResp.sessions[0].title).toBe("帮我看下当前页面报错");
@@ -545,7 +549,7 @@ describe("Studio Batch 1: SessionStore persistence & StudioServer restart", () =
     // 继续发消息时自动携带原 engineSessionId（resume）
     const send2 = await fetch(`${base2}/api/chat/send`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: { "Content-Type": "application/json", ...authHeaders2 },
       body: JSON.stringify({ prompt: "继续修复", engine: "mock", model: "m1" }),
     });
     expect(send2.status).toBe(202);
@@ -554,13 +558,17 @@ describe("Studio Batch 1: SessionStore persistence & StudioServer restart", () =
     expect(received2[0].engineSessionId).toBe("eng-resume-42");
 
     // 新建会话 & 切换 & 删除
-    const newResp = await fetch(`${base2}/api/sessions/new`, { method: "POST" });
+    const newResp = await fetch(`${base2}/api/sessions/new`, {
+      method: "POST",
+      headers: authHeaders2,
+    });
     expect(newResp.status).toBe(201);
     const newData = (await newResp.json()) as any;
     expect(newData.sessions).toHaveLength(2);
 
     const delResp = await fetch(`${base2}/api/sessions/${newData.sessionId}`, {
       method: "DELETE",
+      headers: authHeaders2,
     });
     expect(delResp.status).toBe(200);
     const delData = (await delResp.json()) as any;
