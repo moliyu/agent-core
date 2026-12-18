@@ -220,6 +220,26 @@ export interface PersistedToolCall {
   summary?: string;
 }
 
+export type ChatTurnBlock =
+  | {
+      type: "thinking";
+      text: string;
+    }
+  | {
+      type: "text";
+      text: string;
+    }
+  | {
+      type: "tool";
+      callId: string;
+      toolName: string;
+      args?: unknown;
+      status: "running" | "ok" | "error";
+      startedAt?: number;
+      durationMs?: number;
+      summary?: string;
+    };
+
 export interface PersistedChatMessage {
   id: string;
   role: "user" | "assistant" | "error";
@@ -228,6 +248,7 @@ export interface PersistedChatMessage {
   attachments?: AttachmentRef[];
   thinking?: string;
   tools?: PersistedToolCall[];
+  blocks?: ChatTurnBlock[];
   status?: "streaming" | "done" | "aborted" | "error";
   durationMs?: number;
   engine?: string;

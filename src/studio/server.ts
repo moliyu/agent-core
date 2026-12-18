@@ -32,6 +32,12 @@ import {
   EngineRegistry,
 } from "./runners/index.js";
 import { StudioSessionStore } from "./session-store.js";
+import {
+  appendTextDelta,
+  appendThinkingDelta,
+  applyToolResult,
+  applyToolStart,
+} from "./timeline.js";
 import type {
   AgentEngineId,
   AgentProbeResult,
@@ -1552,6 +1558,7 @@ export class StudioServer {
               text: "",
               thinking: "",
               tools: [],
+              blocks: [],
               status: "streaming",
               engine,
               engineLabel,
@@ -1600,33 +1607,14 @@ export class StudioServer {
                   assistantMsg.model = ev.model;
                 }
               } else if (ev.type === "thinking_delta") {
-                const rec = ensureAssistantRecord();
-                rec.thinking = (rec.thinking || "") + String(ev.text || "");
+                assistantMsg = appendThinkingDelta(ensureAssistantRecord(), ev.text);
               } else if (ev.type === "text_delta") {
-                const rec = ensureAssistantRecord();
-                rec.text += String(ev.text || "");
+                assistantMsg = appendTextDelta(ensureAssistantRecord(), ev.text);
               } else if (ev.type === "tool_start") {
-                const rec = ensureAssistantRecord();
-                if (!rec.tools) rec.tools = [];
-                if (!rec.tools.some((t) => t.callId === ev.callId)) {
-                  rec.tools.push({
-                    callId: ev.callId,
-                    toolName: ev.toolName,
-                    args: ev.args,
-                    status: "running",
-                    startedAt: ev.startedAt || Date.now(),
-                  });
-                }
+                assistantMsg = applyToolStart(ensureAssistantRecord(), ev);
               } else if (ev.type === "tool_result") {
-                const rec = ensureAssistantRecord();
-                if (!rec.tools) rec.tools = [];
-                const targetTool = rec.tools.find((t) => t.callId === ev.callId);
-                if (targetTool) {
-                  targetTool.status = ev.ok ? "ok" : "error";
-                  targetTool.durationMs = ev.durationMs;
-                  targetTool.summary = ev.summary;
-                }
-                this.sessionStore.upsertMessage(sessionId, rec);
+                assistantMsg = applyToolResult(ensureAssistantRecord(), ev);
+                this.sessionStore.upsertMessage(sessionId, assistantMsg);
               } else if (ev.type === "error") {
                 this.sessionStore.appendMessage(sessionId, {
                   id: `err-${Date.now()}-${crypto.randomBytes(3).toString("hex")}`,

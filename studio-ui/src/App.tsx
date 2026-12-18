@@ -5,6 +5,12 @@ import { EnvModal } from "./components/EnvModal";
 import { HeaderBar } from "./components/HeaderBar";
 import { PreviewPane } from "./components/PreviewPane";
 import { SkillsModal } from "./components/SkillsModal";
+import {
+  appendTextDelta,
+  appendThinkingDelta,
+  applyToolResult,
+  applyToolStart,
+} from "../../src/studio/timeline";
 import type {
   AgentEngineId,
   AgentProbeResult,
@@ -371,6 +377,7 @@ export function App() {
           text: "",
           thinking: "",
           tools: [],
+          blocks: [],
           status: "streaming",
           engine: meta.engine,
           engineLabel: meta.engineLabel,
@@ -415,58 +422,28 @@ export function App() {
     if (ev.type === "thinking_delta") {
       setMessages((prev) => {
         const [list, id] = ensureAssistantMsg(prev);
-        return list.map((m) =>
-          m.id === id ? { ...m, thinking: (m.thinking || "") + String(ev.text || "") } : m
-        );
+        return list.map((m) => (m.id === id ? appendThinkingDelta(m, ev.text) : m));
       });
       return;
     }
     if (ev.type === "text_delta") {
       setMessages((prev) => {
         const [list, id] = ensureAssistantMsg(prev);
-        return list.map((m) =>
-          m.id === id ? { ...m, text: m.text + String(ev.text || "") } : m
-        );
+        return list.map((m) => (m.id === id ? appendTextDelta(m, ev.text) : m));
       });
       return;
     }
     if (ev.type === "tool_start") {
       setMessages((prev) => {
         const [list, id] = ensureAssistantMsg(prev);
-        return list.map((m) => {
-          if (m.id !== id) return m;
-          const tools = [...(m.tools || [])];
-          if (!tools.some((t) => t.callId === ev.callId)) {
-            tools.push({
-              callId: ev.callId,
-              toolName: ev.toolName,
-              args: ev.args,
-              status: "running",
-              startedAt: ev.startedAt || Date.now(),
-            });
-          }
-          return { ...m, tools };
-        });
+        return list.map((m) => (m.id === id ? applyToolStart(m, ev) : m));
       });
       return;
     }
     if (ev.type === "tool_result") {
       setMessages((prev) => {
         const [list, id] = ensureAssistantMsg(prev);
-        return list.map((m) => {
-          if (m.id !== id) return m;
-          const tools = (m.tools || []).map((t) =>
-            t.callId === ev.callId
-              ? {
-                  ...t,
-                  status: ev.ok ? ("ok" as const) : ("error" as const),
-                  durationMs: ev.durationMs,
-                  summary: ev.summary,
-                }
-              : t
-          );
-          return { ...m, tools };
-        });
+        return list.map((m) => (m.id === id ? applyToolResult(m, ev) : m));
       });
       return;
     }

@@ -1,4 +1,9 @@
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import {
+  decideAutoScroll,
+  isNearBottom,
+  resolveMessageBlocks,
+} from "../../../src/studio/timeline";
 import type {
   AgentEngineId,
   AgentProbeResult,
@@ -154,7 +159,11 @@ export function ChatPane({
   onApproval,
 }: ChatPaneProps) {
   const sessionMenuRef = useRef<HTMLDivElement | null>(null);
-  const messagesEndRef = useRef<HTMLDivElement | null>(null);
+  const messagesContainerRef = useRef<HTMLDivElement | null>(null);
+  const isStickToBottomRef = useRef(true);
+  const lastUserMsgIdRef = useRef<string | null>(null);
+  const prevSessionIdRef = useRef<string>(activeSessionId);
+  const [showScrollToBottom, setShowScrollToBottom] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const [slashDismissed, setSlashDismissed] = useState(false);
@@ -257,9 +266,52 @@ export function ChatPane({
     };
   }, [showSessionMenu, onCloseSessionMenu]);
 
-  useEffect(() => {
-    messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
-  }, [messages, approvals]);
+  const handleMessagesScroll = () => {
+    const el = messagesContainerRef.current;
+    if (!el) return;
+    const nearBottom = isNearBottom({
+      scrollTop: el.scrollTop,
+      scrollHeight: el.scrollHeight,
+      clientHeight: el.clientHeight,
+    });
+    isStickToBottomRef.current = nearBottom;
+    setShowScrollToBottom(!nearBottom);
+  };
+
+  const handleScrollToBottom = () => {
+    isStickToBottomRef.current = true;
+    setShowScrollToBottom(false);
+    const el = messagesContainerRef.current;
+    if (el) {
+      el.scrollTop = el.scrollHeight;
+    }
+  };
+
+  useLayoutEffect(() => {
+    const lastMsg = messages[messages.length - 1];
+    const hasNewUserMessage = Boolean(
+      lastMsg && lastMsg.role === "user" && lastMsg.id !== lastUserMsgIdRef.current
+    );
+    if (lastMsg && lastMsg.role === "user") {
+      lastUserMsgIdRef.current = lastMsg.id;
+    }
+    const sessionChanged = prevSessionIdRef.current !== activeSessionId;
+    if (sessionChanged) {
+      prevSessionIdRef.current = activeSessionId;
+      lastUserMsgIdRef.current = lastMsg && lastMsg.role === "user" ? lastMsg.id : null;
+    }
+
+    const decision = decideAutoScroll({
+      isStickToBottom: isStickToBottomRef.current,
+      hasNewUserMessage,
+      sessionChanged,
+    });
+    isStickToBottomRef.current = decision.nextStickToBottom;
+    setShowScrollToBottom(decision.showScrollToBottomButton);
+    if (decision.shouldScrollToBottom && messagesContainerRef.current) {
+      messagesContainerRef.current.scrollTop = messagesContainerRef.current.scrollHeight;
+    }
+  }, [messages, approvals, activeSessionId]);
 
   const handlePaste = (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
     const items = e.clipboardData?.items;
@@ -399,150 +451,197 @@ export function ChatPane({
         )}
       </div>
 
-      <div className="chat-messages">
-        {messages.length === 0 && (
-          <div className="empty-state">
-            <h2>欢迎使用 Oasis Studio</h2>
-            <p>在下方直接描述你想做的页面或调整，右侧画布会实时同步变化。</p>
-            <div className="empty-prompts">
-              {[
-                "新建一个空白页面",
-                "帮我搭一个三行三列的九宫格布局",
-                "把页面顶部改成简洁的标题栏并加一个操作按钮",
-              ].map((sample) => (
-                <button
-                  key={sample}
-                  type="button"
-                  className="empty-prompt-btn"
-                  onClick={() => onPromptChange(sample)}
-                >
-                  {sample}
-                </button>
-              ))}
+      <div className="chat-messages-wrap">
+        <div
+          className="chat-messages"
+          ref={messagesContainerRef}
+          onScroll={handleMessagesScroll}
+        >
+          {messages.length === 0 && (
+            <div className="empty-state">
+              <h2>欢迎使用 Oasis Studio</h2>
+              <p>在下方直接描述你想做的页面或调整，右侧画布会实时同步变化。</p>
+              <div className="empty-prompts">
+                {[
+                  "新建一个空白页面",
+                  "帮我搭一个三行三列的九宫格布局",
+                  "把页面顶部改成简洁的标题栏并加一个操作按钮",
+                ].map((sample) => (
+                  <button
+                    key={sample}
+                    type="button"
+                    className="empty-prompt-btn"
+                    onClick={() => onPromptChange(sample)}
+                  >
+                    {sample}
+                  </button>
+                ))}
+              </div>
             </div>
-          </div>
-        )}
+          )}
 
-        {messages.map((msg) => (
-          <div
-            key={msg.id}
-            className={`msg ${
-              msg.role === "user"
-                ? "msg-user"
-                : msg.role === "error"
-                  ? "msg-error"
-                  : ""
-            }`}
-          >
-            <div className="msg-role">
-              <span className="msg-role-left">
-                <span>
-                  {msg.role === "user"
-                    ? "你"
+          {messages.map((msg) => {
+            const timelineBlocks = msg.role === "assistant" ? resolveMessageBlocks(msg) : [];
+            return (
+              <div
+                key={msg.id}
+                className={`msg ${
+                  msg.role === "user"
+                    ? "msg-user"
                     : msg.role === "error"
-                      ? "错误"
-                      : msg.engineLabel || msg.engine || "Agent"}
-                </span>
-                {msg.role === "assistant" && msg.model && (
-                  <span className="msg-meta-tag">{msg.model}</span>
-                )}
-              </span>
-              {msg.durationMs !== undefined && (
-                <span>{(msg.durationMs / 1000).toFixed(1)}s</span>
-              )}
-            </div>
-
-            {msg.role === "user" && msg.pickedElements && msg.pickedElements.length > 0 && (
-              <div className="msg-picked-chips">
-                {msg.pickedElements.map((el, idx) => (
-                  <span key={`${el.nodeId || el.selector}-${idx}`} className="picked-chip readonly">
-                    {formatPickedElementChipLabel(el)}
-                  </span>
-                ))}
-              </div>
-            )}
-
-            {msg.role === "user" && msg.attachments && msg.attachments.length > 0 && (
-              <div className="msg-attachments">
-                {msg.attachments.map((att) => (
-                  <div key={att.id} className="attachment-chip readonly">
-                    {att.url && (
-                      <img
-                        className="attachment-thumb"
-                        src={att.url}
-                        alt={att.name}
-                        loading="lazy"
-                      />
+                      ? "msg-error"
+                      : ""
+                }`}
+              >
+                <div className="msg-role">
+                  <span className="msg-role-left">
+                    <span>
+                      {msg.role === "user"
+                        ? "你"
+                        : msg.role === "error"
+                          ? "错误"
+                          : msg.engineLabel || msg.engine || "Agent"}
+                    </span>
+                    {msg.role === "assistant" && msg.model && (
+                      <span className="msg-meta-tag">{msg.model}</span>
                     )}
-                    <span className="attachment-name">{att.name}</span>
-                  </div>
-                ))}
-              </div>
-            )}
+                  </span>
+                  {msg.durationMs !== undefined && (
+                    <span>{(msg.durationMs / 1000).toFixed(1)}s</span>
+                  )}
+                </div>
 
-            {msg.thinking && (
-              <details className="thinking-box">
-                <summary>思考过程</summary>
-                <div className="thinking-content">{msg.thinking}</div>
-              </details>
-            )}
-
-            {msg.tools && msg.tools.length > 0 && (
-              <div className="tool-list">
-                {msg.tools.map((t) => (
-                  <details key={t.callId} className="tool-card">
-                    <summary className="tool-card-head">
-                      <span className="tool-name">{t.toolName}</span>
-                      <span className={`tool-status-${t.status}`}>
-                        {t.status === "running"
-                          ? "执行中..."
-                          : t.status === "ok"
-                            ? `成功${t.durationMs !== undefined ? ` (${t.durationMs}ms)` : ""}`
-                            : "失败"}
+                {msg.role === "user" && msg.pickedElements && msg.pickedElements.length > 0 && (
+                  <div className="msg-picked-chips">
+                    {msg.pickedElements.map((el, idx) => (
+                      <span key={`${el.nodeId || el.selector}-${idx}`} className="picked-chip readonly">
+                        {formatPickedElementChipLabel(el)}
                       </span>
-                    </summary>
-                    {t.args !== undefined && (
-                      <div className="tool-detail">
-                        入参: {JSON.stringify(t.args, null, 2)}
+                    ))}
+                  </div>
+                )}
+
+                {msg.role === "user" && msg.attachments && msg.attachments.length > 0 && (
+                  <div className="msg-attachments">
+                    {msg.attachments.map((att) => (
+                      <div key={att.id} className="attachment-chip readonly">
+                        {att.url && (
+                          <img
+                            className="attachment-thumb"
+                            src={att.url}
+                            alt={att.name}
+                            loading="lazy"
+                          />
+                        )}
+                        <span className="attachment-name">{att.name}</span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                {msg.role === "assistant" ? (
+                  <>
+                    {timelineBlocks.length > 0 && (
+                      <div className="msg-timeline" data-testid="msg-timeline">
+                        {timelineBlocks.map((block, idx) => {
+                          if (block.type === "thinking") {
+                            return (
+                              <details
+                                key={`thinking-${idx}`}
+                                className="thinking-box"
+                                data-testid="timeline-block-thinking"
+                              >
+                                <summary>思考过程</summary>
+                                <div className="thinking-content">{block.text}</div>
+                              </details>
+                            );
+                          }
+                          if (block.type === "tool") {
+                            return (
+                              <details
+                                key={`tool-${block.callId || idx}`}
+                                className="tool-card"
+                                data-testid="timeline-block-tool"
+                              >
+                                <summary className="tool-card-head">
+                                  <span className="tool-name">{block.toolName}</span>
+                                  <span className={`tool-status-${block.status}`}>
+                                    {block.status === "running"
+                                      ? "执行中..."
+                                      : block.status === "ok"
+                                        ? `成功${block.durationMs !== undefined ? ` (${block.durationMs}ms)` : ""}`
+                                        : "失败"}
+                                  </span>
+                                </summary>
+                                {block.args !== undefined && (
+                                  <div className="tool-detail">
+                                    入参: {JSON.stringify(block.args, null, 2)}
+                                  </div>
+                                )}
+                                {block.summary && (
+                                  <div className="tool-detail">返回: {block.summary}</div>
+                                )}
+                              </details>
+                            );
+                          }
+                          return (
+                            <div
+                              key={`text-${idx}`}
+                              className="msg-text"
+                              data-testid="timeline-block-text"
+                            >
+                              {block.text}
+                            </div>
+                          );
+                        })}
                       </div>
                     )}
-                    {t.summary && <div className="tool-detail">返回: {t.summary}</div>}
-                  </details>
-                ))}
+                    {msg.status === "streaming" && timelineBlocks.length === 0 && (
+                      <div className="composer-hint">正在处理中...</div>
+                    )}
+                  </>
+                ) : (
+                  msg.text && <div className="msg-text">{msg.text}</div>
+                )}
               </div>
-            )}
+            );
+          })}
 
-            {msg.text && <div className="msg-text">{msg.text}</div>}
-            {msg.status === "streaming" && !msg.text && (
-              <div className="composer-hint">正在处理中...</div>
-            )}
-          </div>
-        ))}
-
-        {approvals.map((apr) => (
-          <div key={apr.approvalId} className="approval-card" role="alert">
-            <div className="approval-title">{apr.title}</div>
-            <div className="approval-summary">{apr.targetSummary}</div>
-            <div className="approval-actions">
-              <button
-                type="button"
-                className="btn"
-                onClick={() => onApproval(apr.approvalId, false)}
-              >
-                拒绝
-              </button>
-              <button
-                type="button"
-                className="btn btn-danger"
-                onClick={() => onApproval(apr.approvalId, true)}
-              >
-                确认执行
-              </button>
+          {approvals.map((apr) => (
+            <div key={apr.approvalId} className="approval-card" role="alert">
+              <div className="approval-title">{apr.title}</div>
+              <div className="approval-summary">{apr.targetSummary}</div>
+              <div className="approval-actions">
+                <button
+                  type="button"
+                  className="btn"
+                  onClick={() => onApproval(apr.approvalId, false)}
+                >
+                  拒绝
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-danger"
+                  onClick={() => onApproval(apr.approvalId, true)}
+                >
+                  确认执行
+                </button>
+              </div>
             </div>
-          </div>
-        ))}
+          ))}
+        </div>
 
-        <div ref={messagesEndRef} />
+        {showScrollToBottom && (
+          <button
+            type="button"
+            className="btn scroll-to-bottom-btn"
+            data-testid="scroll-to-bottom-btn"
+            aria-label="回到底部"
+            onClick={handleScrollToBottom}
+          >
+            ↓ 回到底部
+          </button>
+        )}
       </div>
 
       <div className="chat-composer">

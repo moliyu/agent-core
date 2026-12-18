@@ -427,13 +427,44 @@ textarea:focus-visible {
   color: var(--danger-fg);
 }
 
+.chat-messages-wrap {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
 .chat-messages {
   flex: 1;
+  min-height: 0;
   overflow-y: auto;
   padding: 16px;
   display: flex;
   flex-direction: column;
   gap: 12px;
+}
+
+.scroll-to-bottom-btn {
+  position: absolute;
+  bottom: 12px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 10;
+  min-height: 28px;
+  padding: 4px 12px;
+  border-radius: 999px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-subtle);
+  color: var(--fg-default);
+  box-shadow: 0 4px 12px rgba(1, 4, 9, 0.5);
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.scroll-to-bottom-btn:hover:not(:disabled) {
+  background: var(--bg-hover);
+  border-color: var(--accent-fg);
 }
 
 .empty-state {
@@ -535,13 +566,19 @@ textarea:focus-visible {
   max-width: 200px;
 }
 
+.msg-timeline {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
 .msg-text {
   white-space: pre-wrap;
   font-size: 14px;
 }
 
 .thinking-box {
-  margin: 8px 0;
+  margin: 0;
   border: 1px solid var(--border-default);
   border-radius: var(--radius-sm);
   background: var(--bg-inset);

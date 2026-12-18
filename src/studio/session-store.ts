@@ -2,8 +2,10 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { resolveStudioHomeDir } from "./env-store.js";
+import { cloneChatBlock } from "./timeline.js";
 import type {
   AgentEngineId,
+  ChatTurnBlock,
   PersistedChatMessage,
   PersistedToolCall,
   StudioSessionRecord,
@@ -48,6 +50,9 @@ function cloneToolCall(t: PersistedToolCall): PersistedToolCall {
 }
 
 function cloneMessage(msg: PersistedChatMessage): PersistedChatMessage {
+  const blocks: ChatTurnBlock[] = Array.isArray(msg.blocks)
+    ? msg.blocks.map(cloneChatBlock).filter((b): b is ChatTurnBlock => b !== null)
+    : [];
   return {
     id: String(msg.id || ""),
     role: msg.role === "user" || msg.role === "error" ? msg.role : "assistant",
@@ -62,6 +67,7 @@ function cloneMessage(msg: PersistedChatMessage): PersistedChatMessage {
     ...(Array.isArray(msg.tools) && msg.tools.length > 0
       ? { tools: msg.tools.map(cloneToolCall) }
       : {}),
+    ...(blocks.length > 0 ? { blocks } : {}),
     ...(msg.status ? { status: msg.status } : {}),
     ...(typeof msg.durationMs === "number" ? { durationMs: msg.durationMs } : {}),
     ...(typeof msg.engine === "string" && msg.engine ? { engine: msg.engine } : {}),
