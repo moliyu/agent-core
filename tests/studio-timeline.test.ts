@@ -11,9 +11,13 @@ import {
   applyToolResult,
   applyToolStart,
   decideAutoScroll,
+  formatToolDuration,
+  groupTimelineBlocks,
   isNearBottom,
   resolveMessageBlocks,
   STICK_TO_BOTTOM_THRESHOLD_PX,
+  summarizeToolGroup,
+  type ToolBlock,
 } from "../src/studio/timeline.js";
 import type {
   AgentRunRequest,
@@ -467,6 +471,194 @@ describe("Studio smart stick-to-bottom scroll logic", () => {
       shouldScrollToBottom: true,
       nextStickToBottom: true,
       showScrollToBottomButton: false,
+    });
+  });
+});
+
+describe("Studio timeline tool grouping and summary", () => {
+  it("merges adjacent tool blocks and keeps groupKey stable as tools grow from 1 to 3", () => {
+    let msg: PersistedChatMessage = {
+      id: "asst-stream-tools",
+      role: "assistant",
+      text: "",
+      thinking: "",
+      tools: [],
+      blocks: [],
+      status: "streaming",
+    };
+
+    msg = applyToolStart(msg, { callId: "call-1", toolName: "inspect_page", startedAt: 100 });
+    const step1 = groupTimelineBlocks(resolveMessageBlocks(msg));
+    expect(step1).toHaveLength(1);
+    expect(step1[0].type).toBe("tool-group");
+    if (step1[0].type === "tool-group") {
+      expect(step1[0].groupKey).toBe("call-1");
+      expect(step1[0].tools.map((t) => t.callId)).toEqual(["call-1"]);
+    }
+
+    msg = applyToolStart(msg, { callId: "call-2", toolName: "inspect_ui_tree", startedAt: 200 });
+    const step2 = groupTimelineBlocks(resolveMessageBlocks(msg));
+    expect(step2).toHaveLength(1);
+    if (step2[0].type === "tool-group") {
+      expect(step2[0].groupKey).toBe("call-1");
+      expect(step2[0].tools.map((t) => t.callId)).toEqual(["call-1", "call-2"]);
+    }
+
+    msg = applyToolStart(msg, { callId: "call-3", toolName: "edit_ui_tree", startedAt: 300 });
+    const step3 = groupTimelineBlocks(resolveMessageBlocks(msg));
+    expect(step3).toHaveLength(1);
+    if (step3[0].type === "tool-group") {
+      expect(step3[0].groupKey).toBe("call-1");
+      expect(step3[0].tools.map((t) => t.callId)).toEqual(["call-1", "call-2", "call-3"]);
+    }
+  });
+
+  it("does not split tool-group on whitespace-only text/thinking, and splits on non-whitespace blocks", () => {
+    const t1: ToolBlock = { type: "tool", callId: "c1", toolName: "tool_1", status: "ok", durationMs: 100 };
+    const t2: ToolBlock = { type: "tool", callId: "c2", toolName: "tool_2", status: "ok", durationMs: 200 };
+    const t3: ToolBlock = { type: "tool", callId: "c3", toolName: "tool_3", status: "ok", durationMs: 300 };
+    const t4: ToolBlock = { type: "tool", callId: "c4", toolName: "tool_4", status: "ok", durationMs: 400 };
+
+    const items = groupTimelineBlocks([
+      { type: "text", text: "   \n\t " },
+      t1,
+      { type: "text", text: "\n  " },
+      { type: "thinking", text: "   " },
+      t2,
+      { type: "text", text: "中间说明正文" },
+      t3,
+      { type: "thinking", text: "二次思考" },
+      t4,
+    ]);
+
+    expect(items).toEqual([
+      { type: "tool-group", groupKey: "c1", tools: [t1, t2] },
+      { type: "text", text: "中间说明正文" },
+      { type: "tool-group", groupKey: "c3", tools: [t3] },
+      { type: "thinking", text: "二次思考" },
+      { type: "tool-group", groupKey: "c4", tools: [t4] },
+    ]);
+  });
+
+  it("formats tool durations accurately", () => {
+    expect(formatToolDuration(0)).toBe("0ms");
+    expect(formatToolDuration(320)).toBe("320ms");
+    expect(formatToolDuration(999)).toBe("999ms");
+    expect(formatToolDuration(1000)).toBe("1.0s");
+    expect(formatToolDuration(1200)).toBe("1.2s");
+    expect(formatToolDuration(1400)).toBe("1.4s");
+  });
+
+  it("summarizes single tool in running, ok, and error states", () => {
+    expect(
+      summarizeToolGroup([
+        { type: "tool", callId: "c1", toolName: "inspect_page", status: "running" },
+      ])
+    ).toEqual({
+      title: "正在执行 inspect_page...",
+      status: "running",
+      statusText: "",
+      totalCount: 1,
+      completedCount: 0,
+      runningCount: 1,
+      errorCount: 0,
+    });
+
+    expect(
+      summarizeToolGroup([
+        { type: "tool", callId: "c1", toolName: "inspect_page", status: "ok", durationMs: 320 },
+      ])
+    ).toEqual({
+      title: "inspect_page",
+      status: "ok",
+      statusText: "成功 (320ms)",
+      totalCount: 1,
+      completedCount: 1,
+      runningCount: 0,
+      errorCount: 0,
+      totalDurationMs: 320,
+    });
+
+    expect(
+      summarizeToolGroup([
+        { type: "tool", callId: "c1", toolName: "inspect_page", status: "ok", durationMs: 1200 },
+      ])
+    ).toMatchObject({
+      title: "inspect_page",
+      status: "ok",
+      statusText: "成功 (1.2s)",
+      totalDurationMs: 1200,
+    });
+
+    expect(
+      summarizeToolGroup([
+        { type: "tool", callId: "c1", toolName: "edit_ui_tree", status: "error", durationMs: 45 },
+      ])
+    ).toEqual({
+      title: "edit_ui_tree",
+      status: "error",
+      statusText: "失败",
+      totalCount: 1,
+      completedCount: 1,
+      runningCount: 0,
+      errorCount: 1,
+      totalDurationMs: 45,
+    });
+  });
+
+  it("summarizes multiple tools in running, all-ok, and partial-error states", () => {
+    // Multiple tools with some running: title shows the LAST running tool
+    expect(
+      summarizeToolGroup([
+        { type: "tool", callId: "c1", toolName: "inspect_page", status: "ok", durationMs: 200 },
+        { type: "tool", callId: "c2", toolName: "inspect_ui_tree", status: "running" },
+        { type: "tool", callId: "c3", toolName: "edit_ui_tree", status: "running" },
+      ])
+    ).toEqual({
+      title: "正在执行 edit_ui_tree...",
+      status: "running",
+      statusText: "已完成 1/3",
+      totalCount: 3,
+      completedCount: 1,
+      runningCount: 2,
+      errorCount: 0,
+      totalDurationMs: 200,
+    });
+
+    // Multiple tools all ok: total duration formatted
+    expect(
+      summarizeToolGroup([
+        { type: "tool", callId: "c1", toolName: "inspect_page", status: "ok", durationMs: 400 },
+        { type: "tool", callId: "c2", toolName: "inspect_ui_tree", status: "ok", durationMs: 500 },
+        { type: "tool", callId: "c3", toolName: "save_page", status: "ok", durationMs: 500 },
+      ])
+    ).toEqual({
+      title: "已调用 3 个工具",
+      status: "ok",
+      statusText: "1.4s",
+      totalCount: 3,
+      completedCount: 3,
+      runningCount: 0,
+      errorCount: 0,
+      totalDurationMs: 1400,
+    });
+
+    // Multiple tools all finished with errors
+    expect(
+      summarizeToolGroup([
+        { type: "tool", callId: "c1", toolName: "inspect_page", status: "ok", durationMs: 120 },
+        { type: "tool", callId: "c2", toolName: "edit_ui_tree", status: "error", durationMs: 80 },
+        { type: "tool", callId: "c3", toolName: "save_page", status: "error", durationMs: 50 },
+      ])
+    ).toEqual({
+      title: "已调用 3 个工具",
+      status: "error",
+      statusText: "2 个失败",
+      totalCount: 3,
+      completedCount: 3,
+      runningCount: 0,
+      errorCount: 2,
+      totalDurationMs: 250,
     });
   });
 });

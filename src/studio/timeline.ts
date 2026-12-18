@@ -205,6 +205,175 @@ export function resolveMessageBlocks(msg: TimelineMessageLike): ChatTurnBlock[] 
   return fallback;
 }
 
+export type ToolBlock = Extract<ChatTurnBlock, { type: "tool" }>;
+
+export type TimelineRenderItem =
+  | { type: "thinking"; text: string }
+  | { type: "text"; text: string }
+  | { type: "tool-group"; groupKey: string; tools: ToolBlock[] };
+
+export interface ToolGroupSummary {
+  title: string;
+  status: "running" | "ok" | "error";
+  statusText: string;
+  totalCount: number;
+  completedCount: number;
+  runningCount: number;
+  errorCount: number;
+  totalDurationMs?: number;
+}
+
+export function formatToolDuration(durationMs: number): string {
+  const safeMs = Math.max(0, durationMs);
+  if (safeMs < 1000) {
+    return `${Math.round(safeMs)}ms`;
+  }
+  return `${(safeMs / 1000).toFixed(1)}s`;
+}
+
+/**
+ * Group adjacent tool blocks into a single collapsible tool-group item.
+ * - `groupKey` always uses the first tool's `callId` so React keeps the DOM node
+ *   and user open/close state stable as tools stream from 1 to N.
+ * - Whitespace-only text/thinking blocks do not split an adjacent tool group and are omitted.
+ */
+export function groupTimelineBlocks(blocks: ChatTurnBlock[]): TimelineRenderItem[] {
+  const items: TimelineRenderItem[] = [];
+  let currentGroup: { type: "tool-group"; groupKey: string; tools: ToolBlock[] } | null = null;
+
+  for (let i = 0; i < blocks.length; i++) {
+    const block = blocks[i];
+    if (block.type === "tool") {
+      if (!currentGroup) {
+        currentGroup = {
+          type: "tool-group",
+          groupKey: block.callId || `tool-group-${i}`,
+          tools: [block],
+        };
+        items.push(currentGroup);
+      } else {
+        currentGroup.tools.push(block);
+      }
+      continue;
+    }
+
+    if (block.text.trim().length === 0) {
+      continue;
+    }
+
+    currentGroup = null;
+    if (block.type === "thinking") {
+      items.push({ type: "thinking", text: block.text });
+    } else {
+      items.push({ type: "text", text: block.text });
+    }
+  }
+
+  return items;
+}
+
+export function summarizeToolGroup(tools: ToolBlock[]): ToolGroupSummary {
+  const totalCount = tools.length;
+  if (totalCount === 0) {
+    return {
+      title: "已调用 0 个工具",
+      status: "ok",
+      statusText: "",
+      totalCount: 0,
+      completedCount: 0,
+      runningCount: 0,
+      errorCount: 0,
+    };
+  }
+
+  let runningCount = 0;
+  let errorCount = 0;
+  let lastRunning: ToolBlock | null = null;
+  let durationSum = 0;
+  let hasDuration = false;
+
+  for (const t of tools) {
+    if (t.status === "running") {
+      runningCount++;
+      lastRunning = t;
+    } else if (t.status === "error") {
+      errorCount++;
+    }
+    if (typeof t.durationMs === "number" && Number.isFinite(t.durationMs) && t.durationMs >= 0) {
+      durationSum += t.durationMs;
+      hasDuration = true;
+    }
+  }
+
+  const completedCount = totalCount - runningCount;
+  const totalDurationMs = hasDuration ? durationSum : undefined;
+
+  if (runningCount > 0 && lastRunning) {
+    const name = lastRunning.toolName || "tool";
+    return {
+      title: `正在执行 ${name}...`,
+      status: "running",
+      statusText: totalCount === 1 ? "" : `已完成 ${completedCount}/${totalCount}`,
+      totalCount,
+      completedCount,
+      runningCount,
+      errorCount,
+      ...(totalDurationMs !== undefined ? { totalDurationMs } : {}),
+    };
+  }
+
+  if (totalCount === 1) {
+    const only = tools[0];
+    const name = only.toolName || "tool";
+    if (only.status === "error") {
+      return {
+        title: name,
+        status: "error",
+        statusText: "失败",
+        totalCount,
+        completedCount,
+        runningCount,
+        errorCount,
+        ...(totalDurationMs !== undefined ? { totalDurationMs } : {}),
+      };
+    }
+    return {
+      title: name,
+      status: "ok",
+      statusText: totalDurationMs !== undefined ? `成功 (${formatToolDuration(totalDurationMs)})` : "成功",
+      totalCount,
+      completedCount,
+      runningCount,
+      errorCount,
+      ...(totalDurationMs !== undefined ? { totalDurationMs } : {}),
+    };
+  }
+
+  if (errorCount > 0) {
+    return {
+      title: `已调用 ${totalCount} 个工具`,
+      status: "error",
+      statusText: `${errorCount} 个失败`,
+      totalCount,
+      completedCount,
+      runningCount,
+      errorCount,
+      ...(totalDurationMs !== undefined ? { totalDurationMs } : {}),
+    };
+  }
+
+  return {
+    title: `已调用 ${totalCount} 个工具`,
+    status: "ok",
+    statusText: totalDurationMs !== undefined ? formatToolDuration(totalDurationMs) : "全部成功",
+    totalCount,
+    completedCount,
+    runningCount,
+    errorCount,
+    ...(totalDurationMs !== undefined ? { totalDurationMs } : {}),
+  };
+}
+
 export const STICK_TO_BOTTOM_THRESHOLD_PX = 48;
 
 export interface ScrollMetrics {

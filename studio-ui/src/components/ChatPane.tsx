@@ -7,8 +7,11 @@ import {
 } from "../ime";
 import {
   decideAutoScroll,
+  formatToolDuration,
+  groupTimelineBlocks,
   isNearBottom,
   resolveMessageBlocks,
+  summarizeToolGroup,
 } from "../../../src/studio/timeline";
 import type {
   AgentEngineId,
@@ -535,7 +538,8 @@ export function ChatPane({
           )}
 
           {messages.map((msg) => {
-            const timelineBlocks = msg.role === "assistant" ? resolveMessageBlocks(msg) : [];
+            const timelineItems =
+              msg.role === "assistant" ? groupTimelineBlocks(resolveMessageBlocks(msg)) : [];
             return (
               <div
                 key={msg.id}
@@ -595,10 +599,10 @@ export function ChatPane({
 
                 {msg.role === "assistant" ? (
                   <>
-                    {timelineBlocks.length > 0 && (
+                    {timelineItems.length > 0 && (
                       <div className="msg-timeline" data-testid="msg-timeline">
-                        {timelineBlocks.map((block, idx) => {
-                          if (block.type === "thinking") {
+                        {timelineItems.map((item, idx) => {
+                          if (item.type === "thinking") {
                             return (
                               <details
                                 key={`thinking-${idx}`}
@@ -606,35 +610,86 @@ export function ChatPane({
                                 data-testid="timeline-block-thinking"
                               >
                                 <summary>思考过程</summary>
-                                <div className="thinking-content">{block.text}</div>
+                                <div className="thinking-content">{item.text}</div>
                               </details>
                             );
                           }
-                          if (block.type === "tool") {
+                          if (item.type === "tool-group") {
+                            const summary = summarizeToolGroup(item.tools);
+                            const singleTool = item.tools.length === 1 ? item.tools[0] : null;
                             return (
                               <details
-                                key={`tool-${block.callId || idx}`}
-                                className="tool-card"
-                                data-testid="timeline-block-tool"
+                                key={item.groupKey}
+                                className={`tool-group tool-group-${summary.status}`}
+                                data-testid="timeline-block-tool-group"
+                                data-tool-count={item.tools.length}
+                                data-tool-status={summary.status}
                               >
-                                <summary className="tool-card-head">
-                                  <span className="tool-name">{block.toolName}</span>
-                                  <span className={`tool-status-${block.status}`}>
-                                    {block.status === "running"
-                                      ? "执行中..."
-                                      : block.status === "ok"
-                                        ? `成功${block.durationMs !== undefined ? ` (${block.durationMs}ms)` : ""}`
-                                        : "失败"}
+                                <summary className="tool-group-head">
+                                  <span className="tool-group-left">
+                                    <span className="tool-group-chevron" aria-hidden="true" />
+                                    <span
+                                      className={`tool-group-dot tool-group-dot-${summary.status}`}
+                                      aria-hidden="true"
+                                    />
+                                    <span className="tool-group-title">{summary.title}</span>
                                   </span>
+                                  {summary.statusText && (
+                                    <span className={`tool-group-status tool-status-${summary.status}`}>
+                                      {summary.statusText}
+                                    </span>
+                                  )}
                                 </summary>
-                                {block.args !== undefined && (
-                                  <div className="tool-detail">
-                                    入参: {JSON.stringify(block.args, null, 2)}
-                                  </div>
-                                )}
-                                {block.summary && (
-                                  <div className="tool-detail">返回: {block.summary}</div>
-                                )}
+                                <div className="tool-group-body">
+                                  {singleTool ? (
+                                    <div className="tool-group-single" data-testid="timeline-block-tool">
+                                      {singleTool.args !== undefined && (
+                                        <div className="tool-detail">
+                                          入参: {JSON.stringify(singleTool.args, null, 2)}
+                                        </div>
+                                      )}
+                                      {singleTool.summary && (
+                                        <div className="tool-detail">返回: {singleTool.summary}</div>
+                                      )}
+                                      {singleTool.args === undefined && !singleTool.summary && (
+                                        <div className="tool-detail tool-detail-empty">
+                                          {singleTool.status === "running"
+                                            ? "正在等待工具返回..."
+                                            : "无详细输出"}
+                                        </div>
+                                      )}
+                                    </div>
+                                  ) : (
+                                    <div className="tool-group-list">
+                                      {item.tools.map((tool, toolIdx) => (
+                                        <details
+                                          key={tool.callId || `tool-${toolIdx}`}
+                                          className="tool-card"
+                                          data-testid="timeline-block-tool"
+                                        >
+                                          <summary className="tool-card-head">
+                                            <span className="tool-name">{tool.toolName}</span>
+                                            <span className={`tool-status-${tool.status}`}>
+                                              {tool.status === "running"
+                                                ? "执行中..."
+                                                : tool.status === "ok"
+                                                  ? `成功${tool.durationMs !== undefined ? ` (${formatToolDuration(tool.durationMs)})` : ""}`
+                                                  : "失败"}
+                                            </span>
+                                          </summary>
+                                          {tool.args !== undefined && (
+                                            <div className="tool-detail">
+                                              入参: {JSON.stringify(tool.args, null, 2)}
+                                            </div>
+                                          )}
+                                          {tool.summary && (
+                                            <div className="tool-detail">返回: {tool.summary}</div>
+                                          )}
+                                        </details>
+                                      ))}
+                                    </div>
+                                  )}
+                                </div>
                               </details>
                             );
                           }
@@ -644,13 +699,13 @@ export function ChatPane({
                               className="msg-text"
                               data-testid="timeline-block-text"
                             >
-                              {block.text}
+                              {item.text}
                             </div>
                           );
                         })}
                       </div>
                     )}
-                    {msg.status === "streaming" && timelineBlocks.length === 0 && (
+                    {msg.status === "streaming" && timelineItems.length === 0 && (
                       <div className="composer-hint">正在处理中...</div>
                     )}
                   </>
