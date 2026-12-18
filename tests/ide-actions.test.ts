@@ -1,12 +1,15 @@
 import { describe, it, expect, vi } from "vitest";
 import {
   ensureIdeReady,
+  openBlankCanvas,
   openExistingPage,
   savePage,
   deletePage,
   parseMetadataVersionMismatch,
   waitForCanvasReveal,
   isFatalCdpError,
+  buildConfirmDialogAcceptScript,
+  OPEN_PAGE_CONFIRM_KEYWORDS,
 } from "../src/bridge/ide-actions.js";
 import { PageBridge } from "../src/bridge/page-bridge.js";
 
@@ -802,5 +805,452 @@ describe("ensureIdeReady", () => {
     });
 
     await expect(savePage(bridge, {})).rejects.toThrow(/Target closed/i);
+  });
+});
+
+interface MockButtonSpec {
+  text?: string;
+  ariaLabel?: string;
+  classes?: string[];
+  visible?: boolean;
+  disabled?: boolean;
+  inFooter?: boolean;
+  onClick?: () => void;
+}
+
+interface MockDialogSpec {
+  classes?: string[];
+  role?: string;
+  text: string;
+  visible?: boolean;
+  hasInput?: boolean;
+  buttons: MockButtonSpec[];
+}
+
+function createMockConfirmDom(initialDialogs: MockDialogSpec[]) {
+  const makeBtn = (spec: MockButtonSpec) => {
+    const classes = spec.classes ?? [];
+    const btn: any = {
+      innerText: spec.text ?? "",
+      textContent: spec.text ?? "",
+      disabled: Boolean(spec.disabled),
+      className: classes.join(" "),
+      classList: { contains: (c: string) => classes.includes(c) },
+      getAttribute: (name: string) => {
+        if (name === "aria-label") return spec.ariaLabel ?? null;
+        if (name === "aria-disabled") return spec.disabled ? "true" : null;
+        return null;
+      },
+      getBoundingClientRect: () =>
+        spec.visible === false ? { width: 0, height: 0 } : { width: 80, height: 32 },
+      click: vi.fn(() => {
+        spec.onClick?.();
+      }),
+    };
+    return btn;
+  };
+
+  const buildDialogNode = (spec: MockDialogSpec) => {
+    const classes = spec.classes ?? [];
+    const allButtons = spec.buttons.map((b) => ({ spec: b, node: makeBtn(b) }));
+    const footerButtons = allButtons.filter((b) => b.spec.inFooter !== false).map((b) => b.node);
+    const footer = {
+      querySelectorAll: (sel: string) => (sel === "button" ? footerButtons : []),
+    };
+    const dlg: any = {
+      className: classes.join(" "),
+      classList: { contains: (c: string) => classes.includes(c) },
+      innerText: spec.text,
+      textContent: spec.text,
+      getAttribute: (name: string) => (name === "role" ? spec.role ?? null : null),
+      getBoundingClientRect: () =>
+        spec.visible === false ? { width: 0, height: 0 } : { width: 420, height: 180 },
+      querySelector: (sel: string) => {
+        if (sel.includes("input") && spec.hasInput) return {};
+        if (sel === ".p-dialog-footer") return footer;
+        return null;
+      },
+      querySelectorAll: (sel: string) => {
+        if (sel === ".p-confirm-dialog-accept") {
+          return allButtons
+            .filter((b) => (b.spec.classes ?? []).includes("p-confirm-dialog-accept"))
+            .map((b) => b.node);
+        }
+        if (sel === "button") {
+          return allButtons.map((b) => b.node);
+        }
+        return [];
+      },
+      _buttons: allButtons.map((b) => b.node),
+    };
+    return dlg;
+  };
+
+  let dialogs = initialDialogs.map(buildDialogNode);
+
+  const doc = {
+    querySelectorAll: (sel: string) => {
+      if (sel.includes("p-confirm-dialog") || sel.includes("p-dialog")) {
+        return dialogs;
+      }
+      return [];
+    },
+  };
+  const win = {
+    getComputedStyle: () => ({ visibility: "visible", display: "block", opacity: "1" }),
+  };
+
+  return {
+    window: win,
+    document: doc,
+    getDialogs: () => dialogs,
+    setDialogs: (next: MockDialogSpec[]) => {
+      dialogs = next.map(buildDialogNode);
+    },
+    evalScript: (expr: string) => {
+      const fn = new Function("window", "document", `return (${expr});`);
+      return fn(win, doc);
+    },
+  };
+}
+
+describe("confirm dialog handling in openExistingPage and openBlankCanvas", () => {
+  it("matches footer button text (是/确定/Yes/OK) without accept class or aria-label and ignores unrelated dialogs", () => {
+    for (const label of ["是", "确定", "Yes", "OK"]) {
+      let clicked = false;
+      const dom = createMockConfirmDom([
+        {
+          classes: ["p-dialog"],
+          role: "dialog",
+          text: "确认 即将载入所选页面。这会替换编辑器内的所有组件。确定要载入吗？",
+          buttons: [
+            { text: "否", inFooter: true },
+            {
+              text: label,
+              inFooter: true,
+              onClick: () => {
+                clicked = true;
+              },
+            },
+          ],
+        },
+      ]);
+
+      const res = dom.evalScript(
+        buildConfirmDialogAcceptScript({ keywords: OPEN_PAGE_CONFIRM_KEYWORDS })
+      );
+      expect(res.found).toBe(true);
+      expect(res.clicked).toBe(true);
+      expect(res.matchedBy).toBe("button-text");
+      expect(res.buttonText).toBe(label);
+      expect(clicked).toBe(true);
+    }
+
+    // 非目标 .p-dialog（带表单输入或正文无关）不得误点
+    let unrelatedClicked = false;
+    let formDialogClicked = false;
+    const unrelatedDom = createMockConfirmDom([
+      {
+        classes: ["p-dialog"],
+        role: "dialog",
+        text: "关于 Oasis Studio 当前版本 2.0",
+        buttons: [
+          {
+            text: "确定",
+            inFooter: true,
+            onClick: () => {
+              unrelatedClicked = true;
+            },
+          },
+        ],
+      },
+      {
+        classes: ["p-dialog"],
+        role: "dialog",
+        text: "保存新页面 即将覆盖目标名称",
+        hasInput: true,
+        buttons: [
+          {
+            text: "确定",
+            inFooter: true,
+            onClick: () => {
+              formDialogClicked = true;
+            },
+          },
+        ],
+      },
+    ]);
+
+    const ignoredRes = unrelatedDom.evalScript(
+      buildConfirmDialogAcceptScript({ keywords: OPEN_PAGE_CONFIRM_KEYWORDS })
+    );
+    expect(ignoredRes).toEqual({ found: false, clicked: false });
+    expect(unrelatedClicked).toBe(false);
+    expect(formDialogClicked).toBe(false);
+  });
+
+  it("openExistingPage clicks async confirm dialog appearing after dblclick and avoids duplicate clicks in cooldown", async () => {
+    let pollTick = 0;
+    let confirmClicks = 0;
+    let pageLoaded = false;
+    const dom = createMockConfirmDom([]);
+
+    const bridge = createMockPageBridge({
+      onEvaluate: async (expr: string) => {
+        if (expr.includes("getAvailability")) {
+          return { href: "https://ide.example.com/", bridgeReady: true };
+        }
+        if (expr.includes("currentName")) {
+          return { currentName: "旧页面", nodeCount: 8 };
+        }
+        if (expr.includes("hasPageTree")) {
+          return true;
+        }
+        if (expr.includes('new MouseEvent("dblclick"')) {
+          return { ok: true, matched: "目标页面" };
+        }
+        if (expr.includes("acceptLabelRe")) {
+          pollTick += 1;
+          // 模拟 dblclick 后异步拉取 page.data 超过 400ms，第 3 轮轮询时弹窗才挂载
+          if (pollTick === 3) {
+            dom.setDialogs([
+              {
+                classes: ["p-dialog", "p-confirm-dialog"],
+                role: "alertdialog",
+                text: "确认 即将载入所选页面。这会替换编辑器内的所有组件。确定要载入吗？ 否 是",
+                buttons: [
+                  { text: "否", inFooter: true },
+                  {
+                    text: "是",
+                    inFooter: true,
+                    onClick: () => {
+                      confirmClicks += 1;
+                    },
+                  },
+                ],
+              },
+            ]);
+          } else if (pollTick === 5) {
+            // 弹窗在点击后第 4 轮仍处于卸载动画中（测试冷却期防抖），第 5 轮卸载并加载完成
+            dom.setDialogs([]);
+            pageLoaded = true;
+          }
+          return dom.evalScript(expr);
+        }
+        if (expr.includes("matched:") && expr.includes("serializedNodes")) {
+          return { matched: pageLoaded, nodeCount: pageLoaded ? 18 : 8 };
+        }
+        if (expr.includes("hiddenNodes")) {
+          return { snapshotAvailable: true, nodeCount: 18, hiddenNodes: [] };
+        }
+        if (expr.includes("/lock?rid=")) {
+          return true;
+        }
+        return {};
+      },
+    });
+
+    const res = await openExistingPage(bridge, {
+      name: "目标页面",
+      pollIntervalMs: 5,
+      timeoutMs: 2000,
+      confirmCooldownMs: 500,
+    });
+
+    expect(res.success).toBe(true);
+    expect(res.name).toBe("目标页面");
+    expect(res.nodeCount).toBe(18);
+    expect(confirmClicks).toBe(1);
+    expect(res.confirmedDialogs?.length).toBe(1);
+    expect(res.confirmedDialogs?.[0]).toContain("即将载入所选页面");
+  });
+
+  it("openExistingPage handles sequential two-layer confirm dialogs (lock warning then replace warning) even on reused DOM node", async () => {
+    let pollTick = 0;
+    let lockDialogClicks = 0;
+    let replaceDialogClicks = 0;
+    let pageLoaded = false;
+    const dom = createMockConfirmDom([]);
+
+    const bridge = createMockPageBridge({
+      onEvaluate: async (expr: string) => {
+        if (expr.includes("getAvailability")) {
+          return { href: "https://ide.example.com/", bridgeReady: true };
+        }
+        if (expr.includes("currentName")) {
+          return { currentName: "旧页面", nodeCount: 10 };
+        }
+        if (expr.includes("hasPageTree")) {
+          return true;
+        }
+        if (expr.includes('new MouseEvent("dblclick"')) {
+          return { ok: true, matched: "协作页面" };
+        }
+        if (expr.includes("acceptLabelRe")) {
+          pollTick += 1;
+          if (pollTick === 2) {
+            // 第一层：他人锁定提示弹窗
+            dom.setDialogs([
+              {
+                classes: ["p-dialog", "p-confirm-dialog"],
+                role: "alertdialog",
+                text: "提示 该页面正被 张三 锁定，确定要继续载入吗？ 否 是",
+                buttons: [
+                  { text: "否", inFooter: true },
+                  {
+                    text: "是",
+                    ariaLabel: "是",
+                    inFooter: true,
+                    onClick: () => {
+                      lockDialogClicks += 1;
+                      // 模拟 PrimeReact 单例 ConfirmDialog 原地更新内容为第二层弹窗
+                      const reused = dom.getDialogs()[0];
+                      reused.innerText =
+                        "确认 即将载入所选页面。这会替换编辑器内的所有组件。确定要载入吗？ 否 是";
+                      reused.textContent = reused.innerText;
+                      const acceptBtn = reused._buttons[1];
+                      acceptBtn.click = vi.fn(() => {
+                        replaceDialogClicks += 1;
+                        dom.setDialogs([]);
+                        pageLoaded = true;
+                      });
+                    },
+                  },
+                ],
+              },
+            ]);
+          }
+          return dom.evalScript(expr);
+        }
+        if (expr.includes("matched:") && expr.includes("serializedNodes")) {
+          return { matched: pageLoaded, nodeCount: pageLoaded ? 24 : 10 };
+        }
+        if (expr.includes("hiddenNodes")) {
+          return { snapshotAvailable: true, nodeCount: 24, hiddenNodes: [] };
+        }
+        if (expr.includes("/lock?rid=")) {
+          return true;
+        }
+        return {};
+      },
+    });
+
+    const res = await openExistingPage(bridge, {
+      name: "协作页面",
+      pollIntervalMs: 5,
+      timeoutMs: 2000,
+      confirmCooldownMs: 500,
+    });
+
+    expect(res.success).toBe(true);
+    expect(res.nodeCount).toBe(24);
+    expect(lockDialogClicks).toBe(1);
+    expect(replaceDialogClicks).toBe(1);
+    expect(res.confirmedDialogs?.length).toBe(2);
+    expect(res.confirmedDialogs?.[0]).toContain("锁定");
+    expect(res.confirmedDialogs?.[1]).toContain("即将载入所选页面");
+  });
+
+  it("openBlankCanvas polls and clicks delayed workspace-discard confirm dialog before clicking 新建空白页面", async () => {
+    let confirmPollTick = 0;
+    let discardClicked = false;
+    let opPanelVisible = false;
+    let bridgeAvailable = false;
+    const dom = createMockConfirmDom([]);
+
+    const bridge = createMockPageBridge({
+      onEvaluate: async (expr: string) => {
+        if (expr.includes("avail && avail.ok") && expr.includes("location.href")) {
+          return { href: "https://ide.example.com/", bridgeReady: true };
+        }
+        if (expr.includes('=== "新建空白页面"') && expr.includes("r.width > 0")) {
+          return opPanelVisible;
+        }
+        if (expr.includes("menubar_projectMenu__6e2_s")) {
+          return { success: true };
+        }
+        if (expr.includes('=== "开始工作"')) {
+          return { success: true };
+        }
+        if (expr.includes("acceptLabelRe")) {
+          confirmPollTick += 1;
+          // 模拟点击「开始工作」后延迟弹出的丢弃旧工作空间确认框
+          if (confirmPollTick === 3 && !discardClicked) {
+            dom.setDialogs([
+              {
+                classes: ["p-dialog", "menubar_confirmDialogCreateWorkspace__JoEGY"],
+                role: "dialog",
+                text: "确认 创建工作空间会丢弃旧的工作空间，确定继续吗？ 取消 确定",
+                buttons: [
+                  { text: "取消", inFooter: true },
+                  {
+                    text: "确定",
+                    inFooter: true,
+                    onClick: () => {
+                      discardClicked = true;
+                      dom.setDialogs([]);
+                      opPanelVisible = true;
+                    },
+                  },
+                ],
+              },
+            ]);
+          }
+          return dom.evalScript(expr);
+        }
+        if (expr.includes("WorkspaceOperationPanel_operation__g5JIE")) {
+          return { success: true, x: 100, y: 200 };
+        }
+        if (expr.includes("b.getAvailability()") && expr.includes("nodeCount")) {
+          return { available: bridgeAvailable, nodeCount: bridgeAvailable ? 1 : 0 };
+        }
+        return {};
+      },
+      onSend: async (method: string) => {
+        if (method === "Input.dispatchMouseEvent") {
+          bridgeAvailable = true;
+        }
+        return {};
+      },
+    });
+
+    const res = await openBlankCanvas(bridge, {
+      pollIntervalMs: 5,
+      timeoutMs: 2000,
+      confirmCooldownMs: 500,
+    });
+
+    expect(res.success).toBe(true);
+    expect(discardClicked).toBe(true);
+    expect(res.nodeCount).toBe(1);
+    expect(res.confirmedDialogs?.length).toBe(1);
+    expect(res.confirmedDialogs?.[0]).toContain("工作空间");
+  });
+
+  it("openExistingPage rejects immediately when CDP disconnects during load polling", async () => {
+    const bridge = createMockPageBridge({
+      onEvaluate: async (expr: string) => {
+        if (expr.includes("getAvailability")) {
+          return { href: "https://ide.example.com/", bridgeReady: true };
+        }
+        if (expr.includes("currentName")) {
+          return { currentName: "旧页面", nodeCount: 5 };
+        }
+        if (expr.includes("hasPageTree")) {
+          return true;
+        }
+        if (expr.includes('new MouseEvent("dblclick"')) {
+          return { ok: true, matched: "断连页" };
+        }
+        if (expr.includes("acceptLabelRe")) {
+          throw new Error("WebSocket is not open: readyState 3 (CLOSED)");
+        }
+        return {};
+      },
+    });
+
+    await expect(
+      openExistingPage(bridge, { name: "断连页", pollIntervalMs: 5, timeoutMs: 2000 })
+    ).rejects.toThrow(/WebSocket is not open/i);
   });
 });

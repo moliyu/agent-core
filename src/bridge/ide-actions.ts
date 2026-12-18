@@ -27,12 +27,239 @@ export interface OpenBlankCanvasResult {
   success: boolean;
   message: string;
   nodeCount: number;
+  confirmedDialogs?: string[];
 }
 
 export interface OpenBlankCanvasOptions {
   editorUrl?: string;
   editorUsername?: string;
   editorPassword?: string;
+  /** 内部轮询间隔（ms），默认 300 */
+  pollIntervalMs?: number;
+  /** 内部等待超时（ms），默认 15000 */
+  timeoutMs?: number;
+  /** 同一确认弹窗签名冷却期（ms），避免动画卸载期间重复点击，默认 1500 */
+  confirmCooldownMs?: number;
+}
+
+export interface ConfirmDialogAcceptOptions {
+  /** 允许在通用 .p-dialog 兜底匹配的关键词（用于排除非目标业务弹窗） */
+  keywords?: string[];
+  /** 上次已点击的弹窗内容签名（用于冷却期内防抖） */
+  lastClickedSignature?: string;
+  /** 上次点击距今是否仍在冷却期内 */
+  skipLastSignature?: boolean;
+}
+
+export interface ConfirmDialogAcceptResult {
+  found: boolean;
+  clicked: boolean;
+  skippedByCooldown?: boolean;
+  signature?: string;
+  buttonText?: string;
+  matchedBy?: "accept-class" | "aria-label" | "button-text";
+}
+
+interface ConfirmDialogPollState {
+  lastSignature: string;
+  lastClickedAt: number;
+  confirmedDialogs: string[];
+}
+
+export const OPEN_PAGE_CONFIRM_KEYWORDS = [
+  "载入",
+  "加载",
+  "替换",
+  "覆盖",
+  "锁定",
+  "未保存",
+  "放弃",
+  "丢弃",
+  "load",
+  "replace",
+  "overwrite",
+  "lock",
+  "unsaved",
+  "discard",
+];
+
+export const OPEN_BLANK_CANVAS_CONFIRM_KEYWORDS = [
+  "工作空间",
+  "丢弃",
+  "覆盖",
+  "替换",
+  "未保存",
+  "放弃",
+  "workspace",
+  "discard",
+  "overwrite",
+  "replace",
+  "unsaved",
+];
+
+/**
+ * 生成页面内检测并点击 Oasis IDE 确认弹窗主确认按钮的 DOM 脚本。
+ * 兼容 PrimeReact `.p-confirm-dialog` / `[role="alertdialog"]` 以及命中目标关键词的无表单 `.p-dialog`，
+ * 按钮按 `.p-confirm-dialog-accept` -> `aria-label` -> footer 精确文本（是/确定/Yes/OK）依次匹配。
+ */
+export function buildConfirmDialogAcceptScript(
+  options: ConfirmDialogAcceptOptions = {}
+): string {
+  const keywords = options.keywords ?? [];
+  const lastSig = options.lastClickedSignature ?? "";
+  const skipLast = Boolean(options.skipLastSignature);
+
+  return `(() => {
+    const norm = (s) => String(s || "").replace(/\\s+/g, " ").trim();
+    const isVisible = (el) => {
+      if (!el) return false;
+      const r = typeof el.getBoundingClientRect === "function" ? el.getBoundingClientRect() : null;
+      if (!r || r.width <= 0 || r.height <= 0) return false;
+      const s = typeof window !== "undefined" && typeof window.getComputedStyle === "function"
+        ? window.getComputedStyle(el)
+        : null;
+      if (s && (s.visibility === "hidden" || s.display === "none" || s.opacity === "0")) {
+        return false;
+      }
+      return true;
+    };
+    const isEnabled = (el) =>
+      Boolean(el) &&
+      !el.disabled &&
+      !(el.classList && el.classList.contains("p-disabled")) &&
+      (typeof el.getAttribute !== "function" || el.getAttribute("aria-disabled") !== "true");
+
+    const keywords = ${JSON.stringify(keywords)};
+    const lastSig = ${JSON.stringify(lastSig)};
+    const skipLast = ${JSON.stringify(skipLast)};
+    const acceptLabelRe = /^(确定|是|yes|ok)$/i;
+
+    const isConfirmDialogEl = (dlg) => {
+      if (!isVisible(dlg)) return false;
+      const cls = String(dlg.className || "");
+      const role = typeof dlg.getAttribute === "function" ? String(dlg.getAttribute("role") || "") : "";
+      const isExplicitConfirm =
+        (dlg.classList && dlg.classList.contains("p-confirm-dialog")) ||
+        cls.includes("p-confirm-dialog") ||
+        cls.includes("confirmDialog") ||
+        role === "alertdialog";
+      if (isExplicitConfirm) return true;
+
+      if (typeof dlg.querySelector === "function" && dlg.querySelector("input, textarea, select")) {
+        return false;
+      }
+      const text = norm(dlg.innerText || dlg.textContent || "");
+      if (!text) return false;
+      const lower = text.toLowerCase();
+      return keywords.some((kw) => lower.includes(String(kw).toLowerCase()));
+    };
+
+    const findAcceptButton = (dlg) => {
+      if (typeof dlg.querySelectorAll !== "function") return null;
+      const acceptByClass = Array.from(dlg.querySelectorAll(".p-confirm-dialog-accept"))
+        .find((b) => isVisible(b) && isEnabled(b));
+      if (acceptByClass) {
+        return { btn: acceptByClass, matchedBy: "accept-class" };
+      }
+
+      const buttons = Array.from(dlg.querySelectorAll("button")).filter((b) => isVisible(b) && isEnabled(b));
+      const acceptByAria = buttons.find((b) => {
+        const aria = typeof b.getAttribute === "function" ? norm(b.getAttribute("aria-label")) : "";
+        return Boolean(aria) && acceptLabelRe.test(aria);
+      });
+      if (acceptByAria) {
+        return { btn: acceptByAria, matchedBy: "aria-label" };
+      }
+
+      const footer = typeof dlg.querySelector === "function" ? dlg.querySelector(".p-dialog-footer") : null;
+      const footerButtons = footer && typeof footer.querySelectorAll === "function"
+        ? Array.from(footer.querySelectorAll("button")).filter((b) => isVisible(b) && isEnabled(b))
+        : buttons;
+      const acceptByText = footerButtons.find((b) => acceptLabelRe.test(norm(b.innerText || b.textContent || "")));
+      if (acceptByText) {
+        return { btn: acceptByText, matchedBy: "button-text" };
+      }
+      return null;
+    };
+
+    const dialogCandidates = Array.from(
+      document.querySelectorAll('.p-confirm-dialog, .menubar_confirmDialogCreateWorkspace__JoEGY, [role="alertdialog"], .p-dialog, [role="dialog"]')
+    );
+    const seen = new Set();
+    const dialogs = [];
+    for (const el of dialogCandidates) {
+      if (!el || seen.has(el)) continue;
+      seen.add(el);
+      if (isConfirmDialogEl(el)) dialogs.push(el);
+    }
+    dialogs.reverse();
+
+    for (const dlg of dialogs) {
+      const match = findAcceptButton(dlg);
+      if (!match) continue;
+      const signature = norm(dlg.innerText || dlg.textContent || "").slice(0, 200);
+      const buttonText = norm(
+        match.btn.innerText ||
+        match.btn.textContent ||
+        (typeof match.btn.getAttribute === "function" ? match.btn.getAttribute("aria-label") : "") ||
+        ""
+      );
+      if (skipLast && lastSig && signature === lastSig) {
+        return {
+          found: true,
+          clicked: false,
+          skippedByCooldown: true,
+          signature,
+          buttonText,
+          matchedBy: match.matchedBy,
+        };
+      }
+      match.btn.click();
+      return {
+        found: true,
+        clicked: true,
+        signature,
+        buttonText,
+        matchedBy: match.matchedBy,
+      };
+    }
+
+    return { found: false, clicked: false };
+  })()`;
+}
+
+async function tryAcceptConfirmDialog(
+  pageBridge: PageBridge,
+  state: ConfirmDialogPollState,
+  keywords: string[],
+  cooldownMs: number
+): Promise<ConfirmDialogAcceptResult> {
+  const now = Date.now();
+  const skipLastSignature = Boolean(
+    state.lastSignature && now - state.lastClickedAt < cooldownMs
+  );
+  const res = await pageBridge
+    .evaluate<ConfirmDialogAcceptResult>(
+      buildConfirmDialogAcceptScript({
+        keywords,
+        lastClickedSignature: state.lastSignature,
+        skipLastSignature,
+      })
+    )
+    .catch((err) => {
+      if (isFatalCdpError(err)) {
+        throw err;
+      }
+      return { found: false, clicked: false } as ConfirmDialogAcceptResult;
+    });
+
+  if (res && res.clicked) {
+    state.lastSignature = res.signature || "";
+    state.lastClickedAt = Date.now();
+    const record = res.signature || res.buttonText || "confirm-dialog";
+    state.confirmedDialogs.push(record);
+  }
+  return res || { found: false, clicked: false };
 }
 
 export interface EnsureIdeReadyResult {
@@ -289,17 +516,36 @@ export async function openBlankCanvas(
   pageBridge: PageBridge,
   options: OpenBlankCanvasOptions = {}
 ): Promise<OpenBlankCanvasResult> {
+  const pollIntervalMs = options.pollIntervalMs ?? 300;
+  const timeoutMs = options.timeoutMs ?? 15000;
+  const confirmCooldownMs = options.confirmCooldownMs ?? 1500;
+  const confirmState: ConfirmDialogPollState = {
+    lastSignature: "",
+    lastClickedAt: 0,
+    confirmedDialogs: [],
+  };
+
   // 0. 若当前页面停留在空白页或登录页，按配置自动打开 editorUrl 并登录
   await ensureIdeReady(pageBridge, options);
 
   // 1. 检查当前是否已经停留在工作空间面板（已有“新建空白页面”在视口中）
-  const isOpPanel = await pageBridge.evaluate<boolean>(`(() => {
-    const el = Array.from(document.querySelectorAll("*"))
-      .find(e => (e.innerText || "").trim() === "新建空白页面" && e.children.length === 0);
-    if (!el) return false;
-    const r = el.getBoundingClientRect();
-    return r.width > 0 && r.height > 0;
-  })()`);
+  const isOpPanelVisible = async (): Promise<boolean> => {
+    return await pageBridge
+      .evaluate<boolean>(`(() => {
+        const el = Array.from(document.querySelectorAll("*"))
+          .find(e => (e.innerText || "").trim() === "新建空白页面" && e.children.length === 0);
+        if (!el) return false;
+        const r = el.getBoundingClientRect();
+        return r.width > 0 && r.height > 0;
+      })()`)
+      .catch((err) => {
+        if (isFatalCdpError(err)) {
+          throw err;
+        }
+        return false;
+      });
+  };
+  const isOpPanel = await isOpPanelVisible();
 
   // 2. 若不在操作面板上，从左上角菜单开始进入
   if (!isOpPanel) {
@@ -324,7 +570,7 @@ export async function openBlankCanvas(
     }
 
     // 等待子菜单动画展开
-    await new Promise((r) => setTimeout(r, 400));
+    await new Promise((r) => setTimeout(r, Math.min(400, pollIntervalMs)));
 
     // 2.2 点击【开始工作】
     const clickStart = await pageBridge.evaluate<{ success: boolean; reason?: string }>(`(() => {
@@ -339,19 +585,21 @@ export async function openBlankCanvas(
       throw new Error(clickStart.reason);
     }
 
-    // 等待对话框或操作面板弹出
-    await new Promise((r) => setTimeout(r, 600));
-
-    // 2.3 检查是否弹出了“创建工作空间...确定要丢弃旧的工作空间”二次确认弹窗
-    await pageBridge.evaluate(`(() => {
-      const acceptBtn = document.querySelector(".p-confirm-dialog-accept, .menubar_confirmDialogCreateWorkspace__JoEGY .p-confirm-dialog-accept");
-      if (acceptBtn) {
-        acceptBtn.click();
+    // 2.3 轮询等待旧工作空间确认弹窗与操作面板出现（兼容晚于 600ms 才弹出的确认框）
+    const panelWaitStart = Date.now();
+    const panelWaitLimit = Math.min(timeoutMs, 8000);
+    while (Date.now() - panelWaitStart < panelWaitLimit) {
+      const confirmRes = await tryAcceptConfirmDialog(
+        pageBridge,
+        confirmState,
+        OPEN_BLANK_CANVAS_CONFIRM_KEYWORDS,
+        confirmCooldownMs
+      );
+      if (!confirmRes.clicked && (await isOpPanelVisible())) {
+        break;
       }
-    })()`);
-
-    // 等待旧工作空间卸载并展示操作面板
-    await new Promise((r) => setTimeout(r, 800));
+      await new Promise((r) => setTimeout(r, pollIntervalMs));
+    }
   }
 
   // 3. 点击【新建空白页面】操作卡片
@@ -395,27 +643,37 @@ export async function openBlankCanvas(
     }
   }
 
-  // 4. 轮询等待画布通信 Bridge 就绪 (最多等待 15 秒)
+  // 4. 轮询等待画布通信 Bridge 就绪 (最多等待 timeoutMs)
   const startTime = Date.now();
-  while (Date.now() - startTime < 15000) {
-    const ready = await pageBridge.evaluate<{ available: boolean; nodeCount: number }>(`(() => {
-      const b = window.__OASIS_UI_EDITOR_BRIDGE__;
-      if (!b) return { available: false, nodeCount: 0 };
-      const avail = b.getAvailability();
-      return {
-        available: Boolean(avail && avail.ok && avail.data?.available),
-        nodeCount: avail?.data?.nodeCount || 0
-      };
-    })()`);
+  while (Date.now() - startTime < timeoutMs) {
+    const ready = await pageBridge
+      .evaluate<{ available: boolean; nodeCount: number }>(`(() => {
+        const b = window.__OASIS_UI_EDITOR_BRIDGE__;
+        if (!b) return { available: false, nodeCount: 0 };
+        const avail = b.getAvailability();
+        return {
+          available: Boolean(avail && avail.ok && avail.data?.available),
+          nodeCount: avail?.data?.nodeCount || 0
+        };
+      })()`)
+      .catch((err) => {
+        if (isFatalCdpError(err)) {
+          throw err;
+        }
+        return { available: false, nodeCount: 0 };
+      });
 
     if (ready.available) {
       return {
         success: true,
         message: `已成功创建并进入新空白页面画布，Bridge 通信已就绪 (当前节点数: ${ready.nodeCount})`,
         nodeCount: ready.nodeCount,
+        ...(confirmState.confirmedDialogs.length > 0
+          ? { confirmedDialogs: confirmState.confirmedDialogs }
+          : {}),
       };
     }
-    await new Promise((r) => setTimeout(r, 500));
+    await new Promise((r) => setTimeout(r, pollIntervalMs));
   }
 
   throw new Error("点击【新建空白页面】后，画布 Bridge 未能在 15 秒内就绪，请检查画布渲染状态");
@@ -1362,6 +1620,7 @@ export interface OpenExistingPageResult {
   nodeCount: number;
   locked: boolean;
   hiddenNodeCount?: number;
+  confirmedDialogs?: string[];
   message: string;
 }
 
@@ -1498,13 +1757,6 @@ export async function openExistingPage(
 
     partial.scrollIntoView({ block: "center", inline: "nearest" });
     partial.dispatchEvent(new MouseEvent("dblclick", { bubbles: true, cancelable: true }));
-    await new Promise((r) => setTimeout(r, 400));
-
-    // 若画布有未保存改动弹出确认框，自动点确定
-    const confirmAccept = document.querySelector(".p-confirm-dialog-accept, .p-confirm-dialog button[aria-label='确定'], .p-confirm-dialog button[aria-label='是']");
-    if (confirmAccept && isVisible(confirmAccept)) {
-      confirmAccept.click();
-    }
 
     return { ok: true, matched: norm(partial.innerText) };
   })()`);
@@ -1513,10 +1765,29 @@ export async function openExistingPage(
     throw new Error(clickResult.reason || `打开页面「${targetName}」失败`);
   }
 
-  // 5. 等待画布加载目标页面完成
+  // 5. 轮询等待画布加载目标页面完成；期间持续检测并确认异步弹出的锁定/载入替换确认弹窗
+  const pollIntervalMs = options.pollIntervalMs ?? 300;
+  const timeoutMs = options.timeoutMs ?? 15000;
+  const confirmCooldownMs = options.confirmCooldownMs ?? 1500;
+  const confirmState: ConfirmDialogPollState = {
+    lastSignature: "",
+    lastClickedAt: 0,
+    confirmedDialogs: [],
+  };
+
   const startTime = Date.now();
-  while (Date.now() - startTime < 15000) {
-    await new Promise((r) => setTimeout(r, 500));
+  while (Date.now() - startTime < timeoutMs) {
+    const confirmRes = await tryAcceptConfirmDialog(
+      pageBridge,
+      confirmState,
+      OPEN_PAGE_CONFIRM_KEYWORDS,
+      confirmCooldownMs
+    );
+    if (confirmRes.clicked) {
+      await new Promise((r) => setTimeout(r, pollIntervalMs));
+      continue;
+    }
+
     const loaded = await pageBridge
       .evaluate<{ matched: boolean; nodeCount: number }>(`(() => {
         const b = window.__OASIS_UI_EDITOR_BRIDGE__;
@@ -1529,7 +1800,12 @@ export async function openExistingPage(
           nodeCount,
         };
       })()`)
-      .catch(() => ({ matched: false, nodeCount: 0 }));
+      .catch((err) => {
+        if (isFatalCdpError(err)) {
+          throw err;
+        }
+        return { matched: false, nodeCount: 0 };
+      });
 
     if (loaded.matched) {
       const reveal = await waitForCanvasReveal(pageBridge, { timeoutMs: 15000 });
@@ -1546,9 +1822,14 @@ export async function openExistingPage(
         nodeCount: finalNodeCount,
         locked,
         ...(reveal.snapshotAvailable ? { hiddenNodeCount: reveal.hiddenNodes.length } : {}),
+        ...(confirmState.confirmedDialogs.length > 0
+          ? { confirmedDialogs: confirmState.confirmedDialogs }
+          : {}),
         message: `已成功打开已有页面「${targetName}」（共 ${finalNodeCount} 个节点）${locked ? "并自动锁定" : ""}。${hiddenWarning}`,
       };
     }
+
+    await new Promise((r) => setTimeout(r, pollIntervalMs));
   }
 
   throw new Error(`双击打开页面「${targetName}」后，15 秒内画布未完成加载，请检查 IDE 页面是否弹出锁定提示或网络异常。`);
