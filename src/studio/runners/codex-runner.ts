@@ -5,13 +5,17 @@ import type {
   StudioAgentEvent,
 } from "../types.js";
 import {
+  CODEX_MCP_TOKEN_ENV_VAR,
+  runCodexAppServerTurn,
+} from "./codex-app-server.js";
+import {
   createNdjsonLineBuffer,
   probeBinary,
   spawnCli,
   terminateProcessGroup,
 } from "./process-utils.js";
 
-const MCP_TOKEN_ENV_VAR = "OASIS_STUDIO_MCP_TOKEN";
+const MCP_TOKEN_ENV_VAR = CODEX_MCP_TOKEN_ENV_VAR;
 
 export function buildCodexArgs(req: AgentRunRequest): string[] {
   // 使用独立命名空间 oasis-studio，避免与用户 ~/.codex/config.toml 中已有的 stdio oasis-editor 冲突
@@ -277,11 +281,19 @@ export function parseCodexJsonLine(
   return events;
 }
 
+export interface CodexRunnerOptions {
+  transport?: "app-server" | "exec";
+  handshakeTimeoutMs?: number;
+}
+
 export class CodexRunner implements AgentRunner {
   public readonly id = "codex" as const;
   public readonly displayName = "Codex CLI";
 
-  constructor(private readonly binary = "codex") {}
+  constructor(
+    private readonly binary = "codex",
+    private readonly options: CodexRunnerOptions = {}
+  ) {}
 
   public async probe(): Promise<AgentProbeResult> {
     const res = await probeBinary(this.binary, ["--version"]);
@@ -293,6 +305,22 @@ export class CodexRunner implements AgentRunner {
   }
 
   public async runTurn(
+    req: AgentRunRequest,
+    onEvent: (event: StudioAgentEvent) => void
+  ): Promise<{ engineSessionId?: string }> {
+    if (this.options.transport !== "exec") {
+      const appResult = await runCodexAppServerTurn(this.binary, req, onEvent, {
+        handshakeTimeoutMs: this.options.handshakeTimeoutMs,
+      });
+      if (!appResult.fallback || req.signal.aborted) {
+        return { engineSessionId: appResult.engineSessionId };
+      }
+    }
+
+    return this.runExecTurn(req, onEvent);
+  }
+
+  private async runExecTurn(
     req: AgentRunRequest,
     onEvent: (event: StudioAgentEvent) => void
   ): Promise<{ engineSessionId?: string }> {
