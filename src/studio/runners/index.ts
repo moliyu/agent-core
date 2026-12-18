@@ -5,6 +5,7 @@ import { CodexRunner } from "./codex-runner.js";
 import { createDefaultEngineRegistry } from "./engine-registry.js";
 import { PiRunner } from "./pi-runner.js";
 
+export * from "./codex-app-server.js";
 export * from "./codex-runner.js";
 export * from "./claude-code-runner.js";
 export * from "./agy-runner.js";

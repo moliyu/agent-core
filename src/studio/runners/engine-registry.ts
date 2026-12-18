@@ -117,7 +117,8 @@ export function createCodexDescriptor(runner = new CodexRunner()): EngineDescrip
   return {
     id: "codex",
     label: "Codex",
-    description: "OpenAI Codex CLI（动态挂载 Studio Streamable HTTP MCP，支持多轮 exec resume）",
+    description:
+      "OpenAI Codex CLI（优先通过 app-server JSON-RPC 逐字流式执行，兼容 exec --json 自动降级与动态挂载 Studio MCP）",
     models: [createCliDefaultModelOption("使用 ~/.codex/config.toml 或账号默认模型")],
     defaultModel: "",
     supportsMcp: true,

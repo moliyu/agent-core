@@ -11,7 +11,7 @@ import {
 } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
-import type { Readable } from "node:stream";
+import type { Readable, Writable } from "node:stream";
 import { promisify } from "node:util";
 
 const execFileAsync = promisify(execFile);
@@ -385,6 +385,11 @@ export function spawnCli(
   args: string[],
   options: SpawnOptionsWithStdioTuple<StdioNull, StdioPipe, StdioPipe>
 ): ChildProcessByStdio<null, Readable, Readable>;
+export function spawnCli(
+  binary: string,
+  args: string[],
+  options: SpawnOptionsWithStdioTuple<StdioPipe, StdioPipe, StdioPipe>
+): ChildProcessByStdio<Writable, Readable, Readable>;
 export function spawnCli(
   binary: string,
   args: string[],
