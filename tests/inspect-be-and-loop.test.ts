@@ -67,9 +67,9 @@ describe("1. inspect_be V1 zero-backend-change upgrade", () => {
     expect(urls[0]).toContain("promptSearch/TZMetaBMBEConfigPrompt");
     const tz = parseTzParams(urls[0]);
     expect(tz.limit).toBe(50);
-    expect(tz.condition["BEName-operator"]).toBe("02");
+    expect(tz.condition["BEName-operator"]).toBe("07");
     expect(tz.condition["BEName-value"]).toBe("File");
-    expect(tz.condition["ParentBeName-operator"]).toBe("14");
+    expect(tz.condition["ParentBeName-operator"]).toBe("12");
     expect(res.total).toBe(1);
     expect(res.items).toEqual([
       {
@@ -82,7 +82,7 @@ describe("1. inspect_be V1 zero-backend-change upgrade", () => {
     ]);
     expect(String(res.nextStepHint)).toContain("inspect_be");
 
-    // Chinese keyword uses beComments-operator:"02"
+    // Chinese keyword uses beComments-operator:"07"
     const zhUrls: string[] = [];
     await runInspect(
       async (req) => {
@@ -92,7 +92,7 @@ describe("1. inspect_be V1 zero-backend-change upgrade", () => {
       { beKeyword: "附件" }
     );
     const zhTz = parseTzParams(zhUrls[0]);
-    expect(zhTz.condition["beComments-operator"]).toBe("02");
+    expect(zhTz.condition["beComments-operator"]).toBe("07");
     expect(zhTz.condition["beComments-value"]).toBe("附件");
 
     // Fallback to TZBENamePrompt when TZMetaBMBEConfigPrompt fails
@@ -368,9 +368,9 @@ describe("1. inspect_be V1 zero-backend-change upgrade", () => {
     const urls1: string[] = [];
     const res1 = await runInspect(serveUnfiltered(urls1), { beKeyword: "file", onlyChildBe: true, limit: 2, offset: 0 });
     expect(parseTzParams(urls1[0]).condition).toMatchObject({
-      "BEName-operator": "02",
+      "BEName-operator": "07",
       "BEName-value": "file",
-      "ParentBeName-operator": "14",
+      "ParentBeName-operator": "12",
     });
     expect(res1.total).toBe(3);
     expect(res1.returnedCount).toBe(2);
@@ -488,7 +488,7 @@ describe("1. inspect_be V1 zero-backend-change upgrade", () => {
     );
 
     expect(promptConditions.length).toBeGreaterThanOrEqual(2);
-    expect(promptConditions[0]["ParentBeName-operator"]).toBe("14");
+    expect(promptConditions[0]["ParentBeName-operator"]).toBe("12");
     expect(promptConditions[1]["ParentBeName-operator"]).toBeUndefined();
     expect(promptConditions[1]["BEName-value"]).toBe("File");
 

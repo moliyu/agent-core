@@ -14,7 +14,7 @@ import type { FormValidationRule } from "./Form.js";
  * - 动态级联时：`config` 与 `remoteForm` 均使用 `JSExpression` 绑定对应级联键；
  * - 鉴权校验的是调用方 `{bm}:{be}:retrieve`，遇 403 查调用方 BE 权限，而非 PT 目标 BE；
  * - 脚本手调 `promptSearch` 时 `page` 必须 `>= 1`，服务端强制覆盖 `resultFld` 与 PT `Dataset`，且仅支持经典 `condition`（不支持 `conditionBuilder`）；
- * - 回显传 `initValue: true` 时服务端自动剥离 PT `Dataset` 与 `SEARCHSPEC`（已停用记录可正常回显）。
+ * - 回显传 `"initValue": "true"`（字符串 `"true"`）并配对传 `<key>-operator` 时，服务端自动剥离 PT `Dataset` 与 `SEARCHSPEC`（已停用记录可正常回显）。
  */
 export interface PromptProps {
   /** 编辑器节点内部标识，保留原有值即可 */

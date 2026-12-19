@@ -88,7 +88,7 @@
 
 > **实站高频约定（来自线上业务页面）**：
 > - **`context.updateContext((draft) => { ... })`**：传入回调修改 `draft`（如 `draft.stepAllStages = step`），**不要**直接传普通对象。
-> - **`request` 调用约定**：`url` **必须省略 `/api` 前缀**（如 `/com/{bm}/{be}/searchList`、`/system/TZTransform/transform/{code}/ZHS`、`/state-model/get/primary-path`）。
+> - **`request` 调用约定**：`url` **必须省略 `/api` 前缀**（如 `/com/{bm}/{be}/searchList`、`/system/TZTransform/transform/{code}/{lang}`（2.10+ 语言码为 `zh-CN`/`en`/`zh-TW`，旧库可能用 `ZHS`）、`/state-model/get/primary-path`）。
 > - **常用全局内置对象/函数**：
 >   - `router?.searchParams?.get("Id")`：读取 URL 查询参数（注意大小写，部分页面用 `Id` / `TenantId` / `BuId`）。
 >   - `user?.positions?.primaryPosition?.buId`：读取当前登录用户的默认组织/岗位信息。
@@ -117,10 +117,11 @@
 
 #### 查询红线（`searchList` / `promptSearch`）
 1. `condition` 键必须成对：`{ "<Field>-operator": "07", "<Field>-value": "keyword" }`；**漏传任意 `-operator` 会静默清空整批条件，导致查全表**。
-2. 操作符必须是两位数字码 `01`-`16`：`01`=EQ、`02`=NE、`03`/`04`/`05`/`06`=GT/LT/GE/LE、`07`=LIKE、`08`=START_WITH、`09`=END_WITH、`10`=IN、`11`=IS_NULL、`12`=IS_NOT_NULL、`13`=NOT_IN、`14`=BETWEEN；传英文报 `PARM_ERROR`，未知码静默回退 `EQ`。
+2. 操作符必须是两位数字码 `01`-`16`：`01`=EQ、`02`=NE、`03`=GT、`04`=GE、`05`=LT、`06`=LE、`07`=LIKE `%v%`、`08`=startsWith、`09`=endsWith、`10`=IN、`11`=IS NULL、`12`=IS NOT NULL、`13`=NOT IN、`14`=BETWEEN、`15`=`<> OR IS NULL`、`16`=`= OR IS NULL`；传英文或未知码均抛 `PARM_ERROR`。
 3. `11`/`12`（空/非空）必须配对 `<Field>-value: ""`；`10`/`13`（IN/NOT_IN）传数组且务必先 `.filter(Boolean)`（含 `null`/`""` 整条条件被丢弃）；加密字段仅允许 `01`。
-4. `page` 必须 `>= 1`（`promptSearch` 传 `page: 0` 会产生负数偏移）；`resultFld` 必填（为空报 `SEARCH_FLD_IS_NULL`）；未传 `sort` 时后端默认兜底 `Id ASC`。
-5. 字段能力：`Calculated`/`Vertical` 字段不可筛选、排序；`MReference` 可排序，筛选仅经典 `condition` 模式支持。
+4. `page` 必须 `>= 1`（`promptSearch` 传 `page: 0` 会产生负数偏移）；`resultFld` 必填（为空报 `SEARCH_FLD_IS_NULL`）；未传 `sort` 时后端默认兜底 `Id ASC`；`promptSearch` 默认受 `oasis.SearchParam.maxPrompt=100` 截断（`total` 上限 100），超过 100 条需收窄筛选条件。
+5. 字段能力：`Calculated`/`Vertical` 字段不可筛选、排序；`MReference` 可排序，筛选仅经典 `condition` 模式支持；`TZ_FIELD` 元数据字段忌同时混配 `PT_BENAME` 与 `TRANSFORM_CODE`（会引发控件渲染与 Prompt 字段复用冲突）。
+6. 转换值（Transform）红线：`searchList` 不会自动翻译 `transformCode`（返回原存储值，前端需由 `Transform`/`GridPlus` 或查码表映射）；`addObj`/`updateObj` 写入时不会自动校验值是否在枚举范围内；`/system/TZTransform/transform-list/...` 需登录态且无 `ORDER BY SORT`，单码表直查优先走 `/system/TZTransform/transform/{code}/{lang}`（直查 DB 且按 `SORT` 排序；2.10+ 语言码做等值匹配，常用 `zh-CN`/`en`/`zh-TW`）。
 
 #### 写入红线（`updateObj` / `deleteObj`）
 1. `updateObj` 原生支持 `i18nData` 且默认 `updateI18n: "Y"`：非默认语言下普通 `updateObj` 仅更新 `{TABLE}_I18N`、不改主表；需改主表时注意语言上下文或显式 `updateI18n`。

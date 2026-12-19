@@ -2244,7 +2244,11 @@ export const inspectBeTool: AgentToolDefinition = {
     transformCode: z
       .string()
       .optional()
-      .describe("可选：码表/转换编码（如 'PERSON_GENDER'），返回对应中文枚举选项列表"),
+      .describe("可选：码表/转换编码（如 'PERSON_GENDER'），返回对应枚举选项列表"),
+    language: z
+      .string()
+      .optional()
+      .describe("可选：配合 transformCode 查询码表时的语言码（如 'zh-CN'、'en'、'zh-TW' 或旧库 'ZHS'）；默认 'ZHS'（向后兼容；后端做等值匹配，2.10+ 环境若维护了 zh-CN 覆盖标签请显式传 'zh-CN'）"),
     includeSampleRow: z
       .boolean()
       .optional()
@@ -2279,6 +2283,7 @@ export const inspectBeTool: AgentToolDefinition = {
     const includeAttachmentConfigs = Boolean(args.includeAttachmentConfigs);
     const keyword = (args.keyword || "").trim();
     const transformCode = (args.transformCode || "").trim();
+    const language = (args.language || "").trim() || "ZHS";
     const rawLimit = args.limit ?? 20;
     const bmListLimit = Math.min(Math.max(rawLimit, 1), 80);
     const beSearchLimit = Math.min(Math.max(rawLimit, 1), 50);
@@ -2482,6 +2487,13 @@ export const inspectBeTool: AgentToolDefinition = {
         }
 
         const serverIgnoredCondition = filteredOutCount > 0;
+        const maxPromptCapped = serverTotal === 100 && rawFetched >= 100;
+        if (maxPromptCapped) {
+          warnings.push(
+            promptName +
+              " 服务端返回 total=100 且已拉满 100 条，可能受后端 oasis.SearchParam.maxPrompt=100 截断导致遗漏后续记录，建议缩小关键词或收窄筛选条件。"
+          );
+        }
         const total = serverIgnoredCondition
           ? matched.length
           : Number.isFinite(serverTotal)
@@ -2497,6 +2509,7 @@ export const inspectBeTool: AgentToolDefinition = {
           serverTotal,
           serverIgnoredCondition,
           scanTruncated,
+          maxPromptCapped,
           scannedCount: seen.size,
           maxScan: maxPages * pageSize,
         };
@@ -2524,7 +2537,7 @@ export const inspectBeTool: AgentToolDefinition = {
 
         const fbCond = { ...condition };
         if (fbCond["beComments-value"] !== undefined && fbCond["BEName-value"] === undefined) {
-          fbCond["BEName-operator"] = "02";
+          fbCond["BEName-operator"] = "07";
           fbCond["BEName-value"] = fbCond["beComments-value"];
           delete fbCond["beComments-operator"];
           delete fbCond["beComments-value"];
@@ -2556,12 +2569,23 @@ export const inspectBeTool: AgentToolDefinition = {
 
       if (${JSON.stringify(transformCode)}) {
         const tc = ${JSON.stringify(transformCode)};
+        const lang = ${JSON.stringify(language)};
         const tr = await bridgeRequest({
-          url: "/system/TZTransform/transform/" + encodeURIComponent(tc) + "/ZHS",
+          url: "/system/TZTransform/transform/" + encodeURIComponent(tc) + "/" + encodeURIComponent(lang),
           method: "GET",
         });
+        checkResp("转换值集合 " + tc, tr);
+        const filterNullPlaceholder = (arr) =>
+          arr.filter((item) => !(item && typeof item === "object" && "value" in item && item.value === null));
+        const rawOpts = tr?.data ?? tr;
+        const cleanedOpts = Array.isArray(rawOpts)
+          ? filterNullPlaceholder(rawOpts)
+          : rawOpts && typeof rawOpts === "object" && Array.isArray(rawOpts.data)
+            ? { ...rawOpts, data: filterNullPlaceholder(rawOpts.data) }
+            : rawOpts;
         out.transformCode = tc;
-        out.transformOptions = tr?.data ?? tr;
+        out.language = lang;
+        out.transformOptions = cleanedOpts;
       }
 
       // 模式 A：listAttachmentReady -> 探测支持附件能力的 BE（403/失败优雅降级为 File 子 BE）
@@ -2612,7 +2636,7 @@ export const inspectBeTool: AgentToolDefinition = {
           ? "TZBeAttachmentConfig 查询异常（" + attErr + "）"
           : "TZBeAttachmentConfig 返回 HTTP " + (attResp?.status ?? "?") + "（当前账号可能无 TZMetaBE:TZBeAttachmentConfig:retrieve 权限）";
         const fbRes = await queryMetaBmBePrompt(
-          { "BEName-operator": "02", "BEName-value": "File", "ParentBeName-operator": "14", "ParentBeName-value": "" },
+          { "BEName-operator": "07", "BEName-value": "File", "ParentBeName-operator": "12", "ParentBeName-value": "" },
           Math.max(attLimit, 50),
           true,
           {
@@ -2635,7 +2659,7 @@ export const inspectBeTool: AgentToolDefinition = {
                 (Number.isFinite(fbRes.serverTotal) ? " / " + fbRes.serverTotal : "") +
                 " 条记录（上限 " + fbRes.maxScan + " 条）并筛选出 " + fbRes.items.length + " 条文件子 BE 命中。"
             );
-          } else if (fbSliced.length < fbRes.total) {
+          } else if (fbRes.maxPromptCapped || fbSliced.length < fbRes.total) {
             out.truncated = true;
           }
           out.total = fbRes.total;
@@ -2646,7 +2670,7 @@ export const inspectBeTool: AgentToolDefinition = {
         }
 
         const standaloneRes = await queryMetaBmBePrompt(
-          { "BEName-operator": "02", "BEName-value": "File" },
+          { "BEName-operator": "07", "BEName-value": "File" },
           Math.max(attLimit, 50),
           true,
           {
@@ -2662,7 +2686,7 @@ export const inspectBeTool: AgentToolDefinition = {
               (Number.isFinite(standaloneRes.serverTotal) ? " / " + standaloneRes.serverTotal : "") +
               " 条记录（上限 " + standaloneRes.maxScan + " 条）并筛选出 " + standaloneRes.items.length + " 条独立文件 BE 命中。"
           );
-        } else if (standaloneSliced.length < standaloneRes.total) {
+        } else if (standaloneRes.maxPromptCapped || standaloneSliced.length < standaloneRes.total) {
           out.truncated = true;
         }
         out.standaloneFileBes = standaloneSliced;
@@ -2776,15 +2800,15 @@ export const inspectBeTool: AgentToolDefinition = {
         const condition = {};
         if (bkw) {
           if (hasNonAscii(bkw)) {
-            condition["beComments-operator"] = "02";
+            condition["beComments-operator"] = "07";
             condition["beComments-value"] = bkw;
           } else {
-            condition["BEName-operator"] = "02";
+            condition["BEName-operator"] = "07";
             condition["BEName-value"] = bkw;
           }
         }
         if (childOnly) {
-          condition["ParentBeName-operator"] = "14";
+          condition["ParentBeName-operator"] = "12";
           condition["ParentBeName-value"] = "";
         }
         const searchRes = await queryMetaBmBePrompt(condition, Math.max(lim, 50), true, {
@@ -2801,6 +2825,9 @@ export const inspectBeTool: AgentToolDefinition = {
               (Number.isFinite(searchRes.serverTotal) ? " / " + searchRes.serverTotal : "") +
               " 条记录（上限 " + searchRes.maxScan + " 条）并筛选出 " + searchRes.items.length + " 条命中；如需更多结果请缩小 beKeyword。"
           );
+        } else if (searchRes.maxPromptCapped) {
+          out.truncated = true;
+          if (hasMore) out.nextOffset = off + sliced.length;
         } else if (hasMore) {
           out.truncated = true;
           out.nextOffset = off + sliced.length;
@@ -2900,7 +2927,53 @@ export const inspectBeTool: AgentToolDefinition = {
           }
         };
 
-        const [fResp, rawDatasets, filterResp, promptResp, owningRes, attResult] = await Promise.all([
+        const fetchPrompts = async () => {
+          let promptResp = null;
+          let promptErr = null;
+          try {
+            promptResp = await bridgeRequest({
+              url: "/prompt/TZPrompt/TZPrompt/searchList?tzParams=" +
+                encodeURIComponent(JSON.stringify({
+                  resultFld: "Id,Name,BeName,LabelFieldName,ValueFieldName,Comments",
+                  sort: {},
+                  condition: { "BeName-operator": "01", "BeName-value": bn },
+                  page: 1,
+                  limit: 50,
+                  resultCount: false,
+                })),
+              method: "GET",
+            });
+          } catch (e) {
+            promptErr = e;
+          }
+
+          if (promptResp && promptResp.ok !== false && promptResp.status !== 403) {
+            return Array.isArray(promptResp?.data?.root) ? promptResp.data.root : extractRows(promptResp);
+          }
+
+          // 403 或权限/查询失败时优雅降级调 @PermissionFree 的 /prompt/summary 按 beName 过滤
+          try {
+            const summaryResp = await bridgeRequest({
+              url: "/prompt/summary",
+              method: "GET",
+            });
+            if (summaryResp && summaryResp.ok !== false && summaryResp.data !== undefined) {
+              return extractRows(summaryResp).filter((pt) => {
+                const ptBe = String(pt.beName || pt.BeName || pt.businessEntityName || "").trim();
+                return ptBe === bn;
+              });
+            }
+          } catch {}
+
+          if (promptErr) {
+            warnings.push("Prompt 列表 查询失败（" + errText(promptErr) + "），结果可能为空或不完整");
+          } else {
+            checkResp("Prompt 列表", promptResp);
+          }
+          return [];
+        };
+
+        const [fResp, rawDatasets, filterResp, rawPrompts, owningRes, attResult] = await Promise.all([
           bridgeRequest({
             url: "/business-entities/field?businessName=" + encodeURIComponent(bn),
             method: "GET",
@@ -2911,18 +2984,7 @@ export const inspectBeTool: AgentToolDefinition = {
               encodeURIComponent(JSON.stringify({ sort: {}, condition: { "BeName-operator": "01", "BeName-value": bn }, page: 1, limit: 50, resultCount: true })),
             method: "GET",
           }).catch((e) => { warnings.push("Filter 列表 查询失败（" + errText(e) + "），结果可能为空或不完整"); return null; }),
-          bridgeRequest({
-            url: "/prompt/TZPrompt/TZPrompt/searchList?tzParams=" +
-              encodeURIComponent(JSON.stringify({
-                resultFld: "Id,Name,BeName,LabelFieldName,ValueFieldName,Comments",
-                sort: {},
-                condition: { "BeName-operator": "01", "BeName-value": bn },
-                page: 1,
-                limit: 50,
-                resultCount: false,
-              })),
-            method: "GET",
-          }).catch((e) => { warnings.push("Prompt 列表 查询失败（" + errText(e) + "），结果可能为空或不完整"); return null; }),
+          fetchPrompts(),
           bmArg
             ? Promise.resolve(null)
             : queryMetaBmBePrompt({ "BEName-operator": "01", "BEName-value": bn }, 50, true, {
@@ -2935,9 +2997,6 @@ export const inspectBeTool: AgentToolDefinition = {
         checkResp("Filter 列表", filterResp);
         const rawFilters = Array.isArray(filterResp?.data?.root) ? filterResp.data.root : [];
         if (checkTotal("Filter 列表", filterResp, rawFilters)) out.truncated = true;
-
-        checkResp("Prompt 列表", promptResp);
-        const rawPrompts = Array.isArray(promptResp?.data?.root) ? promptResp.data.root : [];
 
         let suggestedBmNames = [];
         let owningBms = [];
@@ -3001,9 +3060,9 @@ export const inspectBeTool: AgentToolDefinition = {
           out.prompts = rawPrompts.map((pt) => ({
             id: pt.Id || pt.id || "",
             name: pt.Name || pt.name || "",
-            labelFieldName: pt.LabelFieldName || "",
-            valueFieldName: pt.ValueFieldName || "",
-            ...(pt.Comments ? { comments: pt.Comments } : {}),
+            labelFieldName: pt.LabelFieldName || pt.labelFieldName || "",
+            valueFieldName: pt.ValueFieldName || pt.valueFieldName || "",
+            ...(pt.Comments || pt.comments ? { comments: pt.Comments || pt.comments } : {}),
           }));
         }
         if (attResult) {
@@ -3050,10 +3109,10 @@ export const inspectBeTool: AgentToolDefinition = {
         const primaryCond = {};
         if (kw) {
           if (hasNonAscii(kw)) {
-            primaryCond["Comments-operator"] = "02";
+            primaryCond["Comments-operator"] = "07";
             primaryCond["Comments-value"] = kw;
           } else {
-            primaryCond["Name-operator"] = "02";
+            primaryCond["Name-operator"] = "07";
             primaryCond["Name-value"] = kw;
           }
         }
@@ -3087,7 +3146,7 @@ export const inspectBeTool: AgentToolDefinition = {
             stopWhenMatched: off + lim,
           });
           if (!bmRes.ok) {
-            const fbCond = !hasNonAscii(kw) ? { "Name-operator": "02", "Name-value": kw } : {};
+            const fbCond = !hasNonAscii(kw) ? { "Name-operator": "07", "Name-value": kw } : {};
             bmRes = await fetchPromptPages({
               promptName: "BmConfiguration",
               condition: fbCond,
@@ -3116,6 +3175,9 @@ export const inspectBeTool: AgentToolDefinition = {
                 (Number.isFinite(bmRes.serverTotal) ? " / " + bmRes.serverTotal : "") +
                 " 条记录（上限 " + bmRes.maxScan + " 条）并筛选出 " + bmRes.items.length + " 条命中；请尝试更精确的 keyword。"
             );
+          } else if (bmRes.maxPromptCapped) {
+            out.truncated = true;
+            if (hasMore) out.nextOffset = off + sliced.length;
           } else if (hasMore) {
             out.truncated = true;
             out.nextOffset = off + sliced.length;
@@ -3168,6 +3230,13 @@ export const inspectBeTool: AgentToolDefinition = {
           const hasMore = off + sliced.length < totalBms;
           if (Number.isFinite(respTotalNum) && respTotalNum > sliced.length && !isClientFullArray && off === 0) {
             checkTotal("BM 列表", bmResp, sliced);
+          }
+          if (respTotalNum === 100 && (off + sliced.length >= 100 || mapped.length >= 100)) {
+            out.truncated = true;
+            warnings.push(
+              usedSource +
+                " 服务端返回 total=100 且已拉满 100 条，可能受后端 oasis.SearchParam.maxPrompt=100 截断导致遗漏后续记录，建议传更精确的 keyword 或改用 beKeyword 反查。"
+            );
           }
 
           out.source = usedSource;
@@ -3230,6 +3299,10 @@ export const createPromptTool: AgentToolDefinition = {
             .string()
             .optional()
             .describe("转换值集合码表（省略时自动从 BE 元数据带出）"),
+          promptTableName: z
+            .string()
+            .optional()
+            .describe("可选：当 controlType 为 'prompt' 时的嵌套 Prompt 名称（按后端约定写入 TransformCode-value，优先于 BE 字段的 PtBeName）"),
           type: z.string().optional().describe("字段类型，默认 'normal'"),
           comments: z.string().optional().describe("备注"),
         })

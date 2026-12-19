@@ -90,7 +90,7 @@ export interface OasisLib {
 
 /** 国际化 (`locale`) */
 export interface OasisLocale {
-  /** 当前语言编码，如 `ZHS` / `en` */
+  /** 当前语言编码，2.10+ 标准为 `zh-CN` / `en` / `zh-TW`（旧环境或历史数据可能使用 `ZHS` / `ENG`，转换值查询做等值匹配需注意对齐） */
   current: string;
   /** 可选语言列表 */
   languages: Array<{ value: string; label: string }>;

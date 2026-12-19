@@ -1,6 +1,7 @@
 import { PageBridge } from "./page-bridge.js";
 import { BrowserTabSummary } from "./cdp-tabs.js";
 import {
+  AdminApiFetch,
   buildTzParamsUrl,
   connectAdminApiSession,
   extractCreatedId,
@@ -99,6 +100,8 @@ export interface EnsureTransformsResult {
   parCollectCode?: string;
   collectionId?: string;
   createdCollection?: boolean;
+  cacheRefreshed?: boolean;
+  otherLanguages?: string[];
   options?: TransformOptionDetail[];
   items?: EnsureTransformItemResult[];
   targetId?: string;
@@ -144,6 +147,7 @@ export interface DeleteTransformsResult {
   targets?: DeleteTransformTargetSummary[];
   deletedCount?: number;
   deletedCollection?: boolean;
+  cacheRefreshed?: boolean;
   targetId?: string;
   targetUrl?: string;
 }
@@ -152,6 +156,57 @@ export interface TransformActionsDeps {
   listTabs?: (port: number) => Promise<BrowserTabSummary[]>;
   openTab?: (port: number, url: string) => Promise<string | void>;
   connectTab?: (port: number, targetId: string) => Promise<PageBridge>;
+}
+
+/**
+ * 写入或删除转换值子表后，查询父集合最新 ModificationNumber 并调用一次 updateObj，
+ * 触发后端 TransformCollectionBEService.afterUpdateEntity 刷新 Redis 缓存 TransformCollection:info:<lang>。
+ */
+async function refreshTransformCollectionCache(
+  apiFetch: AdminApiFetch,
+  collectionId: string,
+  collectionCode: string,
+  fallbackDesc?: string
+): Promise<{ refreshed: boolean; warning?: string }> {
+  const latestResp = await apiFetch(
+    buildTzParamsUrl(
+      `${TRANSFORM_BASE}/searchList`,
+      { "CollectionCode-operator": "01", "CollectionCode-value": collectionCode },
+      "Id,CollectionCode,CollectionDesc,Active,ParCollectCode,ModificationNumber",
+      10
+    ),
+    "GET"
+  );
+  const rows = extractRows(latestResp.data);
+  const latestRow =
+    rows.find((c) => String(c.Id ?? "").trim() === collectionId) ||
+    rows.find((c) => String(c.CollectionCode ?? "").trim() === collectionCode);
+  const modNum =
+    String(latestRow?.ModificationNumber ?? latestRow?.modificationNumber ?? "0").trim() || "0";
+
+  const updateData: Record<string, string> = {
+    "Id-value": collectionId,
+    "ModificationNumber-value": modNum,
+    "CollectionCode-value": String(latestRow?.CollectionCode ?? collectionCode).trim() || collectionCode,
+    "CollectionDesc-value":
+      String(latestRow?.CollectionDesc ?? fallbackDesc ?? collectionCode).trim() || collectionCode,
+    "Active-value": String(latestRow?.Active ?? "Y").trim() || "Y",
+  };
+  const parCode = String(latestRow?.ParCollectCode ?? "").trim();
+  if (parCode) updateData["ParCollectCode-value"] = parCode;
+
+  const updateResp = await apiFetch(
+    `${TRANSFORM_BASE}/updateObj/${encodeURIComponent(collectionId)}`,
+    "POST",
+    { dataset: "", data: updateData }
+  );
+  if (isUnauthorizedResponse(updateResp) || isBusinessError(updateResp)) {
+    return {
+      refreshed: false,
+      warning: `父集合缓存刷新（updateObj）失败 (HTTP ${updateResp.status})，前端 /transform/lang/{lang} 可能暂读到旧 Redis 缓存。`,
+    };
+  }
+  return { refreshed: true };
 }
 
 /**
@@ -300,8 +355,11 @@ export async function ensureTransforms(
       ]);
 
       const enMap = new Map<string, { label: string; longLabel: string }>();
+      const otherLanguageSet = new Set<string>();
       for (const l of extractRows(lngResp.data)) {
-        if (String(l.Language ?? "").trim().toLowerCase() === "en") {
+        const lang = String(l.Language ?? "").trim();
+        if (!lang) continue;
+        if (lang.toLowerCase() === "en") {
           const val = String(l.TransformValue ?? "").trim();
           if (val) {
             enMap.set(val, {
@@ -309,8 +367,11 @@ export async function ensureTransforms(
               longLabel: String(l.TransformLongLabel ?? "").trim(),
             });
           }
+        } else {
+          otherLanguageSet.add(lang);
         }
       }
+      const otherLanguages = Array.from(otherLanguageSet).sort();
 
       const optionsList: TransformOptionDetail[] = extractRows(infoResp.data)
         .map((r) => {
@@ -344,10 +405,15 @@ export async function ensureTransforms(
           ? { parCollectCode: String(collRow?.ParCollectCode).trim() }
           : {}),
         collectionId,
+        ...(otherLanguages.length > 0 ? { otherLanguages } : {}),
         options: optionsList,
         targetId: tab.id,
         targetUrl: pageState.url,
-        message: `已获取转换值集合「${collectionCode}」（共 ${optionsList.length} 个枚举项）。`,
+        message:
+          `已获取转换值集合「${collectionCode}」（共 ${optionsList.length} 个枚举项）` +
+          (otherLanguages.length > 0
+            ? `；另含非 en 多语言记录：${otherLanguages.join(", ")}。`
+            : "。"),
       };
     }
 
@@ -420,19 +486,18 @@ export async function ensureTransforms(
       ),
     ]);
 
+    // 按 TransformValue 去重，与后端 TransformInfoBEService (COLLECTION_ID, TRANSFORM_VALUE) 唯一校验对齐
     const existingValues = new Set<string>();
     for (const r of extractRows(existingInfoResp.data)) {
       const val = String(r.TransformValue ?? "").trim();
-      const par = String(r.ParTransValue ?? "").trim();
-      if (val) existingValues.add(`${par}::${val}`);
+      if (val) existingValues.add(val);
     }
 
     const existingEnValues = new Set<string>();
     for (const r of extractRows(existingLngResp.data)) {
       if (String(r.Language ?? "").trim().toLowerCase() === "en") {
         const val = String(r.TransformValue ?? "").trim();
-        const par = String(r.ParTransValue ?? "").trim();
-        if (val) existingEnValues.add(`${par}::${val}`);
+        if (val) existingEnValues.add(val);
       }
     }
 
@@ -449,7 +514,7 @@ export async function ensureTransforms(
       const active = raw.active === false ? "N" : "Y";
       if (!value || !label) continue;
 
-      const dedupeKey = `${parTransValue}::${value}`;
+      const dedupeKey = value;
       let status: "created" | "existing" = "existing";
 
       if (!existingValues.has(dedupeKey)) {
@@ -534,6 +599,20 @@ export async function ensureTransforms(
     }
 
     const createdCount = results.filter((r) => r.status === "created").length;
+    const createdEnCount = results.filter((r) => r.createdEn).length;
+    let cacheRefreshed: boolean | undefined;
+    let cacheWarning = "";
+    if (createdCount > 0 || createdEnCount > 0) {
+      const refreshRes = await refreshTransformCollectionCache(
+        apiFetch,
+        collectionId,
+        collectionCode,
+        collectionDesc || String(collRow?.CollectionDesc ?? collectionCode)
+      );
+      cacheRefreshed = refreshRes.refreshed;
+      if (refreshRes.warning) cacheWarning = ` ${refreshRes.warning}`;
+    }
+
     return {
       success: true,
       status: "ensured",
@@ -542,10 +621,11 @@ export async function ensureTransforms(
       ...(parCollectCode ? { parCollectCode } : {}),
       collectionId,
       createdCollection,
+      ...(cacheRefreshed !== undefined ? { cacheRefreshed } : {}),
       items: results,
       targetId: tab.id,
       targetUrl: pageState.url,
-      message: `转换值集合「${collectionCode}」${createdCollection ? "已新建并" : ""}就绪：处理 ${results.length} 个枚举项（新增 ${createdCount} 项），可直接填入 Transform 组件或 GridPlus 列的 transformCode 属性。`,
+      message: `转换值集合「${collectionCode}」${createdCollection ? "已新建并" : ""}就绪：处理 ${results.length} 个枚举项（新增 ${createdCount} 项）${cacheRefreshed ? "，已触发父集合 updateObj 刷新 Redis 缓存" : ""}，可直接填入 Transform 组件或 GridPlus 列的 transformCode 属性。${cacheWarning}`.trim(),
     };
   } finally {
     pageBridge.connection.close();
@@ -723,6 +803,8 @@ export async function deleteTransforms(
     }
 
     let deletedCollection = false;
+    let cacheRefreshed: boolean | undefined;
+    let cacheWarning = "";
     if (deleteCollection) {
       const delColResp = await apiFetch(
         `${TRANSFORM_BASE}/deleteObj/${encodeURIComponent(collectionId)}`,
@@ -746,6 +828,15 @@ export async function deleteTransforms(
         );
       }
       deletedCollection = true;
+    } else if (targets.length > 0) {
+      const refreshRes = await refreshTransformCollectionCache(
+        apiFetch,
+        collectionId,
+        collectionCode,
+        String(collRow?.CollectionDesc ?? collectionCode)
+      );
+      cacheRefreshed = refreshRes.refreshed;
+      if (refreshRes.warning) cacheWarning = ` ${refreshRes.warning}`;
     }
 
     return {
@@ -757,11 +848,12 @@ export async function deleteTransforms(
       targets,
       deletedCount: targets.length,
       deletedCollection,
+      ...(cacheRefreshed !== undefined ? { cacheRefreshed } : {}),
       targetId: tab.id,
       targetUrl: pageState.url,
       message: deletedCollection
-        ? `已删除整个转换值集合「${collectionCode}」及其下 ${targets.length} 个枚举项。`
-        : `已从转换值集合「${collectionCode}」删除 ${targets.length} 个枚举项。`,
+        ? `已删除整个转换值集合「${collectionCode}」及其下 ${targets.length} 个枚举项。注意：受后端 beforeDeleteEntity 刷新时序缺陷影响，Redis 缓存 TransformCollection:info:<lang> 可能仍残留旧集合记录，请按需清理 Redis 缓存。`
+        : `已从转换值集合「${collectionCode}」删除 ${targets.length} 个枚举项${cacheRefreshed ? "，并已触发父集合 updateObj 刷新 Redis 缓存" : ""}。${cacheWarning}`.trim(),
     };
   } finally {
     pageBridge.connection.close();

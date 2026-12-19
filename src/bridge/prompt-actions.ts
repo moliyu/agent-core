@@ -27,6 +27,8 @@ export interface CreatePromptFieldInput {
   controlType?: string;
   /** 转换值集合码表（缺省时自动从 BE 字段元数据带出） */
   transformCode?: string;
+  /** 嵌套 Prompt 名称（当 controlType === "prompt" 时按后端约定写入 TransformCode-value，优先于 BE 元数据的 PtBeName） */
+  promptTableName?: string;
   /** 字段类型，默认 "normal" */
   type?: string;
   /** 备注 */
@@ -82,6 +84,7 @@ export interface CreatePromptFieldResult {
   displayOrder: number;
   controlType: string;
   transformCode?: string;
+  promptTableName?: string;
 }
 
 export interface CreatePromptResult {
@@ -117,6 +120,7 @@ interface RawMetaField {
   Comments?: string;
   ControlType?: string;
   TransformCode?: string;
+  PtBeName?: string;
   Type?: string;
 }
 
@@ -217,18 +221,47 @@ export async function createPrompt(
       (item) => String(item.Name ?? item.name ?? "").trim() === name
     );
     if (existing) {
+      const existingBeName = String(existing.BeName ?? existing.beName ?? "").trim();
+      const existingBeId = String(existing.BeId ?? existing.beId ?? "").trim();
+      if (existingBeName && existingBeName !== beName) {
+        throw new Error(
+          `Prompt 名称冲突：「${name}」已存在且绑定在业务实体「${existingBeName}」${existingBeId ? `（BeId: ${existingBeId}）` : ""}上，与本次请求的「${beName}」不一致；请更换 Prompt 名称或确认目标 BE。`
+        );
+      }
+      if (!existingBeName && existingBeId) {
+        const targetBeResp = await apiFetch(
+          buildTzParamsUrl(
+            "/metadata/TZMetaBE/TZMetaBE/searchList",
+            { "Name-operator": "01", "Name-value": beName },
+            "Id,Name",
+            10
+          ),
+          "GET"
+        );
+        const unauthTargetBe = checkUnauthorized(targetBeResp);
+        if (unauthTargetBe) return unauthTargetBe;
+        const targetBeRow = extractRows(targetBeResp.data).find(
+          (b) => String(b.Name ?? "").trim() === beName
+        );
+        const targetBeId = String(targetBeRow?.Id ?? "").trim();
+        if (targetBeId && targetBeId !== existingBeId) {
+          throw new Error(
+            `Prompt 名称冲突：「${name}」已存在且绑定在 BeId=${existingBeId} 上，与本次请求「${beName}」（BeId=${targetBeId}）不一致；请更换 Prompt 名称或确认目标 BE。`
+          );
+        }
+      }
       return {
         success: true,
         status: "already_exists",
         promptId: String(existing.Id ?? existing.id ?? ""),
         name,
-        beName: String(existing.BeName ?? beName),
-        beId: String(existing.BeId ?? ""),
+        beName: existingBeName || beName,
+        beId: existingBeId,
         labelField: String(existing.LabelFieldName ?? labelField),
         valueField: String(existing.ValueFieldName ?? valueField),
         targetId: apiTab.id,
         targetUrl: pageState.url || apiTab.url,
-        message: `Prompt「${name}」已存在（BE: ${existing.BeName || beName}，Label: ${existing.LabelFieldName || labelField}，Value: ${existing.ValueFieldName || valueField}），直接复用，无需重复创建。`,
+        message: `Prompt「${name}」已存在（BE: ${existingBeName || beName}，Label: ${existing.LabelFieldName || labelField}，Value: ${existing.ValueFieldName || valueField}），直接复用，无需重复创建。`,
       };
     }
 
@@ -258,7 +291,7 @@ export async function createPrompt(
       buildTzParamsUrl(
         `/metadata/TZMetaBE/TZMetaBE/${encodeURIComponent(beId)}/TZMetaField/searchList`,
         {},
-        "Id,Name,Comments,ControlType,TransformCode,Type",
+        "Id,Name,Comments,ControlType,TransformCode,PtBeName,Type",
         500
       ),
       "GET"
@@ -492,10 +525,22 @@ export async function createPrompt(
       const required = Boolean(f.required);
       const displayOrder = f.displayOrder !== undefined ? f.displayOrder : i + 1;
       const controlType = f.controlType?.trim() || inferControlType(mf);
-      const transformCode =
-        f.transformCode !== undefined
-          ? f.transformCode.trim()
-          : (mf.TransformCode || "").trim();
+      const isPromptControl = controlType.toLowerCase() === "prompt";
+      let transformCode = "";
+      let promptTableName = "";
+      if (isPromptControl) {
+        // 后端 CreatePromptBmPolicy.java:178-182 约定：CONTROL_TYPE="prompt" 时复用 TRANSFORM_CODE 存嵌套 promptTableName
+        promptTableName =
+          f.promptTableName?.trim() ||
+          (mf.PtBeName || "").trim() ||
+          (f.transformCode !== undefined ? f.transformCode.trim() : "");
+        transformCode = promptTableName;
+      } else {
+        transformCode =
+          f.transformCode !== undefined
+            ? f.transformCode.trim()
+            : (mf.TransformCode || "").trim();
+      }
       const tagCode = `${beName}.${f.fieldName}`;
 
       const fieldData: Record<string, string> = {
@@ -539,6 +584,7 @@ export async function createPrompt(
         displayOrder,
         controlType,
         ...(transformCode ? { transformCode } : {}),
+        ...(promptTableName ? { promptTableName } : {}),
       });
     }
 
