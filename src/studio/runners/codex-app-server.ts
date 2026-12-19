@@ -575,7 +575,7 @@ export async function runCodexAppServerTurn(
   const args = buildCodexAppServerArgs(req);
   const parseState = createCodexAppServerParseState(req.sessionId, req.model);
   const handshakeTimeoutMs = options.handshakeTimeoutMs ?? DEFAULT_HANDSHAKE_TIMEOUT_MS;
-  const clientVersion = options.clientVersion ?? "0.3.1";
+  const clientVersion = options.clientVersion ?? "0.3.2";
 
   return new Promise<CodexAppServerTurnOutcome>((resolve) => {
     const child = spawnCli(binary, args, {
