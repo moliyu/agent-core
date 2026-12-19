@@ -2621,25 +2621,57 @@ export const inspectBeTool: AgentToolDefinition = {
           }
         );
         const fbSliced = fbRes.items.slice(0, attLimit);
-        if (fbRes.scanTruncated) {
-          out.truncated = true;
-          warnings.push(
-            "后端未完全执行服务端过滤，客户端已扫描前 " + fbRes.scannedCount +
-              (Number.isFinite(fbRes.serverTotal) ? " / " + fbRes.serverTotal : "") +
-              " 条记录（上限 " + fbRes.maxScan + " 条）并筛选出 " + fbRes.items.length + " 条文件子 BE 命中。"
-          );
-        } else if (fbSliced.length < fbRes.total) {
-          out.truncated = true;
-        }
         out.mode = "listAttachmentReady";
         out.fallback = true;
         out.fallbackReason = fbReason;
         out.attachmentConfigs = [];
         out.childFileBes = fbSliced;
-        out.total = fbRes.total;
-        out.returnedCount = fbSliced.length;
-        out.source = fbRes.source;
-        out.nextStepHint = fbReason + "，已自动降级检索含 File 子实体的 BM/BE（childFileBes）。推荐直接使用 MultipleUpload（autoSave: true，不依赖 attachmentConfigs，仅需文件子 BE 与 parentBeIdFieldName/fileIdFieldName），选定 1 个候选后调 inspect_be({ bmName, beName }) 查看字段；若需确认新标准 Attachment 组件配置，请对已知具体 bmName+beName 调 inspect_be({ bmName, beName, includeAttachmentConfigs: true })。";
+
+        if (fbSliced.length > 0) {
+          if (fbRes.scanTruncated) {
+            out.truncated = true;
+            warnings.push(
+              "后端未完全执行服务端过滤，客户端已扫描前 " + fbRes.scannedCount +
+                (Number.isFinite(fbRes.serverTotal) ? " / " + fbRes.serverTotal : "") +
+                " 条记录（上限 " + fbRes.maxScan + " 条）并筛选出 " + fbRes.items.length + " 条文件子 BE 命中。"
+            );
+          } else if (fbSliced.length < fbRes.total) {
+            out.truncated = true;
+          }
+          out.total = fbRes.total;
+          out.returnedCount = fbSliced.length;
+          out.source = fbRes.source;
+          out.nextStepHint = fbReason + "，已自动降级检索含 File 子实体的 BM/BE（childFileBes）。推荐直接使用 MultipleUpload（autoSave: true，不依赖 attachmentConfigs，仅需文件子 BE 与 parentBeIdFieldName/fileIdFieldName），选定 1 个候选后调 inspect_be({ bmName, beName }) 查看字段；若需确认新标准 Attachment 组件配置，请对已知具体 bmName+beName 调 inspect_be({ bmName, beName, includeAttachmentConfigs: true })。";
+          return finish();
+        }
+
+        const standaloneRes = await queryMetaBmBePrompt(
+          { "BEName-operator": "02", "BEName-value": "File" },
+          Math.max(attLimit, 50),
+          true,
+          {
+            clientFilter: (item) => matchesBeFilter(item, "file", false) || matchesBeFilter(item, "附件", false),
+            stopWhenMatched: attLimit,
+          }
+        );
+        const standaloneSliced = standaloneRes.items.slice(0, attLimit);
+        if (standaloneRes.scanTruncated) {
+          out.truncated = true;
+          warnings.push(
+            "后端未完全执行服务端过滤，客户端已放宽扫描前 " + standaloneRes.scannedCount +
+              (Number.isFinite(standaloneRes.serverTotal) ? " / " + standaloneRes.serverTotal : "") +
+              " 条记录（上限 " + standaloneRes.maxScan + " 条）并筛选出 " + standaloneRes.items.length + " 条独立文件 BE 命中。"
+          );
+        } else if (standaloneSliced.length < standaloneRes.total) {
+          out.truncated = true;
+        }
+        out.standaloneFileBes = standaloneSliced;
+        out.total = standaloneRes.total;
+        out.returnedCount = standaloneSliced.length;
+        out.source = standaloneRes.source || fbRes.source;
+        out.nextStepHint = standaloneSliced.length > 0
+          ? fbReason + "，且按 onlyChildBe 检索 File 子实体返回 0 条（childFileBes 为空），已自动放宽为不限 onlyChildBe 的 File/附件 匹配并命中独立建模文件 BE（standaloneFileBes）。选定 1 个候选后调 inspect_be({ bmName, beName }) 查看字段（确认文件 ID / 关联外键字段），再结合 MultipleUpload 或 Attachment 组件方案搭建。"
+          : fbReason + "，且按 File 子实体及放宽不限 onlyChildBe 的 File/附件 匹配均返回 0 条。可改用 inspect_be({ beKeyword: '<业务域关键词>' }) 查找目标 BM/BE，或对已知 bmName+beName 调 inspect_be({ bmName, beName, includeAttachmentConfigs: true })。";
         return finish();
       }
 

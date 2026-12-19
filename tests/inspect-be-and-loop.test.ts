@@ -460,6 +460,61 @@ describe("1. inspect_be V1 zero-backend-change upgrade", () => {
     expect(res.childFileBes.map((x: any) => x.beName)).toEqual(["TzPerformanceFile"]);
   });
 
+  it("falls back to standalone File/附件 BEs when listAttachmentReady child-BE fallback returns 0 items", async () => {
+    const promptConditions: Array<Record<string, any>> = [];
+    const res = await runInspect(
+      async (req) => {
+        if (req.url.includes("TZBeAttachmentConfig/searchList")) {
+          return { ok: false, status: 403, data: { msg: "forbidden" } };
+        }
+        if (req.url.includes("TZMetaBMBEConfigPrompt")) {
+          const tz = parseTzParams(req.url);
+          promptConditions.push(tz.condition || {});
+          return {
+            ok: true,
+            data: {
+              total: 3,
+              root: [
+                { BMName: "TzOrgBM", BEName: "TzOrgMain", ParentBeName: "", beComments: "组织主表" },
+                { BMName: "TzPerformanceYear", BEName: "TzPerformanceFile", ParentBeName: "", beComments: "绩效文件" },
+                { BMName: "TzContractBM", BEName: "TzContractDoc", ParentBeName: "", beComments: "合同附件" },
+              ],
+            },
+          };
+        }
+        return { ok: false, status: 404 };
+      },
+      { listAttachmentReady: true }
+    );
+
+    expect(promptConditions.length).toBeGreaterThanOrEqual(2);
+    expect(promptConditions[0]["ParentBeName-operator"]).toBe("14");
+    expect(promptConditions[1]["ParentBeName-operator"]).toBeUndefined();
+    expect(promptConditions[1]["BEName-value"]).toBe("File");
+
+    expect(res.fallback).toBe(true);
+    expect(res.childFileBes).toEqual([]);
+    expect(res.standaloneFileBes).toEqual([
+      {
+        bmName: "TzPerformanceYear",
+        beName: "TzPerformanceFile",
+        parentBeName: null,
+        beComments: "绩效文件",
+        isChild: false,
+      },
+      {
+        bmName: "TzContractBM",
+        beName: "TzContractDoc",
+        parentBeName: null,
+        beComments: "合同附件",
+        isChild: false,
+      },
+    ]);
+    expect(res.total).toBe(2);
+    expect(res.returnedCount).toBe(2);
+    expect(String(res.nextStepHint)).toContain("standaloneFileBes");
+  });
+
   it("client-filters bmNames batch mode and degrades missing BMs to /business-entities/summary when promptSearch ignores condition", async () => {
     const summaryCalls: string[] = [];
     const res = await runInspect(
