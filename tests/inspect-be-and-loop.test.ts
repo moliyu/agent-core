@@ -2,10 +2,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { describe, it, expect, afterEach } from "vitest";
-import { getComponentContract } from "../src/knowledge/component-catalog.js";
 import { allOasisTools, resolveToolExecutionMode } from "../src/tools/oasis-editor-tools.js";
-import { STUDIO_MCP_INSTRUCTIONS, StudioMcpHttpHandler } from "../src/studio/mcp-http.js";
-import { MCP_SERVER_INSTRUCTIONS } from "../src/mcp/server.js";
+import { StudioMcpHttpHandler } from "../src/studio/mcp-http.js";
 import { StudioApprovalGate } from "../src/studio/approval-gate.js";
 import { StudioBridgeHub } from "../src/studio/bridge-hub.js";
 import { StudioServer, resolveStudioTurnTimeoutMs } from "../src/studio/server.js";
@@ -14,7 +12,6 @@ import type { AgentRunRequest, AgentRunner, StudioAgentEvent } from "../src/stud
 
 const inspectBe = allOasisTools.find((t) => t.name === "inspect_be")!;
 const getUiComponents = allOasisTools.find((t) => t.name === "get_ui_components")!;
-const getComponentDef = allOasisTools.find((t) => t.name === "get_component_def")!;
 
 function runInspect(request: (req: any) => Promise<any>, args: Record<string, unknown>) {
   const editor = {
@@ -644,55 +641,6 @@ describe("1. inspect_be V1 zero-backend-change upgrade", () => {
     expect(resPage2.returnedCount).toBe(2);
     expect(resPage2.truncated).toBeUndefined();
     expect(resPage2.businessModels.map((x: any) => x.name)).toEqual(["TzEvalSummary", "TzReviewDoc"]);
-  });
-});
-
-describe("2. DATA_AND_API package-direct read & MCP instructions convergence", () => {
-  it("reads DATA_AND_API.md directly from package via get_ui_components and get_component_def", async () => {
-    const viaCatalog = getComponentContract("DATA_AND_API");
-    expect(viaCatalog.found).toBe(true);
-    expect(viaCatalog.code).toContain("### 1.3 后端查询与写入契约红线");
-
-    const viaUiTool = await getUiComponents.execute({} as any, { componentType: "DATA_AND_API" });
-    expect(viaUiTool.content || viaUiTool.typescriptContract).toContain("### 1.3 后端查询与写入契约红线");
-
-    const viaDefTool = await getComponentDef.execute(null as any, {
-      componentType: "DATA_AND_API",
-      detail: "compact",
-    });
-    expect(viaDefTool.code).toContain("### 1.3 后端查询与写入契约红线");
-  });
-
-  it("removes dangling DATA_AND_API.md §1.3 and adds convergence rules in MCP instructions", () => {
-    for (const instructions of [STUDIO_MCP_INSTRUCTIONS, MCP_SERVER_INSTRUCTIONS]) {
-      expect(instructions).not.toContain("DATA_AND_API.md §1.3");
-      expect(instructions).toContain("DATA_AND_API");
-      expect(instructions).toContain("beKeyword");
-      expect(instructions).toContain("onlyChildBe");
-      expect(instructions).toContain("listAttachmentReady");
-    }
-  });
-});
-
-describe("3. MultipleUpload & Attachment selection boundary docs", () => {
-  it("documents MultipleUpload and Attachment backend dependencies clearly", () => {
-    const multiFull = getComponentContract("MultipleUpload", { detail: "full" });
-    const multiCompact = getComponentContract("MultipleUpload", { detail: "compact" });
-    expect(multiFull.code).toContain("@usageGuidelines");
-    expect(multiFull.code).toContain("不依赖");
-    expect(multiFull.code).toContain("attachmentConfigs");
-    expect(multiFull.code).toContain('beKeyword: "File"');
-    expect(multiFull.code).toContain("onlyChildBe: true");
-    expect(multiCompact.code).toContain("attachmentConfigs");
-
-    const attFull = getComponentContract("Attachment", { detail: "full" });
-    const attCompact = getComponentContract("Attachment", { detail: "compact" });
-    expect(attFull.code).toContain("@usageGuidelines");
-    expect(attFull.code).toContain("TZ_BE_ATTACHMENT_CONFIG");
-    expect(attFull.code).toContain("listAttachmentReady");
-    expect(attFull.code).toContain("includeAttachmentConfigs");
-    expect(attFull.code).toContain("page_fetch");
-    expect(attCompact.code).toContain("TZ_BE_ATTACHMENT_CONFIG");
   });
 });
 

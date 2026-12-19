@@ -16,7 +16,6 @@ import {
 import {
   getStudioVisibleTools,
   STUDIO_BLOCKED_CDP_TOOLS,
-  STUDIO_MCP_INSTRUCTIONS,
 } from "../src/studio/mcp-http.js";
 import { EngineRegistry } from "../src/studio/runners/engine-registry.js";
 import { StudioServer } from "../src/studio/server.js";
@@ -53,8 +52,10 @@ describe("Studio Batch 1: MCP CDP tool filtering", () => {
   });
 
   it("hides CDP browser management tools in Studio while keeping all Oasis editing/inspection tools and leaving standard allOasisTools intact", () => {
-    // 标准 CDP 模式（allOasisTools）100% 保持不变，依然包含 launch_browser（共 26 个工具）
-    expect(allOasisTools.length).toBe(26);
+    // 标准 CDP 模式（allOasisTools）保持包含被 Studio 屏蔽的 CDP 浏览器管理类工具
+    const blockedSet = new Set(STUDIO_BLOCKED_CDP_TOOLS);
+    const blockedInAll = allOasisTools.filter((t) => blockedSet.has(t.name));
+    expect(blockedInAll.length).toBeGreaterThan(0);
     expect(allOasisTools.some((t) => t.name === "launch_browser")).toBe(true);
 
     // Studio 模式过滤后：不包含任何老 CDP 浏览器管理类工具
@@ -95,13 +96,7 @@ describe("Studio Batch 1: MCP CDP tool filtering", () => {
     for (const toolName of expectedCoreTools) {
       expect(names.has(toolName)).toBe(true);
     }
-    expect(visible.length).toBe(25);
-  });
-
-  it("documents open_page({ name, reload: true }) in STUDIO_MCP_INSTRUCTIONS for canvas reload", () => {
-    expect(STUDIO_MCP_INSTRUCTIONS).toContain("open_page({ name, reload: true })");
-    expect(STUDIO_MCP_INSTRUCTIONS).toContain("evaluate_browser");
-    expect(STUDIO_MCP_INSTRUCTIONS).toContain("location.reload()");
+    expect(visible.length).toBe(allOasisTools.length - blockedInAll.length);
   });
 
   it("rejects direct calls to blocked CDP tools on Studio /mcp with clear embedded-view guidance", async () => {

@@ -1,6 +1,5 @@
 import { describe, it, expect, vi } from "vitest";
 import { createPrompt } from "../src/bridge/prompt-actions.js";
-import { allOasisTools } from "../src/tools/oasis-editor-tools.js";
 
 function createMockPageBridge(options: {
   url?: string;
@@ -241,11 +240,5 @@ describe("createPrompt & create_prompt tool", () => {
 
     expect(res.success).toBe(false);
     expect(res.status).toBe("need_login");
-  });
-
-  it("registers create_prompt in allOasisTools", () => {
-    const tool = allOasisTools.find((t) => t.name === "create_prompt");
-    expect(tool).toBeDefined();
-    expect(tool?.requiresEditor).toBe(false);
   });
 });

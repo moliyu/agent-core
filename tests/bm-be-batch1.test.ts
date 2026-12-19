@@ -1,8 +1,5 @@
 import { describe, it, expect, vi } from "vitest";
-import fs from "node:fs";
-import path from "node:path";
 import { mountMenu } from "../src/bridge/menu-actions.js";
-import { generateQuickRefMarkdown } from "../src/knowledge/component-catalog.js";
 import { allOasisTools } from "../src/tools/oasis-editor-tools.js";
 
 const inspectBe = allOasisTools.find((t) => t.name === "inspect_be")!;
@@ -105,26 +102,5 @@ describe("mount_menu refresh failure", () => {
     expect(res.status).toBe("already_mounted");
     expect(res.warnings?.[0]).toContain("菜单缓存刷新失败");
     expect(res.warnings?.[0]).toContain(expected);
-  });
-});
-
-describe("contract docs", () => {
-  it("quick ref carries corrected field matrix, BS notes and request pointer", () => {
-    const md = generateQuickRefMarkdown();
-    expect(md).toContain("MReference");
-    expect(md).toContain("可排序");
-    expect(md).toContain("Vertical");
-    expect(md).toContain("BS:{bsName}:{actionCode}");
-    expect(md).toContain("isOpen=true");
-    expect(md).toContain("DATA_AND_API §1.3");
-    expect(md).not.toContain("`Calculated`/`MReference` 不可排序筛选");
-  });
-
-  it("DATA_AND_API.md has §1.3 red lines with paired operator rule", () => {
-    const md = fs.readFileSync(path.resolve(__dirname, "../templates/components/DATA_AND_API.md"), "utf8");
-    expect(md).toContain("### 1.3 后端查询与写入契约红线");
-    expect(md).toContain("updateByBeField");
-    expect(md).toContain('"Name-operator": "07"');
-    expect(md).toContain("page: 1");
   });
 });

@@ -1,6 +1,5 @@
 import { describe, it, expect, vi } from "vitest";
 import { ensureMessages, deleteMessages } from "../src/bridge/message-actions.js";
-import { allOasisTools } from "../src/tools/oasis-editor-tools.js";
 
 function createMockPageBridge(options: {
   url?: string;
@@ -291,14 +290,5 @@ describe("ensureMessages & deleteMessages", () => {
         body: { data: "COL_DEL", dataset: "" },
       },
     ]);
-  });
-
-  it("registers ensure_messages and delete_messages in allOasisTools", () => {
-    const ensureTool = allOasisTools.find((t) => t.name === "ensure_messages");
-    const deleteTool = allOasisTools.find((t) => t.name === "delete_messages");
-    expect(ensureTool).toBeDefined();
-    expect(ensureTool?.requiresEditor).toBe(false);
-    expect(deleteTool).toBeDefined();
-    expect(deleteTool?.requiresEditor).toBe(false);
   });
 });

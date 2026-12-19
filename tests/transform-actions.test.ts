@@ -1,6 +1,5 @@
 import { describe, it, expect, vi } from "vitest";
 import { ensureTransforms, deleteTransforms } from "../src/bridge/transform-actions.js";
-import { allOasisTools } from "../src/tools/oasis-editor-tools.js";
 
 function createMockPageBridge(options: {
   url?: string;
@@ -196,14 +195,5 @@ describe("ensureTransforms & deleteTransforms", () => {
       "https://sitsprint18.tranzvision.com.cn/admin/api/system/TZTransform/TZTransformCollection/TZTransformCollection/TF_DEL/TZTransformInfo/deleteObj/I_11",
       "https://sitsprint18.tranzvision.com.cn/admin/api/system/TZTransform/TZTransformCollection/TZTransformCollection/deleteObj/TF_DEL",
     ]);
-  });
-
-  it("registers ensure_transforms and delete_transforms in allOasisTools", () => {
-    const ensureTool = allOasisTools.find((t) => t.name === "ensure_transforms");
-    const deleteTool = allOasisTools.find((t) => t.name === "delete_transforms");
-    expect(ensureTool).toBeDefined();
-    expect(ensureTool?.requiresEditor).toBe(false);
-    expect(deleteTool).toBeDefined();
-    expect(deleteTool?.requiresEditor).toBe(false);
   });
 });

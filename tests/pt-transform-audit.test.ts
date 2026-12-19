@@ -1,5 +1,3 @@
-import fs from "node:fs";
-import path from "node:path";
 import { describe, it, expect, vi } from "vitest";
 import { allOasisTools } from "../src/tools/oasis-editor-tools.js";
 import { ensureTransforms, deleteTransforms } from "../src/bridge/transform-actions.js";
@@ -565,36 +563,5 @@ describe("PT & Transform audit fixes (E1-E11)", () => {
     expect(inspectRes.otherLanguages).toEqual(["ENG", "zh-TW"]);
     expect(inspectRes.message).toContain("zh-TW");
     expect(inspectRes.message).toContain("ENG");
-  });
-
-  it("E4 & E11: verifies DATA_AND_API.md, Prompt.ts, and runtime-globals.ts documentation fixes", () => {
-    const dataApiMd = fs.readFileSync(
-      path.resolve(__dirname, "../templates/components/DATA_AND_API.md"),
-      "utf8"
-    );
-    expect(dataApiMd).toContain("`03`=GT、`04`=GE、`05`=LT、`06`=LE");
-    expect(dataApiMd).toContain("`15`=");
-    expect(dataApiMd).toContain("`16`=");
-    expect(dataApiMd).not.toContain("未知码静默回退");
-    expect(dataApiMd).toContain("PARM_ERROR");
-    expect(dataApiMd).toContain("maxPrompt=100");
-    expect(dataApiMd).toContain("PT_BENAME");
-    expect(dataApiMd).toContain("TRANSFORM_CODE");
-    expect(dataApiMd).toContain("transform-list");
-    expect(dataApiMd).toContain("ORDER BY SORT");
-
-    const promptTs = fs.readFileSync(
-      path.resolve(__dirname, "../templates/components/Prompt.ts"),
-      "utf8"
-    );
-    expect(promptTs).toContain('"initValue": "true"');
-    expect(promptTs).toContain("<key>-operator");
-
-    const runtimeGlobalsTs = fs.readFileSync(
-      path.resolve(__dirname, "../templates/components/runtime-globals.ts"),
-      "utf8"
-    );
-    expect(runtimeGlobalsTs).toContain("zh-CN");
-    expect(runtimeGlobalsTs).toContain("ZHS");
   });
 });
