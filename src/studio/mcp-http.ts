@@ -15,6 +15,7 @@ import { allOasisTools, resolveToolExecutionMode } from "../tools/oasis-editor-t
 import { WorkspaceContext } from "../workspace/context.js";
 import type { StudioApprovalGate } from "./approval-gate.js";
 import type { StudioBridgeHub } from "./bridge-hub.js";
+import { StudioTurnBudgetGuard, type StudioToolBudgetConfig } from "./tool-budget.js";
 import type { StudioSlotId } from "./types.js";
 
 export interface StudioMcpHttpOptions {
@@ -24,6 +25,8 @@ export interface StudioMcpHttpOptions {
   bridgeHub: StudioBridgeHub;
   approvalGate: StudioApprovalGate;
   getActiveSessionId?: () => string | undefined;
+  getActiveTurnId?: () => string | undefined;
+  budgetConfig?: Partial<StudioToolBudgetConfig>;
   onToolActivity?: (activity: {
     phase: "start" | "result";
     toolName: string;
@@ -59,7 +62,8 @@ export const STUDIO_MCP_INSTRUCTIONS = [
   "所有浏览器操作均通过 Studio 内嵌视图与 studio-bridge.js 执行，无需也不要启动外部 Chrome。",
   "右侧已直连 IDE 画布与业务/管理端视图，可直接调用 open_blank_canvas、open_page、inspect_ui_tree、inspect_page、interact_page、inspect_network 等工具操作或排查；高危删除（confirm: true）会触发前端确认卡片等待用户确认。",
   "需要从服务端重新加载当前画布（如他人更新了页面）时，直接调用 open_page({ name, reload: true })，无需使用 evaluate_browser 查找刷新按钮或手写 location.reload()。",
-  "/com 脚本遵守 DATA_AND_API.md §1.3 联调红线；Calculated/Vertical 字段不可筛选排序。",
+  "元数据收敛规则：用户未指定具体 BM/BE 时，优先使用 inspect_be 的 beKeyword / onlyChildBe / listAttachmentReady 定位，找到 1–2 个有数据候选即停手进入搭建，禁止拉全库 BM 逐个遍历，也禁止用 page_fetch 裸猜 /com/... 接口。",
+  "/com 联调红线：request 省略 /api 前缀；condition 键须成对（-operator 两位数字码 + -value）且 page >= 1；禁止 updateByBeField 做常规更新；Calculated/Vertical 字段不可筛选排序；完整细则调 get_ui_components({ componentType: 'DATA_AND_API' }) 或 get_component_def({ componentType: 'DATA_AND_API' }) 读取 DATA_AND_API。",
 ].join("\n");
 
 /**
@@ -72,8 +76,11 @@ export class StudioMcpHttpHandler {
     { server: Server; transport: StreamableHTTPServerTransport }
   >();
   private mutationQueue: Promise<void> = Promise.resolve();
+  private readonly budgetGuard: StudioTurnBudgetGuard;
 
-  constructor(private readonly options: StudioMcpHttpOptions) {}
+  constructor(private readonly options: StudioMcpHttpOptions) {
+    this.budgetGuard = new StudioTurnBudgetGuard(options.budgetConfig);
+  }
 
   private enqueueMutation<T>(fn: () => Promise<T>): Promise<T> {
     const run = this.mutationQueue.then(fn, fn);
@@ -159,9 +166,27 @@ export class StudioMcpHttpHandler {
 
       const workspace = WorkspaceContext.findAndLoad(this.options.workspaceDir);
       const startedAt = Date.now();
+      const activeTurnId = this.options.getActiveTurnId?.();
+      let preBudgetWarnings: string[] = [];
 
       try {
         const validatedArgs = tool.parameters.parse(rawArgs ?? {}) as Record<string, any>;
+
+        // 按 turnId 隔离的只读预算与重复调用门禁（绝不阻断写操作）
+        const preBudget = this.budgetGuard.beforeCall(activeTurnId, name, validatedArgs);
+        if (!preBudget.allowed) {
+          this.options.onToolActivity?.({
+            phase: "result",
+            toolName: name,
+            ok: false,
+            durationMs: Date.now() - startedAt,
+          });
+          return {
+            isError: true,
+            content: [{ type: "text", text: preBudget.blockReason }],
+          };
+        }
+        preBudgetWarnings = preBudget.warnings;
 
         // 高危操作二次确认门禁
         if (this.options.approvalGate.requiresApproval(name, validatedArgs)) {
@@ -185,7 +210,7 @@ export class StudioMcpHttpHandler {
 
         this.options.onToolActivity?.({ phase: "start", toolName: name, args: validatedArgs });
 
-        const mode = resolveToolExecutionMode(tool);
+        const mode = resolveToolExecutionMode(tool, validatedArgs);
 
         const getOrInitPageBridge = async (
           _excludeTargetIds?: string[],
@@ -295,6 +320,20 @@ export class StudioMcpHttpHandler {
           }
         }
 
+        const postBudget = this.budgetGuard.afterCall(activeTurnId, name, true, result);
+        if (postBudget.blockAfter) {
+          this.options.onToolActivity?.({
+            phase: "result",
+            toolName: name,
+            ok: false,
+            durationMs: Date.now() - startedAt,
+          });
+          return {
+            isError: true,
+            content: [{ type: "text", text: postBudget.blockReason }],
+          };
+        }
+
         this.options.onToolActivity?.({
           phase: "result",
           toolName: name,
@@ -302,24 +341,42 @@ export class StudioMcpHttpHandler {
           durationMs: Date.now() - startedAt,
         });
 
+        const baseText = typeof result === "string" ? result : JSON.stringify(result, null, 2);
+        const allBudgetWarnings = [...preBudget.warnings, ...postBudget.warnings];
+        const finalText =
+          allBudgetWarnings.length > 0
+            ? `${baseText}\n\n${allBudgetWarnings.join("\n")}`
+            : baseText;
+
         return {
           content: [
             {
               type: "text",
-              text: typeof result === "string" ? result : JSON.stringify(result, null, 2),
+              text: finalText,
             },
           ],
         };
       } catch (err: any) {
+        const postErrBudget = this.budgetGuard.afterCall(activeTurnId, name, false);
         this.options.onToolActivity?.({
           phase: "result",
           toolName: name,
           ok: false,
           durationMs: Date.now() - startedAt,
         });
+        const errText = `执行工具 [${name}] 出错: ${err?.message || err}`;
+        let finalErrText = errText;
+        if (postErrBudget.blockAfter) {
+          finalErrText = `${errText}\n\n${postErrBudget.blockReason}`;
+        } else {
+          const allErrWarnings = [...preBudgetWarnings, ...postErrBudget.warnings];
+          if (allErrWarnings.length > 0) {
+            finalErrText = `${errText}\n\n${allErrWarnings.join("\n")}`;
+          }
+        }
         return {
           isError: true,
-          content: [{ type: "text", text: `执行工具 [${name}] 出错: ${err?.message || err}` }],
+          content: [{ type: "text", text: finalErrText }],
         };
       }
     });
