@@ -51,32 +51,53 @@ export type AdminApiSessionResult =
       message: string;
     };
 
-export function extractRows(payload: unknown): Array<Record<string, any>> {
-  if (Array.isArray(payload)) {
-    return payload.filter((item) => item && typeof item === "object");
+export function unwrapJsonPayload(payload: unknown): unknown {
+  if (typeof payload !== "string") return payload;
+  const trimmed = payload.trim();
+  if (!trimmed || (trimmed[0] !== "{" && trimmed[0] !== "[")) return payload;
+  try {
+    return JSON.parse(trimmed);
+  } catch {
+    return payload;
   }
-  if (!payload || typeof payload !== "object") return [];
-  const obj = payload as Record<string, any>;
+}
+
+export function extractRows(payload: unknown): Array<Record<string, any>> {
+  const resolved = unwrapJsonPayload(payload);
+  if (Array.isArray(resolved)) {
+    return resolved.filter((item) => item && typeof item === "object");
+  }
+  if (!resolved || typeof resolved !== "object") return [];
+  const obj = resolved as Record<string, any>;
   for (const key of ["root", "rows", "list", "items", "records"]) {
     if (Array.isArray(obj[key])) {
       return obj[key].filter((item: unknown) => item && typeof item === "object");
     }
   }
-  if (obj.data && typeof obj.data === "object") {
+  if (
+    obj.data !== undefined &&
+    obj.data !== null &&
+    (typeof obj.data === "object" || typeof obj.data === "string")
+  ) {
     return extractRows(obj.data);
   }
   return [];
 }
 
 export function extractCreatedId(payload: unknown): string {
-  if (!payload || typeof payload !== "object") return "";
-  const obj = payload as Record<string, any>;
+  const resolved = unwrapJsonPayload(payload);
+  if (!resolved || typeof resolved !== "object") return "";
+  const obj = resolved as Record<string, any>;
   for (const key of ["Id", "id"]) {
     const val = obj[key];
     if (typeof val === "string" && val.trim()) return val.trim();
     if (typeof val === "number" && Number.isFinite(val)) return String(val);
   }
-  if (obj.data && typeof obj.data === "object") {
+  if (
+    obj.data !== undefined &&
+    obj.data !== null &&
+    (typeof obj.data === "object" || typeof obj.data === "string")
+  ) {
     return extractCreatedId(obj.data);
   }
   return "";
@@ -104,13 +125,15 @@ export function buildTzParamsUrl(
 }
 
 export function isUnauthorizedResponse(resp: PageFetchResult): boolean {
-  const code = (resp.data as any)?.code;
+  const data = unwrapJsonPayload(resp.data);
+  const code = data && typeof data === "object" ? (data as any).code : undefined;
   return resp.status === 401 || code === 401 || code === "401";
 }
 
 export function isBusinessError(resp: PageFetchResult): boolean {
   if (!resp.ok) return true;
-  const code = (resp.data as any)?.code;
+  const data = unwrapJsonPayload(resp.data);
+  const code = data && typeof data === "object" ? (data as any).code : undefined;
   return code !== undefined && String(code) !== "0";
 }
 

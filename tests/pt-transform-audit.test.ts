@@ -4,6 +4,13 @@ import { describe, it, expect, vi } from "vitest";
 import { allOasisTools } from "../src/tools/oasis-editor-tools.js";
 import { ensureTransforms, deleteTransforms } from "../src/bridge/transform-actions.js";
 import { createPrompt } from "../src/bridge/prompt-actions.js";
+import {
+  extractCreatedId,
+  extractRows,
+  isBusinessError,
+  isUnauthorizedResponse,
+  unwrapJsonPayload,
+} from "../src/bridge/oasis-admin-client.js";
 
 const inspectBe = allOasisTools.find((t) => t.name === "inspect_be")!;
 
@@ -260,7 +267,7 @@ describe("PT & Transform audit fixes (E1-E11)", () => {
     expect(fullRes.message).toMatch(/beforeDeleteEntity|Redis/);
   });
 
-  it("E5: warns when fetchPromptPages hits serverTotal === 100 and fetches 100 rows (maxPrompt=100 cap)", async () => {
+  it("E5: warns on first page when serverTotal === 100 (maxPrompt=100 cap)", async () => {
     const res = await runInspect(
       async (req) => {
         const tz = parseTzParams(req.url);
@@ -275,10 +282,23 @@ describe("PT & Transform audit fixes (E1-E11)", () => {
         }));
         return { ok: true, data: { total: 100, root: rows } };
       },
-      { beKeyword: "Order", offset: 50, limit: 50 }
+      { beKeyword: "Order", offset: 0, limit: 50 }
     );
     expect(res.truncated).toBe(true);
     expect((res.warnings || []).join("\n")).toContain("maxPrompt=100");
+  });
+
+  it("extractRows/extractCreatedId/isBusinessError handle stringified JSON responses", () => {
+    const listStr = JSON.stringify({
+      code: "0",
+      data: { total: 1, root: [{ Id: "409554498158594", Name: "TZTestPerson" }] },
+    });
+    expect(extractRows(listStr)).toEqual([{ Id: "409554498158594", Name: "TZTestPerson" }]);
+    expect(extractCreatedId(JSON.stringify({ code: "0", data: { Id: "PT_99" } }))).toBe("PT_99");
+    expect(isBusinessError({ ok: true, status: 200, data: JSON.stringify({ code: "1012", msg: "err" }) })).toBe(true);
+    expect(isBusinessError({ ok: true, status: 200, data: listStr })).toBe(false);
+    expect(isUnauthorizedResponse({ ok: true, status: 200, data: JSON.stringify({ code: "401" }) })).toBe(true);
+    expect(unwrapJsonPayload("plain text")).toBe("plain text");
   });
 
   it("E6: inspect_be(transformCode) checks response errors, filters null placeholders, and supports optional language", async () => {
@@ -312,7 +332,7 @@ describe("PT & Transform audit fixes (E1-E11)", () => {
     expect((errRes.warnings || []).join("\n")).toContain("HTTP 500");
   });
 
-  it("E7: createPrompt fetches PtBeName and writes nested promptTableName to TransformCode-value when controlType is prompt", async () => {
+  it("E7: createPrompt fetches PTBEName and writes nested promptTableName to TransformCode-value when controlType is prompt", async () => {
     const calls: Array<{ url: string; method: string; body?: any }> = [];
     const mockBridge = createMockPageBridge({
       onFetch: ({ url, method = "GET", body }) => {
@@ -336,7 +356,7 @@ describe("PT & Transform audit fixes (E1-E11)", () => {
                     Id: "F_CUST",
                     Name: "CustomerId",
                     ControlType: "prompt",
-                    PtBeName: "CustomerSelectPrompt",
+                    PTBEName: "CustomerSelectPrompt",
                     TransformCode: "WRONG_TRANSFORM",
                     Type: "Varchar",
                   },
@@ -344,7 +364,7 @@ describe("PT & Transform audit fixes (E1-E11)", () => {
                     Id: "F_OWNER",
                     Name: "OwnerId",
                     ControlType: "prompt",
-                    PtBeName: "DefaultOwnerPrompt",
+                    PTBEName: "DefaultOwnerPrompt",
                     Type: "Varchar",
                   },
                 ],
@@ -379,7 +399,7 @@ describe("PT & Transform audit fixes (E1-E11)", () => {
     expect(res.success).toBe(true);
 
     const metaFieldCall = calls.find((c) => c.url.includes("/BE_1/TZMetaField/searchList"));
-    expect(parseTzParams(metaFieldCall!.url).resultFld).toContain("PtBeName");
+    expect(parseTzParams(metaFieldCall!.url).resultFld).toContain("PTBEName");
 
     const fieldAdds = calls.filter((c) => c.url.includes("/TZPromptField/addObj"));
     const custAdd = fieldAdds.find((c) => c.body.data["FieldId-value"] === "F_CUST");

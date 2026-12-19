@@ -27,7 +27,7 @@ export interface CreatePromptFieldInput {
   controlType?: string;
   /** 转换值集合码表（缺省时自动从 BE 字段元数据带出） */
   transformCode?: string;
-  /** 嵌套 Prompt 名称（当 controlType === "prompt" 时按后端约定写入 TransformCode-value，优先于 BE 元数据的 PtBeName） */
+  /** 嵌套 Prompt 名称（当 controlType === "prompt" 时按后端约定写入 TransformCode-value，优先于 BE 元数据的 PTBEName；部分旧 BE 中 PTBEName 可能存目标 BE 名，调用方可传 promptTableName 精确覆盖） */
   promptTableName?: string;
   /** 字段类型，默认 "normal" */
   type?: string;
@@ -120,6 +120,7 @@ interface RawMetaField {
   Comments?: string;
   ControlType?: string;
   TransformCode?: string;
+  PTBEName?: string;
   PtBeName?: string;
   Type?: string;
 }
@@ -291,7 +292,7 @@ export async function createPrompt(
       buildTzParamsUrl(
         `/metadata/TZMetaBE/TZMetaBE/${encodeURIComponent(beId)}/TZMetaField/searchList`,
         {},
-        "Id,Name,Comments,ControlType,TransformCode,PtBeName,Type",
+        "Id,Name,Comments,ControlType,TransformCode,PTBEName,Type",
         500
       ),
       "GET"
@@ -532,7 +533,7 @@ export async function createPrompt(
         // 后端 CreatePromptBmPolicy.java:178-182 约定：CONTROL_TYPE="prompt" 时复用 TRANSFORM_CODE 存嵌套 promptTableName
         promptTableName =
           f.promptTableName?.trim() ||
-          (mf.PtBeName || "").trim() ||
+          (mf.PTBEName || mf.PtBeName || "").trim() ||
           (f.transformCode !== undefined ? f.transformCode.trim() : "");
         transformCode = promptTableName;
       } else {

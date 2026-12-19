@@ -2487,11 +2487,11 @@ export const inspectBeTool: AgentToolDefinition = {
         }
 
         const serverIgnoredCondition = filteredOutCount > 0;
-        const maxPromptCapped = serverTotal === 100 && rawFetched >= 100;
+        const maxPromptCapped = serverTotal === 100;
         if (maxPromptCapped) {
           warnings.push(
             promptName +
-              " 服务端返回 total=100 且已拉满 100 条，可能受后端 oasis.SearchParam.maxPrompt=100 截断导致遗漏后续记录，建议缩小关键词或收窄筛选条件。"
+              " 服务端返回 total=100，可能受后端 oasis.SearchParam.maxPrompt=100 截断导致遗漏后续记录，建议缩小关键词或收窄筛选条件。"
           );
         }
         const total = serverIgnoredCondition
@@ -3231,11 +3231,11 @@ export const inspectBeTool: AgentToolDefinition = {
           if (Number.isFinite(respTotalNum) && respTotalNum > sliced.length && !isClientFullArray && off === 0) {
             checkTotal("BM 列表", bmResp, sliced);
           }
-          if (respTotalNum === 100 && (off + sliced.length >= 100 || mapped.length >= 100)) {
+          if (respTotalNum === 100) {
             out.truncated = true;
             warnings.push(
               usedSource +
-                " 服务端返回 total=100 且已拉满 100 条，可能受后端 oasis.SearchParam.maxPrompt=100 截断导致遗漏后续记录，建议传更精确的 keyword 或改用 beKeyword 反查。"
+                " 服务端返回 total=100，可能受后端 oasis.SearchParam.maxPrompt=100 截断导致遗漏后续记录，建议传更精确的 keyword 或改用 beKeyword 反查。"
             );
           }
 
@@ -3302,7 +3302,7 @@ export const createPromptTool: AgentToolDefinition = {
           promptTableName: z
             .string()
             .optional()
-            .describe("可选：当 controlType 为 'prompt' 时的嵌套 Prompt 名称（按后端约定写入 TransformCode-value，优先于 BE 字段的 PtBeName）"),
+            .describe("可选：当 controlType 为 'prompt' 时的嵌套 Prompt 名称（按后端约定写入 TransformCode-value，优先于 BE 字段的 PTBEName；部分旧 BE 中 PTBEName 可能存目标 BE 名，可传此参数精确覆盖）"),
           type: z.string().optional().describe("字段类型，默认 'normal'"),
           comments: z.string().optional().describe("备注"),
         })
