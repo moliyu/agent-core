@@ -2345,38 +2345,175 @@ export const inspectBeTool: AgentToolDefinition = {
 
       const mapMetaBmBeRow = (r) => {
         const parentRaw = String(r.ParentBeName || r.parentBeName || "").trim();
+        const bmName = String(r.BMName || r.BmName || r.bmName || "").trim();
+        const beName = String(r.BEName || r.BeName || r.beName || "").trim();
+        if (!beName && !bmName) return null;
         return {
-          bmName: String(r.BMName || r.BmName || r.bmName || "").trim(),
-          beName: String(r.BEName || r.BeName || r.beName || "").trim(),
+          bmName,
+          beName,
           parentBeName: parentRaw || null,
           beComments: String(r.beComments || r.BeComments || r.Comments || r.comments || "").trim(),
           isChild: Boolean(parentRaw),
         };
       };
+      const metaBmBeRowKey = (item) => item.bmName + "\0" + item.beName + "\0" + (item.parentBeName || "");
+      const matchesBeFilter = (item, kwLower, childOnly) => {
+        if (childOnly && !item.parentBeName) return false;
+        if (!kwLower) return true;
+        return (
+          item.beName.toLowerCase().includes(kwLower) ||
+          item.beComments.toLowerCase().includes(kwLower) ||
+          item.bmName.toLowerCase().includes(kwLower)
+        );
+      };
 
-      const queryMetaBmBePrompt = async (condition, pageLimit, allowFallback = true) => {
-        const tzPayload = { sort: {}, condition, page: 1, limit: pageLimit, resultCount: true };
-        try {
-          const resp = await bridgeRequest({
-            url: "/com/TZMessageCollection/TZMessageCollection/promptSearch/TZMetaBMBEConfigPrompt?tzParams=" +
-              encodeURIComponent(JSON.stringify(tzPayload)),
-            method: "GET",
-          });
-          if (resp && resp.ok !== false && resp.data !== undefined) {
-            const rows = extractRows(resp).map(mapMetaBmBeRow).filter((x) => x.beName || x.bmName);
-            const totalNum = Number(resp?.data?.total);
-            return {
-              ok: true,
-              source: "TZMetaBMBEConfigPrompt",
-              resp,
-              items: rows,
-              total: Number.isFinite(totalNum) ? totalNum : rows.length,
-            };
+      const fetchPromptPages = async ({
+        promptName,
+        condition,
+        pageSize,
+        maxPages = 10,
+        mapRow,
+        rowKey,
+        clientFilter = null,
+        stopWhenMatched = null,
+      }) => {
+        const seen = new Set();
+        const matched = [];
+        let firstResp = null;
+        let serverTotal = NaN;
+        let rawFetched = 0;
+        let filteredOutCount = 0;
+        let scanTruncated = false;
+
+        for (let page = 1; page <= maxPages; page++) {
+          const tzPayload = { sort: {}, condition, page, limit: pageSize, resultCount: true };
+          let resp = null;
+          try {
+            resp = await bridgeRequest({
+              url: "/com/TZMessageCollection/TZMessageCollection/promptSearch/" + promptName + "?tzParams=" +
+                encodeURIComponent(JSON.stringify(tzPayload)),
+              method: "GET",
+            });
+          } catch (e) {
+            if (page === 1) {
+              return {
+                ok: false,
+                source: promptName,
+                resp: null,
+                error: e,
+                items: [],
+                total: 0,
+                serverTotal: NaN,
+                serverIgnoredCondition: false,
+                scanTruncated: false,
+                scannedCount: 0,
+                maxScan: maxPages * pageSize,
+              };
+            }
+            scanTruncated = true;
+            break;
           }
-        } catch {}
+
+          if (!resp || resp.ok === false || resp.data === undefined) {
+            if (page === 1) {
+              return {
+                ok: false,
+                source: promptName,
+                resp,
+                error: null,
+                items: [],
+                total: 0,
+                serverTotal: NaN,
+                serverIgnoredCondition: false,
+                scanTruncated: false,
+                scannedCount: 0,
+                maxScan: maxPages * pageSize,
+              };
+            }
+            scanTruncated = true;
+            break;
+          }
+
+          if (page === 1) {
+            firstResp = resp;
+            const tn = Number(resp?.data?.total);
+            if (Number.isFinite(tn)) serverTotal = tn;
+          }
+
+          const rawRows = extractRows(resp);
+          if (rawRows.length === 0) break;
+
+          let newUnique = 0;
+          for (const raw of rawRows) {
+            const item = mapRow(raw);
+            if (!item) continue;
+            const k = rowKey(item);
+            if (seen.has(k)) continue;
+            seen.add(k);
+            newUnique++;
+            if (!clientFilter || clientFilter(item)) {
+              matched.push(item);
+            } else {
+              filteredOutCount++;
+            }
+          }
+          rawFetched += rawRows.length;
+
+          const reachedTotal = Number.isFinite(serverTotal)
+            ? rawFetched >= serverTotal || seen.size >= serverTotal
+            : rawRows.length < pageSize;
+          if (reachedTotal) break;
+          if (newUnique === 0) {
+            scanTruncated = true;
+            break;
+          }
+          if (filteredOutCount === 0 && stopWhenMatched !== null && matched.length >= stopWhenMatched) {
+            break;
+          }
+          if (page === maxPages) {
+            scanTruncated = true;
+          }
+        }
+
+        const serverIgnoredCondition = filteredOutCount > 0;
+        const total = serverIgnoredCondition
+          ? matched.length
+          : Number.isFinite(serverTotal)
+            ? Math.max(serverTotal, matched.length)
+            : matched.length;
+        return {
+          ok: true,
+          source: promptName,
+          resp: firstResp,
+          error: null,
+          items: matched,
+          total,
+          serverTotal,
+          serverIgnoredCondition,
+          scanTruncated,
+          scannedCount: seen.size,
+          maxScan: maxPages * pageSize,
+        };
+      };
+
+      const queryMetaBmBePrompt = async (condition, pageLimit, allowFallback = true, opts = {}) => {
+        const clientFilter = opts.clientFilter || null;
+        const maxPages = opts.maxPages ?? 10;
+        const stopWhenMatched = opts.stopWhenMatched ?? null;
+        const primaryRes = await fetchPromptPages({
+          promptName: "TZMetaBMBEConfigPrompt",
+          condition,
+          pageSize: pageLimit,
+          maxPages,
+          mapRow: mapMetaBmBeRow,
+          rowKey: metaBmBeRowKey,
+          clientFilter,
+          stopWhenMatched,
+        });
+        if (primaryRes.ok) return primaryRes;
 
         if (!allowFallback) {
-          return { ok: false, source: "TZMetaBMBEConfigPrompt", resp: null, items: [], total: 0 };
+          return primaryRes;
         }
 
         const fbCond = { ...condition };
@@ -2386,28 +2523,23 @@ export const inspectBeTool: AgentToolDefinition = {
           delete fbCond["beComments-operator"];
           delete fbCond["beComments-value"];
         }
-        try {
-          const resp = await bridgeRequest({
-            url: "/com/TZMessageCollection/TZMessageCollection/promptSearch/TZBENamePrompt?tzParams=" +
-              encodeURIComponent(JSON.stringify({ sort: {}, condition: fbCond, page: 1, limit: pageLimit, resultCount: true })),
-            method: "GET",
-          });
-          if (resp && resp.ok !== false && resp.data !== undefined) {
-            const rows = extractRows(resp).map(mapMetaBmBeRow).filter((x) => x.beName || x.bmName);
-            const totalNum = Number(resp?.data?.total);
-            return {
-              ok: true,
-              source: "TZBENamePrompt",
-              resp,
-              items: rows,
-              total: Number.isFinite(totalNum) ? totalNum : rows.length,
-            };
-          }
-          checkResp("BE/BM 映射查询", resp);
-        } catch (e) {
-          warnings.push("BE/BM 映射查询失败（" + errText(e) + "），结果可能为空或不完整");
+        const fbRes = await fetchPromptPages({
+          promptName: "TZBENamePrompt",
+          condition: fbCond,
+          pageSize: pageLimit,
+          maxPages,
+          mapRow: mapMetaBmBeRow,
+          rowKey: metaBmBeRowKey,
+          clientFilter,
+          stopWhenMatched,
+        });
+        if (fbRes.ok) return fbRes;
+        if (fbRes.error) {
+          warnings.push("BE/BM 映射查询失败（" + errText(fbRes.error) + "），结果可能为空或不完整");
+        } else {
+          checkResp("BE/BM 映射查询", fbRes.resp);
         }
-        return { ok: false, source: "TZBENamePrompt", resp: null, items: [], total: 0 };
+        return fbRes;
       };
 
       const out = {};
@@ -2475,15 +2607,31 @@ export const inspectBeTool: AgentToolDefinition = {
           : "TZBeAttachmentConfig 返回 HTTP " + (attResp?.status ?? "?") + "（当前账号可能无 TZMetaBE:TZBeAttachmentConfig:retrieve 权限）";
         const fbRes = await queryMetaBmBePrompt(
           { "BEName-operator": "02", "BEName-value": "File", "ParentBeName-operator": "14", "ParentBeName-value": "" },
-          attLimit
+          Math.max(attLimit, 50),
+          true,
+          {
+            clientFilter: (item) => matchesBeFilter(item, "file", true),
+            stopWhenMatched: attLimit,
+          }
         );
+        const fbSliced = fbRes.items.slice(0, attLimit);
+        if (fbRes.scanTruncated) {
+          out.truncated = true;
+          warnings.push(
+            "后端未完全执行服务端过滤，客户端已扫描前 " + fbRes.scannedCount +
+              (Number.isFinite(fbRes.serverTotal) ? " / " + fbRes.serverTotal : "") +
+              " 条记录（上限 " + fbRes.maxScan + " 条）并筛选出 " + fbRes.items.length + " 条文件子 BE 命中。"
+          );
+        } else if (fbSliced.length < fbRes.total) {
+          out.truncated = true;
+        }
         out.mode = "listAttachmentReady";
         out.fallback = true;
         out.fallbackReason = fbReason;
         out.attachmentConfigs = [];
-        out.childFileBes = fbRes.items;
+        out.childFileBes = fbSliced;
         out.total = fbRes.total;
-        out.returnedCount = fbRes.items.length;
+        out.returnedCount = fbSliced.length;
         out.source = fbRes.source;
         out.nextStepHint = fbReason + "，已自动降级检索含 File 子实体的 BM/BE（childFileBes）。推荐直接使用 MultipleUpload（autoSave: true，不依赖 attachmentConfigs，仅需文件子 BE 与 parentBeIdFieldName/fileIdFieldName），选定 1 个候选后调 inspect_be({ bmName, beName }) 查看字段；若需确认新标准 Attachment 组件配置，请对已知具体 bmName+beName 调 inspect_be({ bmName, beName, includeAttachmentConfigs: true })。";
         return finish();
@@ -2493,61 +2641,86 @@ export const inspectBeTool: AgentToolDefinition = {
       if (${JSON.stringify(bmNamesList)}.length > 0) {
         const targetBms = ${JSON.stringify(bmNamesList)};
         const byBm = {};
-        for (const bm of targetBms) byBm[bm] = [];
+        const exactBmSet = new Set(targetBms);
+        const lowerBmMap = new Map();
+        for (const bm of targetBms) {
+          byBm[bm] = [];
+          const lower = bm.toLowerCase();
+          if (!lowerBmMap.has(lower)) lowerBmMap.set(lower, bm);
+        }
+        const resolveTargetBm = (rawBm) => {
+          if (!rawBm) return null;
+          if (exactBmSet.has(rawBm)) return rawBm;
+          return lowerBmMap.get(rawBm.toLowerCase()) || null;
+        };
+
+        const fillMissingFromSummary = async (bms) => {
+          const summaries = await Promise.all(
+            bms.map(async (bm) => {
+              try {
+                const resp = await bridgeRequest({
+                  url: "/business-entities/summary?businessModule=" + encodeURIComponent(bm),
+                  method: "GET",
+                });
+                checkResp("BM(" + bm + ") 实体列表", resp);
+                return { bm, rows: extractRows(resp) };
+              } catch (e) {
+                warnings.push("BM(" + bm + ") 实体列表 查询失败（" + errText(e) + "）");
+                return { bm, rows: [] };
+              }
+            })
+          );
+          for (const { bm, rows } of summaries) {
+            byBm[bm] = rows.map((e) => {
+              const linkStr = typeof e.link === "string" && e.link.trim() ? e.link.trim() : null;
+              const linkParts = linkStr ? linkStr.split("/").filter(Boolean) : [];
+              const parentBeName = linkParts.length >= 2 ? linkParts[linkParts.length - 2] : null;
+              return {
+                beName: e.name || e.Name || "",
+                parentBeName,
+                beComments: e.displayName || e.DisplayName || "",
+                isPrimary: !linkStr,
+              };
+            });
+          }
+        };
 
         const batchPrompt = await queryMetaBmBePrompt(
           { "BMName-operator": "10", "BMName-value": targetBms },
           200,
-          false
+          false,
+          {
+            maxPages: 5,
+            clientFilter: (item) => Boolean(resolveTargetBm(item.bmName)),
+          }
         );
 
         if (batchPrompt.ok) {
           for (const item of batchPrompt.items) {
-            if (!item.bmName) continue;
-            if (!byBm[item.bmName]) byBm[item.bmName] = [];
-            byBm[item.bmName].push({
+            const canonicalBm = resolveTargetBm(item.bmName);
+            if (!canonicalBm) continue;
+            byBm[canonicalBm].push({
               beName: item.beName,
               parentBeName: item.parentBeName,
               beComments: item.beComments,
               isPrimary: !item.parentBeName,
             });
           }
+          const missingBms = targetBms.filter((bm) => byBm[bm].length === 0);
+          let sourceLabel = batchPrompt.source;
+          if (missingBms.length > 0 && (batchPrompt.serverIgnoredCondition || batchPrompt.scanTruncated)) {
+            await fillMissingFromSummary(missingBms);
+            sourceLabel = batchPrompt.source + "+business-entities/summary";
+          }
           out.bmNames = targetBms;
-          out.source = batchPrompt.source;
+          out.source = sourceLabel;
           out.byBm = byBm;
           out.nextStepHint = "已一次性获取 " + targetBms.length + " 个 BM 的主/子 BE 映射。请选定 1 个候选调 inspect_be({ bmName, beName }) 查看字段后直接进入搭建。";
           return finish();
         }
 
         // 降级为受 10 个上限保护的并发 /business-entities/summary
-        const summaries = await Promise.all(
-          targetBms.map(async (bm) => {
-            try {
-              const resp = await bridgeRequest({
-                url: "/business-entities/summary?businessModule=" + encodeURIComponent(bm),
-                method: "GET",
-              });
-              checkResp("BM(" + bm + ") 实体列表", resp);
-              return { bm, rows: extractRows(resp) };
-            } catch (e) {
-              warnings.push("BM(" + bm + ") 实体列表 查询失败（" + errText(e) + "）");
-              return { bm, rows: [] };
-            }
-          })
-        );
-        for (const { bm, rows } of summaries) {
-          byBm[bm] = rows.map((e) => {
-            const linkStr = typeof e.link === "string" && e.link.trim() ? e.link.trim() : null;
-            const linkParts = linkStr ? linkStr.split("/").filter(Boolean) : [];
-            const parentBeName = linkParts.length >= 2 ? linkParts[linkParts.length - 2] : null;
-            return {
-              beName: e.name || e.Name || "",
-              parentBeName,
-              beComments: e.displayName || e.DisplayName || "",
-              isPrimary: !linkStr,
-            };
-          });
-        }
+        await fillMissingFromSummary(targetBms);
         out.bmNames = targetBms;
         out.source = "business-entities/summary";
         out.byBm = byBm;
@@ -2558,8 +2731,10 @@ export const inspectBeTool: AgentToolDefinition = {
       // 模式 C：beKeyword / onlyChildBe 按 BE 反查所属 BM 或查子实体
       if (${JSON.stringify(beKeyword)} || (${JSON.stringify(onlyChildBe)} && !${JSON.stringify(bmNameArg)} && !${JSON.stringify(beName)})) {
         const bkw = ${JSON.stringify(beKeyword)};
+        const bkwLower = bkw.toLowerCase();
         const childOnly = ${JSON.stringify(onlyChildBe)};
         const lim = ${JSON.stringify(beSearchLimit)};
+        const off = ${JSON.stringify(offset)};
         const condition = {};
         if (bkw) {
           if (hasNonAscii(bkw)) {
@@ -2574,15 +2749,33 @@ export const inspectBeTool: AgentToolDefinition = {
           condition["ParentBeName-operator"] = "14";
           condition["ParentBeName-value"] = "";
         }
-        const searchRes = await queryMetaBmBePrompt(condition, lim, true);
+        const searchRes = await queryMetaBmBePrompt(condition, Math.max(lim, 50), true, {
+          clientFilter: (item) => matchesBeFilter(item, bkwLower, childOnly),
+          stopWhenMatched: off + lim,
+        });
+        const sliced = searchRes.items.slice(off, off + lim);
+        const totalMatched = searchRes.total;
+        const hasMore = off + sliced.length < totalMatched;
+        if (searchRes.scanTruncated) {
+          out.truncated = true;
+          warnings.push(
+            "后端未完全执行服务端过滤，客户端已扫描前 " + searchRes.scannedCount +
+              (Number.isFinite(searchRes.serverTotal) ? " / " + searchRes.serverTotal : "") +
+              " 条记录（上限 " + searchRes.maxScan + " 条）并筛选出 " + searchRes.items.length + " 条命中；如需更多结果请缩小 beKeyword。"
+          );
+        } else if (hasMore) {
+          out.truncated = true;
+          out.nextOffset = off + sliced.length;
+        }
         if (bkw) out.beKeyword = bkw;
         if (childOnly) out.onlyChildBe = true;
+        if (off > 0) out.offset = off;
         out.source = searchRes.source;
-        out.total = searchRes.total;
-        out.returnedCount = searchRes.items.length;
-        out.items = searchRes.items;
-        out.nextStepHint = searchRes.items.length > 0
-          ? "已命中 " + searchRes.items.length + " 个 BE/BM 映射（总计 " + searchRes.total + "）。请直接选定 1 个候选调用 inspect_be({ bmName: '" + (searchRes.items[0].bmName || "<bmName>") + "', beName: '" + (searchRes.items[0].beName || "<beName>") + "' }) 查看字段后进入搭建，禁止继续全库遍历。"
+        out.total = totalMatched;
+        out.returnedCount = sliced.length;
+        out.items = sliced;
+        out.nextStepHint = sliced.length > 0
+          ? "已命中 " + sliced.length + " 个 BE/BM 映射（总计 " + totalMatched + "）。请直接选定 1 个候选调用 inspect_be({ bmName: '" + (sliced[0].bmName || "<bmName>") + "', beName: '" + (sliced[0].beName || "<beName>") + "' }) 查看字段后进入搭建，禁止继续全库遍历。"
           : "未命中匹配 BE，可尝试更短的英文/中文 beKeyword，或调用 inspect_be({ listAttachmentReady: true }) 探测已配附件的实体。";
         return finish();
       }
@@ -2694,7 +2887,9 @@ export const inspectBeTool: AgentToolDefinition = {
           }).catch((e) => { warnings.push("Prompt 列表 查询失败（" + errText(e) + "），结果可能为空或不完整"); return null; }),
           bmArg
             ? Promise.resolve(null)
-            : queryMetaBmBePrompt({ "BEName-operator": "01", "BEName-value": bn }, 50, true),
+            : queryMetaBmBePrompt({ "BEName-operator": "01", "BEName-value": bn }, 50, true, {
+                clientFilter: (item) => item.beName === bn && Boolean(item.bmName),
+              }),
           fetchAttachmentConfigs(),
         ]);
 
@@ -2712,13 +2907,20 @@ export const inspectBeTool: AgentToolDefinition = {
           suggestedBmNames = [bmArg];
         } else if (owningRes && owningRes.items.length > 0) {
           owningBms = owningRes.items
-            .filter((m) => m.bmName)
+            .filter((m) => m.bmName && m.beName === bn)
             .map((m) => ({
               bmName: m.bmName,
               parentBeName: m.parentBeName,
               isPrimary: !m.parentBeName,
             }));
           suggestedBmNames = Array.from(new Set(owningBms.map((m) => m.bmName))).slice(0, 10);
+        }
+        if (owningRes && owningRes.scanTruncated) {
+          warnings.push(
+            "所属 BM 反查已扫描前 " + owningRes.scannedCount +
+              (Number.isFinite(owningRes.serverTotal) ? " / " + owningRes.serverTotal : "") +
+              " 条记录（上限 " + owningRes.maxScan + " 条），owningBms 可能不完整。"
+          );
         }
 
         out.beName = bn;
@@ -2818,76 +3020,131 @@ export const inspectBeTool: AgentToolDefinition = {
           }
         }
 
-        let bmResp = null;
-        let usedSource = "TZBMNamePrompt";
-        try {
-          bmResp = await bridgeRequest({
-            url: "/com/TZMessageCollection/TZMessageCollection/promptSearch/TZBMNamePrompt?tzParams=" +
-              encodeURIComponent(JSON.stringify({ sort: {}, condition: primaryCond, page: serverPage, limit: lim, resultCount: true })),
-            method: "GET",
-          });
-        } catch {
-          bmResp = null;
-        }
+        const mapBmRow = (r) => {
+          const name = String(r.Name || r.name || "").trim();
+          if (!name) return null;
+          const primaryBe = r.PrimaryBEName || r.primaryBeName;
+          return {
+            name,
+            ...(primaryBe ? { primaryBeName: primaryBe } : {}),
+            module: r.Module || r.module || "",
+            comments: r.Comments || r.comments || "",
+          };
+        };
+        const matchesBmKeyword = (x) =>
+          x.name.toLowerCase().includes(kwLower) ||
+          (x.comments || "").toLowerCase().includes(kwLower) ||
+          (x.module || "").toLowerCase().includes(kwLower) ||
+          (x.primaryBeName || "").toLowerCase().includes(kwLower);
 
-        if (!bmResp || bmResp.ok === false || bmResp.data === undefined) {
-          usedSource = "BmConfiguration";
-          const fbCond = kw && !hasNonAscii(kw) ? { "Name-operator": "02", "Name-value": kw } : {};
+        if (kwLower) {
+          let bmRes = await fetchPromptPages({
+            promptName: "TZBMNamePrompt",
+            condition: primaryCond,
+            pageSize: 80,
+            maxPages: 10,
+            mapRow: mapBmRow,
+            rowKey: (x) => x.name,
+            clientFilter: matchesBmKeyword,
+            stopWhenMatched: off + lim,
+          });
+          if (!bmRes.ok) {
+            const fbCond = !hasNonAscii(kw) ? { "Name-operator": "02", "Name-value": kw } : {};
+            bmRes = await fetchPromptPages({
+              promptName: "BmConfiguration",
+              condition: fbCond,
+              pageSize: 80,
+              maxPages: 10,
+              mapRow: mapBmRow,
+              rowKey: (x) => x.name,
+              clientFilter: matchesBmKeyword,
+              stopWhenMatched: off + lim,
+            });
+            if (!bmRes.ok) {
+              if (bmRes.error) {
+                warnings.push("BM 列表 查询失败（" + errText(bmRes.error) + "），结果可能为空或不完整");
+              } else {
+                checkResp("BM 列表", bmRes.resp);
+              }
+            }
+          }
+          const sliced = bmRes.items.slice(off, off + lim);
+          const totalBms = bmRes.total;
+          const hasMore = off + sliced.length < totalBms;
+          if (bmRes.scanTruncated) {
+            out.truncated = true;
+            warnings.push(
+              "后端未完全执行服务端过滤，BM 列表客户端已扫描前 " + bmRes.scannedCount +
+                (Number.isFinite(bmRes.serverTotal) ? " / " + bmRes.serverTotal : "") +
+                " 条记录（上限 " + bmRes.maxScan + " 条）并筛选出 " + bmRes.items.length + " 条命中；请尝试更精确的 keyword。"
+            );
+          } else if (hasMore) {
+            out.truncated = true;
+            out.nextOffset = off + sliced.length;
+          }
+          out.source = bmRes.source;
+          out.totalBusinessModels = totalBms;
+          if (off > 0) out.offset = off;
+          out.returnedCount = sliced.length;
+          out.businessModels = sliced;
+          out.bmHint = hasMore
+            ? "当前返回第 " + (off + 1) + "-" + (off + sliced.length) + " 条（共 " + totalBms + " 条），可传更精确的 keyword 或 offset: " + (off + sliced.length) + "；如需按子实体或附件定位 BM，请改用 beKeyword / onlyChildBe / listAttachmentReady，禁止逐个展开全部 BM。"
+            : "请先从 businessModels 选定业务模型 bmName（对应 ROOT.bmName），再调用 inspect_be({ bmName }) 获取该模型下全部主/子业务实体（BE）。";
+        } else {
+          let bmResp = null;
+          let usedSource = "TZBMNamePrompt";
           try {
             bmResp = await bridgeRequest({
-              url: "/com/TZMessageCollection/TZMessageCollection/promptSearch/BmConfiguration?tzParams=" +
-                encodeURIComponent(JSON.stringify({ sort: {}, condition: fbCond, page: serverPage, limit: lim, resultCount: true })),
+              url: "/com/TZMessageCollection/TZMessageCollection/promptSearch/TZBMNamePrompt?tzParams=" +
+                encodeURIComponent(JSON.stringify({ sort: {}, condition: primaryCond, page: serverPage, limit: lim, resultCount: true })),
               method: "GET",
             });
-            checkResp("BM 列表", bmResp);
-          } catch (e) {
-            warnings.push("BM 列表 查询失败（" + errText(e) + "），结果可能为空或不完整");
+          } catch {
             bmResp = null;
           }
+
+          if (!bmResp || bmResp.ok === false || bmResp.data === undefined) {
+            usedSource = "BmConfiguration";
+            try {
+              bmResp = await bridgeRequest({
+                url: "/com/TZMessageCollection/TZMessageCollection/promptSearch/BmConfiguration?tzParams=" +
+                  encodeURIComponent(JSON.stringify({ sort: {}, condition: {}, page: serverPage, limit: lim, resultCount: true })),
+                method: "GET",
+              });
+              checkResp("BM 列表", bmResp);
+            } catch (e) {
+              warnings.push("BM 列表 查询失败（" + errText(e) + "），结果可能为空或不完整");
+              bmResp = null;
+            }
+          }
+
+          const mapped = extractRows(bmResp).map(mapBmRow).filter(Boolean);
+          const respTotalNum = Number(bmResp?.data?.total);
+          const isClientFullArray = mapped.length > lim;
+          const sliced = isClientFullArray ? mapped.slice(off, off + lim) : mapped.slice(0, lim);
+          const totalBms = Number.isFinite(respTotalNum)
+            ? respTotalNum
+            : isClientFullArray
+              ? mapped.length
+              : off + sliced.length;
+          const hasMore = off + sliced.length < totalBms;
+          if (Number.isFinite(respTotalNum) && respTotalNum > sliced.length && !isClientFullArray && off === 0) {
+            checkTotal("BM 列表", bmResp, sliced);
+          }
+
+          out.source = usedSource;
+          out.totalBusinessModels = totalBms;
+          if (off > 0) out.offset = off;
+          out.returnedCount = sliced.length;
+          out.businessModels = sliced;
+          if (hasMore) {
+            out.truncated = true;
+            out.nextOffset = off + sliced.length;
+          }
+          out.bmHint = hasMore
+            ? "当前返回第 " + (off + 1) + "-" + (off + sliced.length) + " 条（共 " + totalBms + " 条），可传更精确的 keyword 或 offset: " + (off + sliced.length) + "；如需按子实体或附件定位 BM，请改用 beKeyword / onlyChildBe / listAttachmentReady，禁止逐个展开全部 BM。"
+            : "请先从 businessModels 选定业务模型 bmName（对应 ROOT.bmName），再调用 inspect_be({ bmName }) 获取该模型下全部主/子业务实体（BE）。";
         }
-
-        const rawRows = extractRows(bmResp);
-        const mapped = rawRows.map((r) => ({
-          name: r.Name || r.name || "",
-          ...(r.PrimaryBEName || r.primaryBeName ? { primaryBeName: r.PrimaryBEName || r.primaryBeName } : {}),
-          module: r.Module || r.module || "",
-          comments: r.Comments || r.comments || "",
-        })).filter((x) => x.name);
-
-        const filtered = kwLower
-          ? mapped.filter((x) =>
-              x.name.toLowerCase().includes(kwLower) ||
-              (x.comments || "").toLowerCase().includes(kwLower) ||
-              (x.module || "").toLowerCase().includes(kwLower) ||
-              (x.primaryBeName || "").toLowerCase().includes(kwLower)
-            )
-          : mapped;
-
-        const respTotalNum = Number(bmResp?.data?.total);
-        const isClientFullArray = filtered.length > lim;
-        const sliced = isClientFullArray ? filtered.slice(off, off + lim) : filtered.slice(0, lim);
-        const totalBms = Number.isFinite(respTotalNum)
-          ? respTotalNum
-          : isClientFullArray
-            ? filtered.length
-            : off + sliced.length;
-        const hasMore = off + sliced.length < totalBms;
-        if (Number.isFinite(respTotalNum) && respTotalNum > sliced.length && !isClientFullArray && off === 0) {
-          checkTotal("BM 列表", bmResp, sliced);
-        }
-
-        out.source = usedSource;
-        out.totalBusinessModels = totalBms;
-        if (off > 0) out.offset = off;
-        out.returnedCount = sliced.length;
-        out.businessModels = sliced;
-        if (hasMore) {
-          out.truncated = true;
-          out.nextOffset = off + sliced.length;
-        }
-        out.bmHint = hasMore
-          ? "当前返回第 " + (off + 1) + "-" + (off + sliced.length) + " 条（共 " + totalBms + " 条），可传更精确的 keyword 或 offset: " + (off + sliced.length) + "；如需按子实体或附件定位 BM，请改用 beKeyword / onlyChildBe / listAttachmentReady，禁止逐个展开全部 BM。"
-          : "请先从 businessModels 选定业务模型 bmName（对应 ROOT.bmName），再调用 inspect_be({ bmName }) 获取该模型下全部主/子业务实体（BE）。";
       }
 
       return finish();

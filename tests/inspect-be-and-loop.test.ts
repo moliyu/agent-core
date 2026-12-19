@@ -330,6 +330,266 @@ describe("1. inspect_be V1 zero-backend-change upgrade", () => {
     expect(res.owningBms).toEqual([{ bmName: "OrderBM", parentBeName: "Order", isPrimary: false }]);
     expect(res.suggestedBmNames).toEqual(["OrderBM"]);
   });
+
+  it("client-filters beKeyword + onlyChildBe across bounded pages when promptSearch ignores condition (incl. TZBENamePrompt fallback & cap warning)", async () => {
+    const allRows = [
+      ...Array.from({ length: 50 }, (_, i) => ({
+        BMName: `OrgBM_${i}`,
+        BEName: `OrgEntity_${i}`,
+        ParentBeName: i % 3 === 0 ? `OrgParent_${i}` : "",
+        beComments: `组织实体 ${i}`,
+      })),
+      { BMName: "TzPerformanceYear", BEName: "TzMainFile", ParentBeName: "", beComments: "主文件实体（无父BE）" },
+      { BMName: "TzPerformanceYear", BEName: "TzPerformanceFile", ParentBeName: "TzPerformanceBu", beComments: "绩效附件" },
+      { BMName: "TzAuditBM", BEName: "TzAuditDoc", ParentBeName: "TzAudit", beComments: "Audit File Attachment" },
+      { BMName: "FileArchiveBM", BEName: "ArchiveItem", ParentBeName: "ArchiveMain", beComments: "归档明细" },
+      ...Array.from({ length: 16 }, (_, i) => ({
+        BMName: `TailBM_${i}`,
+        BEName: `TailEntity_${i}`,
+        ParentBeName: "",
+        beComments: `尾部实体 ${i}`,
+      })),
+    ];
+
+    const serveUnfiltered = (urls: string[]) => async (req: any) => {
+      urls.push(req.url);
+      if (req.url.includes("TZMetaBMBEConfigPrompt")) {
+        const tz = parseTzParams(req.url);
+        const start = (tz.page - 1) * tz.limit;
+        return {
+          ok: true,
+          data: { total: allRows.length, root: allRows.slice(start, start + tz.limit) },
+        };
+      }
+      return { ok: false, status: 404 };
+    };
+
+    // Page 1 slice (offset 0, limit 2): finds all 3 matching child BEs across pages, slices first 2
+    const urls1: string[] = [];
+    const res1 = await runInspect(serveUnfiltered(urls1), { beKeyword: "file", onlyChildBe: true, limit: 2, offset: 0 });
+    expect(parseTzParams(urls1[0]).condition).toMatchObject({
+      "BEName-operator": "02",
+      "BEName-value": "file",
+      "ParentBeName-operator": "14",
+    });
+    expect(res1.total).toBe(3);
+    expect(res1.returnedCount).toBe(2);
+    expect(res1.truncated).toBe(true);
+    expect(res1.nextOffset).toBe(2);
+    expect(res1.items.map((x: any) => x.beName)).toEqual(["TzPerformanceFile", "TzAuditDoc"]);
+    expect(res1.items.every((x: any) => Boolean(x.parentBeName))).toBe(true);
+
+    // Page 2 slice (offset 2, limit 2): returns 3rd matching child BE (matched via bmName)
+    const urls2: string[] = [];
+    const res2 = await runInspect(serveUnfiltered(urls2), { beKeyword: "file", onlyChildBe: true, limit: 2, offset: 2 });
+    expect(res2.total).toBe(3);
+    expect(res2.offset).toBe(2);
+    expect(res2.returnedCount).toBe(1);
+    expect(res2.truncated).toBeUndefined();
+    expect(res2.items.map((x: any) => x.beName)).toEqual(["ArchiveItem"]);
+
+    // Fallback to TZBENamePrompt when TZMetaBMBEConfigPrompt fails and TZBENamePrompt also ignores condition
+    const fbRes = await runInspect(
+      async (req) => {
+        if (req.url.includes("TZMetaBMBEConfigPrompt")) return { ok: false, status: 500 };
+        return {
+          ok: true,
+          data: {
+            total: 3,
+            root: [
+              { BMName: "BM_X", BEName: "MainBe", ParentBeName: "", beComments: "主实体" },
+              { BMName: "BM_X", BEName: "MainFile", ParentBeName: "", beComments: "主文件" },
+              { BMName: "BM_X", BEName: "ChildFile", ParentBeName: "MainBe", beComments: "子文件" },
+            ],
+          },
+        };
+      },
+      { beKeyword: "File", onlyChildBe: true }
+    );
+    expect(fbRes.source).toBe("TZBENamePrompt");
+    expect(fbRes.total).toBe(1);
+    expect(fbRes.items.map((x: any) => x.beName)).toEqual(["ChildFile"]);
+
+    // Bounded scan cap warning when unfiltered dataset exceeds scan cap
+    const capUrls: string[] = [];
+    const capRes = await runInspect(
+      async (req) => {
+        capUrls.push(req.url);
+        const tz = parseTzParams(req.url);
+        const start = (tz.page - 1) * tz.limit;
+        const pageRows = Array.from({ length: tz.limit }, (_, i) => ({
+          BMName: `HugeBM_${start + i}`,
+          BEName: `HugeBe_${start + i}`,
+          ParentBeName: "",
+          beComments: "无关",
+        }));
+        return { ok: true, data: { total: 1200, root: pageRows } };
+      },
+      { beKeyword: "File", onlyChildBe: true }
+    );
+    expect(capUrls.length).toBeLessThanOrEqual(10);
+    expect(capRes.total).toBe(0);
+    expect(capRes.truncated).toBe(true);
+    expect((capRes.warnings || []).join("\n")).toContain("上限");
+  });
+
+  it("client-filters listAttachmentReady fallback when TZMetaBMBEConfigPrompt ignores condition", async () => {
+    const res = await runInspect(
+      async (req) => {
+        if (req.url.includes("TZBeAttachmentConfig/searchList")) {
+          return { ok: false, status: 403, data: { msg: "forbidden" } };
+        }
+        const tz = parseTzParams(req.url);
+        const rows =
+          tz.page === 1
+            ? Array.from({ length: 50 }, (_, i) => ({
+                BMName: `Org_${i}`,
+                BEName: `OrgMain_${i}`,
+                ParentBeName: "",
+              }))
+            : [
+                { BMName: "TzPerformanceYear", BEName: "TzPerformanceFile", ParentBeName: "TzPerformanceBu", beComments: "附件" },
+                { BMName: "TzPerformanceYear", BEName: "TzPerformanceMainFile", ParentBeName: "", beComments: "主文件" },
+              ];
+        return { ok: true, data: { total: 52, root: rows } };
+      },
+      { listAttachmentReady: true }
+    );
+    expect(res.fallback).toBe(true);
+    expect(res.total).toBe(1);
+    expect(res.childFileBes.map((x: any) => x.beName)).toEqual(["TzPerformanceFile"]);
+  });
+
+  it("client-filters bmNames batch mode and degrades missing BMs to /business-entities/summary when promptSearch ignores condition", async () => {
+    const summaryCalls: string[] = [];
+    const res = await runInspect(
+      async (req) => {
+        if (req.url.includes("TZMetaBMBEConfigPrompt")) {
+          const tz = parseTzParams(req.url);
+          if (tz.page === 1) {
+            return {
+              ok: true,
+              data: {
+                total: 4,
+                root: [
+                  { BMName: "UnrelatedBM1", BEName: "Noise1", ParentBeName: "" },
+                  { BMName: "bm1", BEName: "OrderMain", ParentBeName: "", beComments: "订单" },
+                  { BMName: "UnrelatedBM2", BEName: "Noise2", ParentBeName: "Noise1" },
+                  { BMName: "BM1", BEName: "OrderFile", ParentBeName: "OrderMain", beComments: "订单附件" },
+                ],
+              },
+            };
+          }
+          return { ok: true, data: { total: 4, root: [] } };
+        }
+        if (req.url.includes("/business-entities/summary")) {
+          summaryCalls.push(req.url);
+          return {
+            ok: true,
+            data: [
+              { name: "LeadMain", displayName: "线索", link: null },
+              { name: "LeadFile", displayName: "线索附件", link: "LeadMain/LeadFile" },
+            ],
+          };
+        }
+        return { ok: false, status: 404 };
+      },
+      { bmNames: ["BM1", "BM2"] }
+    );
+
+    expect(Object.keys(res.byBm).sort()).toEqual(["BM1", "BM2"]);
+    expect(res.byBm.UnrelatedBM1).toBeUndefined();
+    expect(res.byBm.UnrelatedBM2).toBeUndefined();
+    expect(res.byBm.BM1.map((x: any) => x.beName)).toEqual(["OrderMain", "OrderFile"]);
+    expect(summaryCalls).toEqual(["/business-entities/summary?businessModule=BM2"]);
+    expect(res.byBm.BM2.map((x: any) => x.beName)).toEqual(["LeadMain", "LeadFile"]);
+  });
+
+  it("client-filters owningBms in beName detail mode when TZMetaBMBEConfigPrompt ignores BEName condition", async () => {
+    const res = await runInspect(
+      async (req) => {
+        if (req.url.includes("/business-entities/field")) return { ok: true, data: [{ name: "Id" }] };
+        if (req.url.includes("/business-entities/dataset")) return { ok: true, data: [] };
+        if (req.url.includes("TZMetaBMBEConfigPrompt")) {
+          const tz = parseTzParams(req.url);
+          if (tz.page === 1) {
+            return {
+              ok: true,
+              data: {
+                total: 52,
+                root: Array.from({ length: 50 }, (_, i) => ({
+                  BMName: `OtherBM_${i}`,
+                  BEName: `OtherBe_${i}`,
+                  ParentBeName: "",
+                })),
+              },
+            };
+          }
+          return {
+            ok: true,
+            data: {
+              total: 52,
+              root: [
+                { BMName: "TzPerformanceYear", BEName: "TzPerformanceFile", ParentBeName: "TzPerformanceBu" },
+                { BMName: "NoiseBM", BEName: "TzPerformanceFileExtra", ParentBeName: "" },
+              ],
+            },
+          };
+        }
+        return { ok: true, data: { root: [] } };
+      },
+      { beName: "TzPerformanceFile" }
+    );
+
+    expect(res.owningBms).toEqual([
+      { bmName: "TzPerformanceYear", parentBeName: "TzPerformanceBu", isPrimary: false },
+    ]);
+    expect(res.suggestedBmNames).toEqual(["TzPerformanceYear"]);
+  });
+
+  it("client-filters BM list mode across bounded pages when TZBMNamePrompt ignores keyword condition and keeps limit cap 80", async () => {
+    const allBms = [
+      ...Array.from({ length: 80 }, (_, i) => ({
+        Name: `OrgBM_${i}`,
+        PrimaryBEName: `OrgBE_${i}`,
+        Module: "ORG",
+        Comments: `组织模型 ${i}`,
+      })),
+      { Name: "TzPerformanceYear", PrimaryBEName: "TzPerformanceYear", Module: "HR", Comments: "绩效年度" },
+      { Name: "TzBonusPlan", PrimaryBEName: "TzPerfTarget", Module: "HR", Comments: "奖金方案" },
+      { Name: "TzEvalSummary", PrimaryBEName: "TzEvalMain", Module: "PERF_MOD", Comments: "考核汇总" },
+      { Name: "TzReviewDoc", PrimaryBEName: "TzReview", Module: "OA", Comments: "Perf 评审单" },
+      ...Array.from({ length: 10 }, (_, i) => ({
+        Name: `OtherBM_${i}`,
+        PrimaryBEName: `OtherBE_${i}`,
+        Module: "CRM",
+        Comments: `其他 ${i}`,
+      })),
+    ];
+
+    const serveBms = async (req: any) => {
+      const tz = parseTzParams(req.url);
+      const start = (tz.page - 1) * tz.limit;
+      return {
+        ok: true,
+        data: { total: allBms.length, root: allBms.slice(start, start + tz.limit) },
+      };
+    };
+
+    const res = await runInspect(serveBms, { keyword: "perf", limit: 2, offset: 0 });
+    expect(res.totalBusinessModels).toBe(4);
+    expect(res.returnedCount).toBe(2);
+    expect(res.truncated).toBe(true);
+    expect(res.nextOffset).toBe(2);
+    expect(res.businessModels.map((x: any) => x.name)).toEqual(["TzPerformanceYear", "TzBonusPlan"]);
+
+    const resPage2 = await runInspect(serveBms, { keyword: "perf", limit: 200, offset: 2 });
+    expect(resPage2.totalBusinessModels).toBe(4);
+    expect(resPage2.offset).toBe(2);
+    expect(resPage2.returnedCount).toBe(2);
+    expect(resPage2.truncated).toBeUndefined();
+    expect(resPage2.businessModels.map((x: any) => x.name)).toEqual(["TzEvalSummary", "TzReviewDoc"]);
+  });
 });
 
 describe("2. DATA_AND_API package-direct read & MCP instructions convergence", () => {
