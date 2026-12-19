@@ -21,6 +21,7 @@ import {
   normalizeComponentProps,
 } from "../bridge/tree-compiler.js";
 import {
+  getBuiltInDoc,
   getComponentContract,
   listBuiltInComponents,
   searchBuiltInComponents,
@@ -585,17 +586,25 @@ export const getUiComponentsTool: AgentToolDefinition = {
   name: "get_ui_components",
   executionMode: "editor_read",
   description:
-    "获取当前页面支持的组件库列表，或查看某个特定组件类型的运行时元数据（查组件完整 TS 属性签名请优先用 get_component_def 批量查询）。",
+    "获取当前页面支持的组件库列表，或查看某个特定组件类型的运行时元数据；传入 componentType: 'DATA_AND_API' 可直接从包内读取 DATA_AND_API.md 联调与数据加载指南（查组件完整 TS 属性签名请优先用 get_component_def 批量查询）。",
   parameters: z.object({
     componentType: z
       .string()
       .optional()
       .describe(
-        "可选：若指定，则返回该组件的详细元数据和属性 schema；若不指定则返回组件清单"
+        "可选：若指定，则返回该组件的详细元数据和属性 schema（传入 'DATA_AND_API' 直接返回内置 DATA_AND_API.md 文档）；若不指定则返回组件清单"
       ),
   }),
   execute: async (editor, args, context) => {
     if (args.componentType) {
+      const builtInDoc = getBuiltInDoc(args.componentType);
+      if (builtInDoc.found && builtInDoc.content !== undefined) {
+        return {
+          source: "builtin_doc",
+          componentType: builtInDoc.docName,
+          content: builtInDoc.content,
+        };
+      }
       const contract = getComponentContract(args.componentType, {
         detail: "compact",
         fallbackWorkspaceDir: context?.workspace?.getComponentsDir(),
@@ -664,7 +673,7 @@ export const getComponentDefTool: AgentToolDefinition = {
   executionMode: "offline",
   requiresEditor: false,
   description:
-    "一次批量查询多个组件的完整 TypeScript 契约（默认 compact 模式：去除冗余注释但 100% 保留全部属性名与枚举联合类型，1 轮查完无需二次请求）。优先查内置知识库；若静态知识库未收录（如新版本 IDE 新增的组件），自动回退查询当前已连接 IDE 的实时 getComponentMetadata。也支持 query 关键词检索可用组件名。",
+    "一次批量查询多个组件的完整 TypeScript 契约（默认 compact 模式：去除冗余注释但 100% 保留全部属性名与枚举联合类型，1 轮查完无需二次请求）；传入 'DATA_AND_API' 可直接从包内读取 DATA_AND_API.md 联调与数据加载指南。优先查内置知识库；若静态知识库未收录（如新版本 IDE 新增的组件），自动回退查询当前已连接 IDE 的实时 getComponentMetadata。也支持 query 关键词检索可用组件名。",
   parameters: z.object({
     componentTypes: z
       .array(z.string())
@@ -2175,20 +2184,47 @@ export const inspectBeTool: AgentToolDefinition = {
   name: "inspect_be",
   executionMode: "editor_read",
   description:
-    "轻量只读查询 Oasis 业务模型（BM）与业务实体（BE）元数据（严格复用 IDE 官方分层接口）：1) 仅传 keyword（或不传参数）搜索业务模型 BM 列表；2) 传 bmName（不传 beName）调用 /business-entities/summary 精确列出该 BM 下全部主/子业务实体（BE）及父子 link 关系；3) 传 beName 返回字段定义、可用数据集 datasets、过滤器 filters 与推荐 bmName（可选 includeSampleRow 查看样本）；4) 传 transformCode 查询码表枚举。",
+    "轻量只读查询 Oasis 业务模型（BM）与业务实体（BE）元数据（复用 IDE 官方与白名单接口）：1) 传 beKeyword / onlyChildBe 按 BE 名称/备注或子实体反向定位所属 BM（优先用此模式，禁止全库遍历 BM）；2) 传 listAttachmentReady: true 列出已配置附件引擎的 BE（无权限时自动降级检索文件子 BE）；3) 传 bmNames（最多 10 个）批量展开多个 BM 的主/子 BE；4) 传 bmName 列出该 BM 下全部主/子 BE；5) 传 beName 返回字段、数据集、过滤器、所属 BM（可选 includeAttachmentConfigs、includeSampleRow）；6) 传 transformCode 查码表枚举；7) 仅传 keyword 或无参搜索 BM 列表（默认 20 条，上限 80 条）。",
   parameters: z.object({
     bmName: z
       .string()
       .optional()
       .describe("可选：业务模型名称（如 'OJourneyDefinitionModel' 或 'TZTestPerson'）；单传时返回该 BM 下全部主/子业务实体（BE）"),
+    bmNames: z
+      .array(z.string())
+      .optional()
+      .describe("可选：批量查询多个 BM 下的主/子 BE 列表（硬上限 10 个，超限报错并提示改用 beKeyword 反查）"),
     beName: z
       .string()
       .optional()
       .describe("可选：业务实体名称（如 'OJourneyDefinition'）；传入时返回该实体的完整字段定义、数据集与过滤器"),
+    parentBeName: z
+      .string()
+      .optional()
+      .describe("可选：配合 bmName + beName + includeAttachmentConfigs: true 查询子 BE 的附件配置时指定父 BE 名称"),
+    beKeyword: z
+      .string()
+      .optional()
+      .describe("可选：按 BE 名称（英文）或备注（中文）反向搜索所属 BM 与父子关系，支持搭配 onlyChildBe"),
+    onlyChildBe: z
+      .boolean()
+      .optional()
+      .default(false)
+      .describe("可选：仅筛选挂在父 BE 下的子实体（ParentBeName 非空），可单传或配合 beKeyword 使用"),
+    listAttachmentReady: z
+      .boolean()
+      .optional()
+      .default(false)
+      .describe("可选：列出已配置 TZ_BE_ATTACHMENT_CONFIG（Attachment 组件可用）的 BE；若无权限自动降级检索文件类子 BE（MultipleUpload 路径）"),
+    includeAttachmentConfigs: z
+      .boolean()
+      .optional()
+      .default(false)
+      .describe("可选：仅配合具体 bmName + beName 使用，通过 Bridge 查询 /com/{bm}/{be}/attachmentConfigs（禁止无参全库扫）"),
     keyword: z
       .string()
       .optional()
-      .describe("可选：不传 bmName/beName 时按中英文关键字筛选业务模型（BM）列表"),
+      .describe("可选：不传 bmName/beName/beKeyword 时按中英文关键字筛选业务模型（BM）列表"),
     transformCode: z
       .string()
       .optional()
@@ -2203,8 +2239,8 @@ export const inspectBeTool: AgentToolDefinition = {
       .int()
       .min(1)
       .optional()
-      .default(30)
-      .describe("搜索列表时最多返回条数，默认 30（超出 500 时自动按 500 截断）"),
+      .default(20)
+      .describe("搜索列表时最多返回条数，默认 20（BM 列表上限 80，beKeyword/onlyChildBe/listAttachmentReady 上限 50）"),
     offset: z
       .number()
       .int()
@@ -2217,11 +2253,33 @@ export const inspectBeTool: AgentToolDefinition = {
     const pageBridge = editor.pageBridge;
     const beName = (args.beName || "").trim();
     const bmNameArg = (args.bmName || "").trim();
+    const parentBeNameArg = (args.parentBeName || "").trim();
+    const bmNamesList = Array.from(
+      new Set((Array.isArray(args.bmNames) ? args.bmNames : []).map((s: unknown) => String(s || "").trim()).filter(Boolean))
+    );
+    const beKeyword = (args.beKeyword || "").trim();
+    const onlyChildBe = Boolean(args.onlyChildBe);
+    const listAttachmentReady = Boolean(args.listAttachmentReady);
+    const includeAttachmentConfigs = Boolean(args.includeAttachmentConfigs);
     const keyword = (args.keyword || "").trim();
     const transformCode = (args.transformCode || "").trim();
-    const limit = Math.min(Math.max(args.limit ?? 30, 1), 500);
+    const rawLimit = args.limit ?? 20;
+    const bmListLimit = Math.min(Math.max(rawLimit, 1), 80);
+    const beSearchLimit = Math.min(Math.max(rawLimit, 1), 50);
     const offset = Math.max(args.offset ?? 0, 0);
     const includeSampleRow = Boolean(args.includeSampleRow);
+
+    if (bmNamesList.length > 10) {
+      throw new Error(
+        `bmNames 单次最多查询 10 个 BM（当前传入 ${bmNamesList.length} 个），请缩小范围或改用 beKeyword / onlyChildBe / listAttachmentReady 反向定位。`
+      );
+    }
+
+    if (includeAttachmentConfigs && (!bmNameArg || !beName)) {
+      throw new Error(
+        "includeAttachmentConfigs 仅允许配合具体的 bmName 和 beName 使用（禁止无参全库扫描）；若需发现支持附件的实体，请改用 listAttachmentReady: true 或 beKeyword: 'File' + onlyChildBe: true。"
+      );
+    }
 
     return await pageBridge.evaluate<Record<string, unknown>>(`(async () => {
       const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -2249,8 +2307,6 @@ export const inspectBeTool: AgentToolDefinition = {
       };
 
       const warnings = [];
-      let bmListTruncated = false;
-      const PROMPT_PAGE_LIMIT = 500;
       const errText = (e) => (e && e.message ? e.message : String(e));
       const checkResp = (label, resp) => {
         if (resp && resp.ok === false) {
@@ -2269,30 +2325,79 @@ export const inspectBeTool: AgentToolDefinition = {
         }
         return false;
       };
+      const extractRows = (resp) => {
+        if (Array.isArray(resp?.data?.root)) return resp.data.root;
+        if (Array.isArray(resp?.data?.data)) return resp.data.data;
+        if (Array.isArray(resp?.data)) return resp.data;
+        return [];
+      };
+      const hasNonAscii = (s) => /[^\\x00-\\x7F]/.test(String(s || ""));
 
-      const fetchAllBms = async () => {
+      const mapMetaBmBeRow = (r) => {
+        const parentRaw = String(r.ParentBeName || r.parentBeName || "").trim();
+        return {
+          bmName: String(r.BMName || r.BmName || r.bmName || "").trim(),
+          beName: String(r.BEName || r.BeName || r.beName || "").trim(),
+          parentBeName: parentRaw || null,
+          beComments: String(r.beComments || r.BeComments || r.Comments || r.comments || "").trim(),
+          isChild: Boolean(parentRaw),
+        };
+      };
+
+      const queryMetaBmBePrompt = async (condition, pageLimit, allowFallback = true) => {
+        const tzPayload = { sort: {}, condition, page: 1, limit: pageLimit, resultCount: true };
         try {
           const resp = await bridgeRequest({
-            url: "/com/TZMessageCollection/TZMessageCollection/promptSearch/BmConfiguration?tzParams=" +
-              encodeURIComponent(JSON.stringify({ sort: {}, condition: {}, page: 1, limit: PROMPT_PAGE_LIMIT, resultCount: true })),
+            url: "/com/TZMessageCollection/TZMessageCollection/promptSearch/TZMetaBMBEConfigPrompt?tzParams=" +
+              encodeURIComponent(JSON.stringify(tzPayload)),
             method: "GET",
           });
-          checkResp("BM 列表", resp);
-          const rows = Array.isArray(resp?.data?.root)
-            ? resp.data.root
-            : Array.isArray(resp?.data)
-              ? resp.data
-              : [];
-          if (checkTotal("BM 列表", resp, rows)) bmListTruncated = true;
-          return rows.map((r) => ({
-            name: r.Name || r.name || "",
-            module: r.Module || r.module || "",
-            comments: r.Comments || r.comments || "",
-          })).filter((x) => x.name);
-        } catch (e) {
-          warnings.push("BM 列表 查询失败（" + errText(e) + "），结果可能为空或不完整");
-          return [];
+          if (resp && resp.ok !== false && resp.data !== undefined) {
+            const rows = extractRows(resp).map(mapMetaBmBeRow).filter((x) => x.beName || x.bmName);
+            const totalNum = Number(resp?.data?.total);
+            return {
+              ok: true,
+              source: "TZMetaBMBEConfigPrompt",
+              resp,
+              items: rows,
+              total: Number.isFinite(totalNum) ? totalNum : rows.length,
+            };
+          }
+        } catch {}
+
+        if (!allowFallback) {
+          return { ok: false, source: "TZMetaBMBEConfigPrompt", resp: null, items: [], total: 0 };
         }
+
+        const fbCond = { ...condition };
+        if (fbCond["beComments-value"] !== undefined && fbCond["BEName-value"] === undefined) {
+          fbCond["BEName-operator"] = "02";
+          fbCond["BEName-value"] = fbCond["beComments-value"];
+          delete fbCond["beComments-operator"];
+          delete fbCond["beComments-value"];
+        }
+        try {
+          const resp = await bridgeRequest({
+            url: "/com/TZMessageCollection/TZMessageCollection/promptSearch/TZBENamePrompt?tzParams=" +
+              encodeURIComponent(JSON.stringify({ sort: {}, condition: fbCond, page: 1, limit: pageLimit, resultCount: true })),
+            method: "GET",
+          });
+          if (resp && resp.ok !== false && resp.data !== undefined) {
+            const rows = extractRows(resp).map(mapMetaBmBeRow).filter((x) => x.beName || x.bmName);
+            const totalNum = Number(resp?.data?.total);
+            return {
+              ok: true,
+              source: "TZBENamePrompt",
+              resp,
+              items: rows,
+              total: Number.isFinite(totalNum) ? totalNum : rows.length,
+            };
+          }
+          checkResp("BE/BM 映射查询", resp);
+        } catch (e) {
+          warnings.push("BE/BM 映射查询失败（" + errText(e) + "），结果可能为空或不完整");
+        }
+        return { ok: false, source: "TZBENamePrompt", resp: null, items: [], total: 0 };
       };
 
       const out = {};
@@ -2311,6 +2416,167 @@ export const inspectBeTool: AgentToolDefinition = {
         out.transformOptions = tr?.data ?? tr;
       }
 
+      // 模式 A：listAttachmentReady -> 探测支持附件能力的 BE（403/失败优雅降级为 File 子 BE）
+      if (${JSON.stringify(listAttachmentReady)}) {
+        const attLimit = ${JSON.stringify(beSearchLimit)};
+        let attResp = null;
+        let attErr = "";
+        try {
+          attResp = await bridgeRequest({
+            url: "/com/TZMetaBE/TZBeAttachmentConfig/searchList?tzParams=" +
+              encodeURIComponent(JSON.stringify({
+                resultFld: "Id,BeId,BeName,Code,Name,StorageRuleName,StorageTypeName,MaxCount",
+                sort: {},
+                condition: {},
+                page: 1,
+                limit: attLimit,
+                resultCount: true,
+              })),
+            method: "GET",
+          });
+        } catch (e) {
+          attErr = errText(e);
+        }
+
+        if (attResp && attResp.ok !== false && attResp.status !== 403 && attResp.data !== undefined) {
+          const rows = extractRows(attResp);
+          const totalNum = Number(attResp?.data?.total);
+          const configs = rows.map((r) => ({
+            id: r.Id || r.id || "",
+            beId: r.BeId || r.beId || "",
+            beName: r.BeName || r.beName || "",
+            code: r.Code || r.code || "",
+            name: r.Name || r.name || "",
+            storageRuleName: r.StorageRuleName || r.storageRuleName || "",
+            storageTypeName: r.StorageTypeName || r.storageTypeName || "",
+            ...(r.MaxCount !== undefined || r.maxCount !== undefined ? { maxCount: r.MaxCount ?? r.maxCount } : {}),
+          }));
+          out.mode = "listAttachmentReady";
+          out.fallback = false;
+          out.total = Number.isFinite(totalNum) ? totalNum : configs.length;
+          out.returnedCount = configs.length;
+          out.attachmentConfigs = configs;
+          out.nextStepHint = "已获取配置了 TZ_BE_ATTACHMENT_CONFIG 的业务实体（适用于新标准 Attachment 组件）。选定 1-2 个候选后，调 inspect_be({ beName, includeSampleRow: true }) 查所属 BM 与字段；若目标页面只需经典多文件子表上传，也可用 MultipleUpload（不依赖 attachmentConfigs，配合 inspect_be({ beKeyword: 'File', onlyChildBe: true }) 查找文件子 BE）。";
+          return finish();
+        }
+
+        const fbReason = attErr
+          ? "TZBeAttachmentConfig 查询异常（" + attErr + "）"
+          : "TZBeAttachmentConfig 返回 HTTP " + (attResp?.status ?? "?") + "（当前账号可能无 TZMetaBE:TZBeAttachmentConfig:retrieve 权限）";
+        const fbRes = await queryMetaBmBePrompt(
+          { "BEName-operator": "02", "BEName-value": "File", "ParentBeName-operator": "14", "ParentBeName-value": "" },
+          attLimit
+        );
+        out.mode = "listAttachmentReady";
+        out.fallback = true;
+        out.fallbackReason = fbReason;
+        out.attachmentConfigs = [];
+        out.childFileBes = fbRes.items;
+        out.total = fbRes.total;
+        out.returnedCount = fbRes.items.length;
+        out.source = fbRes.source;
+        out.nextStepHint = fbReason + "，已自动降级检索含 File 子实体的 BM/BE（childFileBes）。推荐直接使用 MultipleUpload（autoSave: true，不依赖 attachmentConfigs，仅需文件子 BE 与 parentBeIdFieldName/fileIdFieldName），选定 1 个候选后调 inspect_be({ bmName, beName }) 查看字段；若需确认新标准 Attachment 组件配置，请对已知具体 bmName+beName 调 inspect_be({ bmName, beName, includeAttachmentConfigs: true })。";
+        return finish();
+      }
+
+      // 模式 B：bmNames 批量查询多个 BM（上限 10 个）
+      if (${JSON.stringify(bmNamesList)}.length > 0) {
+        const targetBms = ${JSON.stringify(bmNamesList)};
+        const byBm = {};
+        for (const bm of targetBms) byBm[bm] = [];
+
+        const batchPrompt = await queryMetaBmBePrompt(
+          { "BMName-operator": "10", "BMName-value": targetBms },
+          200,
+          false
+        );
+
+        if (batchPrompt.ok) {
+          for (const item of batchPrompt.items) {
+            if (!item.bmName) continue;
+            if (!byBm[item.bmName]) byBm[item.bmName] = [];
+            byBm[item.bmName].push({
+              beName: item.beName,
+              parentBeName: item.parentBeName,
+              beComments: item.beComments,
+              isPrimary: !item.parentBeName,
+            });
+          }
+          out.bmNames = targetBms;
+          out.source = batchPrompt.source;
+          out.byBm = byBm;
+          out.nextStepHint = "已一次性获取 " + targetBms.length + " 个 BM 的主/子 BE 映射。请选定 1 个候选调 inspect_be({ bmName, beName }) 查看字段后直接进入搭建。";
+          return finish();
+        }
+
+        // 降级为受 10 个上限保护的并发 /business-entities/summary
+        const summaries = await Promise.all(
+          targetBms.map(async (bm) => {
+            try {
+              const resp = await bridgeRequest({
+                url: "/business-entities/summary?businessModule=" + encodeURIComponent(bm),
+                method: "GET",
+              });
+              checkResp("BM(" + bm + ") 实体列表", resp);
+              return { bm, rows: extractRows(resp) };
+            } catch (e) {
+              warnings.push("BM(" + bm + ") 实体列表 查询失败（" + errText(e) + "）");
+              return { bm, rows: [] };
+            }
+          })
+        );
+        for (const { bm, rows } of summaries) {
+          byBm[bm] = rows.map((e) => {
+            const linkStr = typeof e.link === "string" && e.link.trim() ? e.link.trim() : null;
+            const linkParts = linkStr ? linkStr.split("/").filter(Boolean) : [];
+            const parentBeName = linkParts.length >= 2 ? linkParts[linkParts.length - 2] : null;
+            return {
+              beName: e.name || e.Name || "",
+              parentBeName,
+              beComments: e.displayName || e.DisplayName || "",
+              isPrimary: !linkStr,
+            };
+          });
+        }
+        out.bmNames = targetBms;
+        out.source = "business-entities/summary";
+        out.byBm = byBm;
+        out.nextStepHint = "已通过 /business-entities/summary 批量获取 " + targetBms.length + " 个 BM 的主/子 BE 列表。请选定 1 个候选调 inspect_be({ bmName, beName }) 查看字段后直接进入搭建。";
+        return finish();
+      }
+
+      // 模式 C：beKeyword / onlyChildBe 按 BE 反查所属 BM 或查子实体
+      if (${JSON.stringify(beKeyword)} || (${JSON.stringify(onlyChildBe)} && !${JSON.stringify(bmNameArg)} && !${JSON.stringify(beName)})) {
+        const bkw = ${JSON.stringify(beKeyword)};
+        const childOnly = ${JSON.stringify(onlyChildBe)};
+        const lim = ${JSON.stringify(beSearchLimit)};
+        const condition = {};
+        if (bkw) {
+          if (hasNonAscii(bkw)) {
+            condition["beComments-operator"] = "02";
+            condition["beComments-value"] = bkw;
+          } else {
+            condition["BEName-operator"] = "02";
+            condition["BEName-value"] = bkw;
+          }
+        }
+        if (childOnly) {
+          condition["ParentBeName-operator"] = "14";
+          condition["ParentBeName-value"] = "";
+        }
+        const searchRes = await queryMetaBmBePrompt(condition, lim, true);
+        if (bkw) out.beKeyword = bkw;
+        if (childOnly) out.onlyChildBe = true;
+        out.source = searchRes.source;
+        out.total = searchRes.total;
+        out.returnedCount = searchRes.items.length;
+        out.items = searchRes.items;
+        out.nextStepHint = searchRes.items.length > 0
+          ? "已命中 " + searchRes.items.length + " 个 BE/BM 映射（总计 " + searchRes.total + "）。请直接选定 1 个候选调用 inspect_be({ bmName: '" + (searchRes.items[0].bmName || "<bmName>") + "', beName: '" + (searchRes.items[0].beName || "<beName>") + "' }) 查看字段后进入搭建，禁止继续全库遍历。"
+          : "未命中匹配 BE，可尝试更短的英文/中文 beKeyword，或调用 inspect_be({ listAttachmentReady: true }) 探测已配附件的实体。";
+        return finish();
+      }
+
       // 模式 1：传入 bmName 且未传 beName -> 走官方 /business-entities/summary 精确列出该 BM 下全部主/子实体
       if (${JSON.stringify(bmNameArg)} && !${JSON.stringify(beName)}) {
         const bm = ${JSON.stringify(bmNameArg)};
@@ -2318,11 +2584,7 @@ export const inspectBeTool: AgentToolDefinition = {
           url: "/business-entities/summary?businessModule=" + encodeURIComponent(bm),
           method: "GET",
         });
-        const rawEntities = Array.isArray(resp?.data)
-          ? resp.data
-          : Array.isArray(resp?.data?.data)
-            ? resp.data.data
-            : [];
+        const rawEntities = extractRows(resp);
         out.bmName = bm;
         out.entityCount = rawEntities.length;
         out.entities = rawEntities.map((e) => {
@@ -2346,73 +2608,116 @@ export const inspectBeTool: AgentToolDefinition = {
         return finish();
       }
 
-      // 模式 2：传入 beName -> 查字段 + 数据集 + 过滤器 + 推荐 bmName
+      // 模式 2：传入 beName -> 轻量化并发查字段 + Dataset(/business-entities/dataset) + Filter + Prompt + 所属 BM (+ 可选 attachmentConfigs)
       if (${JSON.stringify(beName)}) {
         const bn = ${JSON.stringify(beName)};
-        const fResp = await bridgeRequest({
-          url: "/business-entities/field?businessName=" + encodeURIComponent(bn),
-          method: "GET",
-        });
-        const rawFields = Array.isArray(fResp?.data)
-          ? fResp.data
-          : Array.isArray(fResp?.data?.data)
-            ? fResp.data.data
-            : [];
+        const bmArg = ${JSON.stringify(bmNameArg)};
+        const parentArg = ${JSON.stringify(parentBeNameArg)};
+        const wantAtt = ${JSON.stringify(includeAttachmentConfigs)};
 
-        const dsResp = await bridgeRequest({
-          url: "/com/TZMessageCollection/TZMessageCollection/promptSearch/DatasetConfiguration?tzParams=" +
-            encodeURIComponent(JSON.stringify({ sort: {}, condition: { "BeName-operator": "01", "BeName-value": bn }, page: 1, limit: PROMPT_PAGE_LIMIT, resultCount: true })),
-          method: "GET",
-        }).catch((e) => { warnings.push("Dataset 列表 查询失败（" + errText(e) + "），结果可能为空或不完整"); return null; });
-        checkResp("Dataset 列表", dsResp);
-        const rawDatasets = Array.isArray(dsResp?.data?.root) ? dsResp.data.root : [];
-        if (checkTotal("Dataset 列表", dsResp, rawDatasets)) out.truncated = true;
+        const fetchDatasets = async () => {
+          try {
+            const dsLite = await bridgeRequest({
+              url: "/business-entities/dataset?businessName=" + encodeURIComponent(bn),
+              method: "GET",
+            });
+            if (dsLite && dsLite.ok !== false && (Array.isArray(dsLite.data) || Array.isArray(dsLite?.data?.data))) {
+              return extractRows(dsLite);
+            }
+          } catch {}
+          // 降级 DatasetConfiguration
+          const dsResp = await bridgeRequest({
+            url: "/com/TZMessageCollection/TZMessageCollection/promptSearch/DatasetConfiguration?tzParams=" +
+              encodeURIComponent(JSON.stringify({ sort: {}, condition: { "BeName-operator": "01", "BeName-value": bn }, page: 1, limit: 50, resultCount: true })),
+            method: "GET",
+          }).catch((e) => { warnings.push("Dataset 列表 查询失败（" + errText(e) + "），结果可能为空或不完整"); return null; });
+          checkResp("Dataset 列表", dsResp);
+          const rows = Array.isArray(dsResp?.data?.root) ? dsResp.data.root : [];
+          if (checkTotal("Dataset 列表", dsResp, rows)) out.truncated = true;
+          return rows;
+        };
 
-        const filterResp = await bridgeRequest({
-          url: "/com/TZMessageCollection/TZMessageCollection/promptSearch/FilterConfiguration?tzParams=" +
-            encodeURIComponent(JSON.stringify({ sort: {}, condition: { "BeName-operator": "01", "BeName-value": bn }, page: 1, limit: PROMPT_PAGE_LIMIT, resultCount: true })),
-          method: "GET",
-        }).catch((e) => { warnings.push("Filter 列表 查询失败（" + errText(e) + "），结果可能为空或不完整"); return null; });
+        const fetchAttachmentConfigs = async () => {
+          if (!wantAtt || !bmArg) return null;
+          const attUrl = parentArg
+            ? "/com/" + encodeURIComponent(bmArg) + "/" + encodeURIComponent(parentArg) + "/" + encodeURIComponent(bn) + "/attachmentConfigs"
+            : "/com/" + encodeURIComponent(bmArg) + "/" + encodeURIComponent(bn) + "/attachmentConfigs";
+          try {
+            const resp = await bridgeRequest({ url: attUrl, method: "GET" });
+            if (resp && resp.ok !== false && resp.status !== 403 && resp.status !== 404) {
+              return { configs: extractRows(resp), note: null };
+            }
+            return {
+              configs: [],
+              note: "接口 " + attUrl + " 返回 HTTP " + (resp?.status ?? "?") + "（未配置 TZ_BE_ATTACHMENT_CONFIG 或当前账号无权限）；若使用经典多文件上传请改用 MultipleUpload（不依赖 attachmentConfigs）。",
+            };
+          } catch (e) {
+            return {
+              configs: [],
+              note: "接口 " + attUrl + " 查询失败（" + errText(e) + "）；若使用经典多文件上传请改用 MultipleUpload（不依赖 attachmentConfigs）。",
+            };
+          }
+        };
+
+        const [fResp, rawDatasets, filterResp, promptResp, owningRes, attResult] = await Promise.all([
+          bridgeRequest({
+            url: "/business-entities/field?businessName=" + encodeURIComponent(bn),
+            method: "GET",
+          }),
+          fetchDatasets(),
+          bridgeRequest({
+            url: "/com/TZMessageCollection/TZMessageCollection/promptSearch/FilterConfiguration?tzParams=" +
+              encodeURIComponent(JSON.stringify({ sort: {}, condition: { "BeName-operator": "01", "BeName-value": bn }, page: 1, limit: 50, resultCount: true })),
+            method: "GET",
+          }).catch((e) => { warnings.push("Filter 列表 查询失败（" + errText(e) + "），结果可能为空或不完整"); return null; }),
+          bridgeRequest({
+            url: "/prompt/TZPrompt/TZPrompt/searchList?tzParams=" +
+              encodeURIComponent(JSON.stringify({
+                resultFld: "Id,Name,BeName,LabelFieldName,ValueFieldName,Comments",
+                sort: {},
+                condition: { "BeName-operator": "01", "BeName-value": bn },
+                page: 1,
+                limit: 50,
+                resultCount: false,
+              })),
+            method: "GET",
+          }).catch((e) => { warnings.push("Prompt 列表 查询失败（" + errText(e) + "），结果可能为空或不完整"); return null; }),
+          bmArg
+            ? Promise.resolve(null)
+            : queryMetaBmBePrompt({ "BEName-operator": "01", "BEName-value": bn }, 50, true),
+          fetchAttachmentConfigs(),
+        ]);
+
+        const rawFields = extractRows(fResp);
         checkResp("Filter 列表", filterResp);
         const rawFilters = Array.isArray(filterResp?.data?.root) ? filterResp.data.root : [];
         if (checkTotal("Filter 列表", filterResp, rawFilters)) out.truncated = true;
 
-        const promptResp = await bridgeRequest({
-          url: "/prompt/TZPrompt/TZPrompt/searchList?tzParams=" +
-            encodeURIComponent(JSON.stringify({
-              resultFld: "Id,Name,BeName,LabelFieldName,ValueFieldName,Comments",
-              sort: {},
-              condition: { "BeName-operator": "01", "BeName-value": bn },
-              page: 1,
-              limit: 50,
-              resultCount: false,
-            })),
-          method: "GET",
-        }).catch((e) => { warnings.push("Prompt 列表 查询失败（" + errText(e) + "），结果可能为空或不完整"); return null; });
         checkResp("Prompt 列表", promptResp);
         const rawPrompts = Array.isArray(promptResp?.data?.root) ? promptResp.data.root : [];
 
         let suggestedBmNames = [];
-        if (${JSON.stringify(bmNameArg)}) {
-          suggestedBmNames = [${JSON.stringify(bmNameArg)}];
-        } else {
-          const allBms = await fetchAllBms();
-          const bnLower = bn.toLowerCase();
-          const exactBm = allBms.filter((m) => m.name.toLowerCase() === bnLower);
-          const partialBm = allBms.filter(
-            (m) =>
-              m.name.toLowerCase() !== bnLower &&
-              (m.name.toLowerCase().includes(bnLower) || bnLower.includes(m.name.toLowerCase()))
-          );
-          suggestedBmNames = [...exactBm, ...partialBm].slice(0, 8).map((m) => m.name);
+        let owningBms = [];
+        if (bmArg) {
+          suggestedBmNames = [bmArg];
+        } else if (owningRes && owningRes.items.length > 0) {
+          owningBms = owningRes.items
+            .filter((m) => m.bmName)
+            .map((m) => ({
+              bmName: m.bmName,
+              parentBeName: m.parentBeName,
+              isPrimary: !m.parentBeName,
+            }));
+          suggestedBmNames = Array.from(new Set(owningBms.map((m) => m.bmName))).slice(0, 10);
         }
 
         out.beName = bn;
-        if (${JSON.stringify(bmNameArg)}) out.bmName = ${JSON.stringify(bmNameArg)};
+        if (bmArg) out.bmName = bmArg;
+        if (owningBms.length > 0) out.owningBms = owningBms;
         out.suggestedBmNames = suggestedBmNames;
         out.bmHint = suggestedBmNames.length > 0
           ? "使用该 BE 时必须在 ROOT (PageRoot) 上配置 bmName（推荐: " + suggestedBmNames[0] + "），可通过 apply_ui_tree 的 rootProps: { bmName } 一次设置。"
-          : "未找到同名 BM，请先调用 inspect_be({ keyword }) 从 businessModels 确认对应 bmName，再调 inspect_be({ bmName }) 核对归属并配到 ROOT.bmName。";
+          : "未找到所属 BM，请先调用 inspect_be({ beKeyword: '" + bn + "' }) 确认对应 bmName，再配到 ROOT.bmName。";
         out.fieldCount = rawFields.length;
         out.fields = rawFields.map((f) => ({
           name: f.name,
@@ -2451,9 +2756,13 @@ export const inspectBeTool: AgentToolDefinition = {
             ...(pt.Comments ? { comments: pt.Comments } : {}),
           }));
         }
+        if (attResult) {
+          out.attachmentConfigs = attResult.configs;
+          if (attResult.note) out.attachmentConfigNote = attResult.note;
+        }
 
         if (${JSON.stringify(includeSampleRow)} && rawFields.length > 0) {
-          const effectiveBm = ${JSON.stringify(bmNameArg)} || suggestedBmNames[0] || bn;
+          const effectiveBm = bmArg || suggestedBmNames[0] || bn;
           const fldNames = rawFields.slice(0, 20).map((f) => f.name).filter(Boolean).join(",");
           const q = new URLSearchParams({
             tzParams: JSON.stringify({
@@ -2481,32 +2790,93 @@ export const inspectBeTool: AgentToolDefinition = {
         return finish();
       }
 
-      // 模式 3：不传 bmName/beName -> 按中英文关键字筛选全部业务模型（BM）列表
+      // 模式 3：BM 列表模式（优先 TZBMNamePrompt + 服务端 condition 下推，失败降级 BmConfiguration；默认 20 上限 80）
       if (!${JSON.stringify(transformCode)}) {
         const kw = ${JSON.stringify(keyword)};
         const kwLower = kw.toLowerCase();
-        const allBms = await fetchAllBms();
-        const filteredBms = allBms.filter((x) => {
-          if (!kwLower) return true;
-          return (
-            x.name.toLowerCase().includes(kwLower) ||
-            (x.comments || "").toLowerCase().includes(kwLower) ||
-            (x.module || "").toLowerCase().includes(kwLower)
-          );
-        });
-        const sliced = filteredBms.slice(${JSON.stringify(offset)}, ${JSON.stringify(offset + limit)});
-        const hasMore = ${JSON.stringify(offset)} + sliced.length < filteredBms.length;
-        out.totalBusinessModels = filteredBms.length;
-        if (${JSON.stringify(offset)} > 0) out.offset = ${JSON.stringify(offset)};
+        const lim = ${JSON.stringify(bmListLimit)};
+        const off = ${JSON.stringify(offset)};
+        const serverPage = Math.floor(off / lim) + 1;
+        const primaryCond = {};
+        if (kw) {
+          if (hasNonAscii(kw)) {
+            primaryCond["Comments-operator"] = "02";
+            primaryCond["Comments-value"] = kw;
+          } else {
+            primaryCond["Name-operator"] = "02";
+            primaryCond["Name-value"] = kw;
+          }
+        }
+
+        let bmResp = null;
+        let usedSource = "TZBMNamePrompt";
+        try {
+          bmResp = await bridgeRequest({
+            url: "/com/TZMessageCollection/TZMessageCollection/promptSearch/TZBMNamePrompt?tzParams=" +
+              encodeURIComponent(JSON.stringify({ sort: {}, condition: primaryCond, page: serverPage, limit: lim, resultCount: true })),
+            method: "GET",
+          });
+        } catch {
+          bmResp = null;
+        }
+
+        if (!bmResp || bmResp.ok === false || bmResp.data === undefined) {
+          usedSource = "BmConfiguration";
+          const fbCond = kw && !hasNonAscii(kw) ? { "Name-operator": "02", "Name-value": kw } : {};
+          try {
+            bmResp = await bridgeRequest({
+              url: "/com/TZMessageCollection/TZMessageCollection/promptSearch/BmConfiguration?tzParams=" +
+                encodeURIComponent(JSON.stringify({ sort: {}, condition: fbCond, page: serverPage, limit: lim, resultCount: true })),
+              method: "GET",
+            });
+            checkResp("BM 列表", bmResp);
+          } catch (e) {
+            warnings.push("BM 列表 查询失败（" + errText(e) + "），结果可能为空或不完整");
+            bmResp = null;
+          }
+        }
+
+        const rawRows = extractRows(bmResp);
+        const mapped = rawRows.map((r) => ({
+          name: r.Name || r.name || "",
+          ...(r.PrimaryBEName || r.primaryBeName ? { primaryBeName: r.PrimaryBEName || r.primaryBeName } : {}),
+          module: r.Module || r.module || "",
+          comments: r.Comments || r.comments || "",
+        })).filter((x) => x.name);
+
+        const filtered = kwLower
+          ? mapped.filter((x) =>
+              x.name.toLowerCase().includes(kwLower) ||
+              (x.comments || "").toLowerCase().includes(kwLower) ||
+              (x.module || "").toLowerCase().includes(kwLower) ||
+              (x.primaryBeName || "").toLowerCase().includes(kwLower)
+            )
+          : mapped;
+
+        const respTotalNum = Number(bmResp?.data?.total);
+        const isClientFullArray = filtered.length > lim;
+        const sliced = isClientFullArray ? filtered.slice(off, off + lim) : filtered.slice(0, lim);
+        const totalBms = Number.isFinite(respTotalNum)
+          ? respTotalNum
+          : isClientFullArray
+            ? filtered.length
+            : off + sliced.length;
+        const hasMore = off + sliced.length < totalBms;
+        if (Number.isFinite(respTotalNum) && respTotalNum > sliced.length && !isClientFullArray && off === 0) {
+          checkTotal("BM 列表", bmResp, sliced);
+        }
+
+        out.source = usedSource;
+        out.totalBusinessModels = totalBms;
+        if (off > 0) out.offset = off;
         out.returnedCount = sliced.length;
         out.businessModels = sliced;
-        if (bmListTruncated) out.truncated = true;
         if (hasMore) {
           out.truncated = true;
-          out.nextOffset = ${JSON.stringify(offset)} + sliced.length;
+          out.nextOffset = off + sliced.length;
         }
         out.bmHint = hasMore
-          ? "当前返回第 " + (${JSON.stringify(offset)} + 1) + "-" + (${JSON.stringify(offset)} + sliced.length) + " 条（共 " + filteredBms.length + " 条），可传更精确的 keyword 缩小范围，或传 offset: " + (${JSON.stringify(offset)} + sliced.length) + " 继续翻页；选定业务模型 bmName（对应 ROOT.bmName）后，再调用 inspect_be({ bmName }) 获取该模型下全部主/子业务实体（BE）。"
+          ? "当前返回第 " + (off + 1) + "-" + (off + sliced.length) + " 条（共 " + totalBms + " 条），可传更精确的 keyword 或 offset: " + (off + sliced.length) + "；如需按子实体或附件定位 BM，请改用 beKeyword / onlyChildBe / listAttachmentReady，禁止逐个展开全部 BM。"
           : "请先从 businessModels 选定业务模型 bmName（对应 ROOT.bmName），再调用 inspect_be({ bmName }) 获取该模型下全部主/子业务实体（BE）。";
       }
 

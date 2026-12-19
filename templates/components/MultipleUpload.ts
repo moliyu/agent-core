@@ -4,7 +4,12 @@ import type { EventItem, ExpressionValue, JSFunction, MessageValue, StyleProps }
  * MultipleUpload 多文件上传组件（兼容别名/业务绑定版）
  *
  * @description
- * 上传并管理多个文件，支持业务实体自动保存（`autoSave`、`fileBeName`）和数量限制；新页面多附件上传也可使用 `FileUpload`（源码: `component-schemas-v2/MultipleUpload/index.ts`）。
+ * 经典子 BE 多文件上传组件，不依赖 `attachmentConfigs` 接口；支持业务实体自动保存（`autoSave`、`fileBeName`、`parentBeIdFieldName`、`fileIdFieldName`）和数量限制，新页面多附件上传也可使用 `FileUpload`（源码: `component-schemas-v2/MultipleUpload/index.ts`）。
+ *
+ * @usageGuidelines
+ * - 经典子 BE 多文件上传组件，**不依赖 `attachmentConfigs` 接口**（零调用 `/com/.../attachmentConfigs`）；
+ * - 开启 `autoSave: true` 自动保存并关联记录时，仅需当前 BM 下存在挂载的文件子 BE（`fileBeName`）及外键字段（`parentBeIdFieldName`、`fileIdFieldName`）；
+ * - 选型定位候选 BM/BE 时，直接调用 `inspect_be({ beKeyword: "File", onlyChildBe: true })` 即可快速列出全部带文件子 BE 的业务模块。
  */
 export interface MultipleUploadProps {
   displayName?: MessageValue;

@@ -109,6 +109,35 @@ export interface ComponentContractResult {
   error?: string;
 }
 
+const BUILT_IN_DOC_ALIASES: Record<string, string> = {
+  data_and_api: "DATA_AND_API.md",
+  "data_and_api.md": "DATA_AND_API.md",
+};
+
+/**
+ * 读取内置 Markdown 文档（如 DATA_AND_API），直接从 npm 包内 templates/components 读取，零落盘且始终与运行版本一致
+ */
+export function getBuiltInDoc(docName: string): {
+  found: boolean;
+  docName: string;
+  content?: string;
+} {
+  const key = docName.trim().toLowerCase();
+  const fileName = BUILT_IN_DOC_ALIASES[key];
+  if (!fileName) {
+    return { found: false, docName };
+  }
+  const filePath = path.join(getBuiltInComponentsDir(), fileName);
+  if (!fs.existsSync(filePath)) {
+    return { found: false, docName };
+  }
+  return {
+    found: true,
+    docName: fileName.replace(/\.md$/i, ""),
+    content: fs.readFileSync(filePath, "utf-8"),
+  };
+}
+
 /**
  * 读取指定组件的契约（默认从包内 templates/components 读取，始终与当前运行版本一致）
  */
@@ -117,6 +146,15 @@ export function getComponentContract(
   options: { detail?: "compact" | "full"; fallbackWorkspaceDir?: string } = {}
 ): ComponentContractResult {
   const detail = options.detail || "compact";
+  const builtInDoc = getBuiltInDoc(componentType);
+  if (builtInDoc.found && builtInDoc.content !== undefined) {
+    return {
+      componentType: builtInDoc.docName,
+      found: true,
+      detail,
+      code: builtInDoc.content,
+    };
+  }
   const safeName = componentType.replace(/[^a-zA-Z0-9_$-]/g, "_");
   const builtInPath = path.join(getBuiltInComponentsDir(), `${safeName}.ts`);
 

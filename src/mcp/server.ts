@@ -29,16 +29,16 @@ export interface McpServerOptions {
   autoLaunchBrowser?: boolean;
 }
 
-const MCP_SERVER_INSTRUCTIONS = [
+export const MCP_SERVER_INSTRUCTIONS = [
   "你是 Oasis 低代码可视化页面编排助手，请严格遵循以下高效工作流（即使客户端未自动加载 AGENTS.md 或 Skills）：",
   "1. 浏览器与进入画布：新建空白页直接调用 open_blank_canvas，打开历史页面直接调用 open_page（用户若在对话中指定了环境地址，直接传 editorUrl 参数即可切换/打开该环境，无需改 urlMatch；均会自动复用/拉起调试 Chrome 并附带初始画布 outline）；禁止在终端手动启动或杀死 Chrome。",
-  "2. 查数据与查组件（最少轮次）：搭 BE 列表/表单前先调 inspect_be；查组件属性与枚举时调用一次 get_component_def({ componentTypes: ['GridPlus', 'Dialog', 'Form', ...] }) 批量获取紧凑完整契约，不要逐个翻本地源码。",
+  "2. 查数据与查组件（最少轮次）：搭 BE 列表/表单前先调 inspect_be；用户未指定具体 BM/BE 时，优先用 beKeyword / onlyChildBe / listAttachmentReady 定位，找到 1–2 个有数据候选即停手进入搭建，禁止遍历全库 BM 或用 page_fetch 裸猜 /com/...；查组件属性与枚举时调用一次 get_component_def({ componentTypes: ['GridPlus', 'Dialog', 'Form', ...] }) 批量获取紧凑完整契约，不要逐个翻本地源码。",
   "3. 搭建与修改：搭建整页/弹窗/Tab 子树优先用 apply_ui_tree（支持嵌套 children 与 slots，一次落画布并返回最新 outline + appliedFixes）；混合更新/移动/删除用 batch_edit_ui_tree，单节点微调用 edit_ui_tree。",
   "4. 关键规范：非拉伸 Container 需显式设 flexRatio: 0；配置 Dialog/Drawer 时直接往内部插子节点，不要在设计态点击打开验证；垂直 Form 的 labelWidth='auto'、null 清洗、GridPlus 必填按钮字段已由 MCP 自动补齐。",
   "5. 保存与预览：默认（preview.auto 为 false）只操作 IDE 画布，不主动保存或切应用验收；仅当用户明确要求保存时调 save_page，明确要求预览/挂菜单/验收（或 preview.auto 显式设为 true 且端到端交付整页）时，才依次调用 save_page -> mount_menu -> inspect_page / interact_page + inspect_network。",
   "6. 破坏性删除（强制用户确认）：调用 delete_page 或 delete_menu 清理页面/菜单时，首次必须不传 confirm（默认 false）以预览待删目标，向用户展示具体页面/菜单并等待用户明确确认后，才允许传 confirm: true 执行真实删除。",
   "7. 迁移项目同步（本地暂存 + 收尾批量确认）：save_page / mount_menu / create_prompt / ensure_messages / ensure_transforms 成功后仅本地暂存到 .oasis-pending-migration.json，不再静默写远端迁移项目；整块配置任务收尾时先调 manage_migration_project({ action: 'list_pending' }) 向用户展示清单并请用户确认（可剔除测试项），确认后再调 action: 'sync_pending' 批量写入目标迁移项目。",
-  "8. /com 脚本遵守 DATA_AND_API.md §1.3 联调红线；Calculated/Vertical 字段不可筛选排序。",
+  "8. /com 联调红线：request 省略 /api 前缀；condition 键须成对（-operator 两位数字码 + -value）且 page >= 1；禁止 updateByBeField 做常规更新；Calculated/Vertical 字段不可筛选排序；完整细则调用 get_ui_components({ componentType: 'DATA_AND_API' }) 或 get_component_def({ componentType: 'DATA_AND_API' }) 读取 DATA_AND_API。",
 ].join("\n");
 
 export async function startMcpServer(options: McpServerOptions = {}): Promise<void> {

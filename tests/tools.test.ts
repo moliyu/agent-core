@@ -496,11 +496,11 @@ describe("oasis-editor-tools tests", () => {
       inspectBe.parameters.parse({ limit: 800 })
     );
     expect(firstPage.totalBusinessModels).toBe(520);
-    expect(firstPage.returnedCount).toBe(500);
-    expect(firstPage.businessModels).toHaveLength(500);
+    expect(firstPage.returnedCount).toBe(80);
+    expect(firstPage.businessModels).toHaveLength(80);
     expect(firstPage.truncated).toBe(true);
-    expect(firstPage.nextOffset).toBe(500);
-    expect(firstPage.bmHint).toContain("offset: 500");
+    expect(firstPage.nextOffset).toBe(80);
+    expect(firstPage.bmHint).toContain("offset: 80");
 
     const secondPage = await inspectBe.execute(
       mockEditor,

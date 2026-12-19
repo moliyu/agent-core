@@ -69,6 +69,8 @@ export interface StudioServerOptions {
   cookiesDir?: string;
   engineRegistry?: EngineRegistry;
   runners?: Record<AgentEngineId, AgentRunner>;
+  /** 单轮墙钟超时（毫秒），0 表示禁用；默认读 OASIS_STUDIO_TURN_TIMEOUT_MS 或 240000ms */
+  turnTimeoutMs?: number;
 }
 
 export interface StudioStartResult {
@@ -102,7 +104,23 @@ export function resolveStudioWorkspaceDir(
   return resolveDefaultStudioWorkspaceDir();
 }
 
+export const DEFAULT_STUDIO_TURN_TIMEOUT_MS = 240_000;
+
+export function resolveStudioTurnTimeoutMs(
+  envValue: string | undefined = process.env.OASIS_STUDIO_TURN_TIMEOUT_MS
+): number {
+  if (envValue === undefined || envValue.trim() === "") {
+    return DEFAULT_STUDIO_TURN_TIMEOUT_MS;
+  }
+  const parsed = Number(envValue.trim());
+  if (!Number.isFinite(parsed) || parsed < 0) {
+    return DEFAULT_STUDIO_TURN_TIMEOUT_MS;
+  }
+  return Math.floor(parsed);
+}
+
 interface ActiveTurn {
+  turnId: string;
   sessionId: string;
   abortController: AbortController;
 }
@@ -573,6 +591,7 @@ export class StudioServer {
       bridgeHub: this.bridgeHub,
       approvalGate: this.approvalGate,
       getActiveSessionId: () => this.activeTurn?.sessionId || this.sessionId,
+      getActiveTurnId: () => this.activeTurn?.turnId,
       onToolActivity: (act) => {
         this.broadcastUi({ type: "mcp_activity", activity: act });
       },
@@ -1728,8 +1747,49 @@ export class StudioServer {
         });
 
         const abortController = new AbortController();
-        this.activeTurn = { sessionId, abortController };
+        const turnId = `turn-${Date.now()}-${crypto.randomBytes(4).toString("hex")}`;
+        this.activeTurn = { turnId, sessionId, abortController };
         this.broadcastState();
+
+        const turnTimeoutMs =
+          typeof this.options.turnTimeoutMs === "number" && Number.isFinite(this.options.turnTimeoutMs) && this.options.turnTimeoutMs >= 0
+            ? Math.floor(this.options.turnTimeoutMs)
+            : resolveStudioTurnTimeoutMs();
+        let turnTimer: ReturnType<typeof setTimeout> | null = null;
+        if (turnTimeoutMs > 0) {
+          turnTimer = setTimeout(() => {
+            if (abortController.signal.aborted) return;
+            abortController.abort();
+            const secs = Math.max(1, Math.round(turnTimeoutMs / 1000));
+            const timeoutMsg = `本轮执行已超过单轮超时上限（${secs}s），已自动中止。请缩小任务范围或继续下一步操作。`;
+            this.sessionStore.appendMessage(sessionId, {
+              id: `err-${Date.now()}-${crypto.randomBytes(3).toString("hex")}`,
+              role: "error",
+              text: timeoutMsg,
+              createdAt: Date.now(),
+            });
+            this.broadcastUi({
+              type: "agent_event",
+              event: {
+                type: "error",
+                sessionId,
+                code: "turn_timeout",
+                message: timeoutMsg,
+                recoverable: true,
+              },
+            });
+          }, turnTimeoutMs);
+          abortController.signal.addEventListener(
+            "abort",
+            () => {
+              if (turnTimer) {
+                clearTimeout(turnTimer);
+                turnTimer = null;
+              }
+            },
+            { once: true }
+          );
+        }
 
         const mcpUrl = `http://127.0.0.1:${this.boundPort}/mcp`;
         const engineSessionId =
@@ -1859,6 +1919,10 @@ export class StudioServer {
             });
           })
           .finally(() => {
+            if (turnTimer) {
+              clearTimeout(turnTimer);
+              turnTimer = null;
+            }
             if (assistantMsg && assistantMsg.status === "streaming") {
               assistantMsg.status = abortController.signal.aborted ? "aborted" : "done";
               this.sessionStore.upsertMessage(sessionId, assistantMsg);

@@ -4,9 +4,11 @@ import type { ExpressionValue, MessageValue, StyleProps } from "./types.js";
  * Attachment BE 业务附件组件
  *
  * @description
- * 面向业务实体（BE）记录的标准化附件上传与管理组件，支持文本列表与图片卡片两种视图，并可按需控制预览、下载、编辑、删除操作按钮显隐（源码: `components/attachment/propertyConfigs.ts`）。
+ * 新标准 BE 业务附件组件，强依赖后端 `TZ_BE_ATTACHMENT_CONFIG` 配置（运行时调用 `/com/{bm}/{be}/attachmentConfigs`），支持文本列表与图片卡片两种视图及预览、下载、编辑、删除按钮显隐（源码: `components/attachment/propertyConfigs.ts`）。
  *
  * @usageGuidelines
+ * - 新标准 BE 附件组件，强依赖后端 `TZ_BE_ATTACHMENT_CONFIG` 配置（运行时必调 `GET /com/{bm}/{be}/attachmentConfigs`）；
+ * - 选型前须通过 `inspect_be({ listAttachmentReady: true })` 或 `inspect_be({ bmName, beName, includeAttachmentConfigs: true })` 查询可用配置，**禁止**使用 `page_fetch` 裸猜 `/com/.../attachmentConfigs`；
  * - 需配置 `bmName`、`beName` 及关联记录 `recordId`（子 BE 需额外配置 `parentBeName` 与 `parentId`）；
  * - 可通过 `uploadButtonText` 自定义上传按钮文案，`readOnly: true` 切换为只读展示；
  * - 通过 `showPreview`/`showDownload`/`showEdit`/`showRemove` 精细控制操作按钮显隐。

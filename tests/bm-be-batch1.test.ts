@@ -36,23 +36,26 @@ describe("inspect_be promptSearch contract", () => {
     await runInspect(request, { beName: "TZTestPerson" });
     const prompts = urls.filter((u) => u.includes("promptSearch"));
     expect(prompts.map((u) => u.split("promptSearch/")[1].split("?")[0]).sort()).toEqual([
-      "BmConfiguration",
       "DatasetConfiguration",
       "FilterConfiguration",
+      "TZMetaBMBEConfigPrompt",
     ]);
-    for (const u of prompts) expect(tz(u)).toMatchObject({ page: 1, limit: 500 });
+    for (const u of prompts) expect(tz(u)).toMatchObject({ page: 1, limit: 50 });
   });
 
   it("returns warnings instead of silently swallowing errors", async () => {
     const request = async (req: any) => {
       if (req.url.includes("business-entities/field")) return { ok: true, data: [] };
+      if (req.url.includes("business-entities/dataset")) return { ok: false, status: 404 };
       if (req.url.includes("DatasetConfiguration")) throw new Error("boom");
-      if (req.url.includes("BmConfiguration")) return { ok: false, status: 500, data: { msg: "bad" } };
+      if (req.url.includes("TZMetaBMBEConfigPrompt") || req.url.includes("TZBENamePrompt")) {
+        return { ok: false, status: 500, data: { msg: "bad" } };
+      }
       return { ok: true, data: { root: [] } };
     };
     const res = await runInspect(request, { beName: "X" });
     expect(res.warnings.join("\n")).toContain("Dataset 列表 查询失败（boom）");
-    expect(res.warnings.join("\n")).toContain("BM 列表 查询失败（HTTP 500");
+    expect(res.warnings.join("\n")).toContain("BE/BM 映射查询 查询失败（HTTP 500");
   });
 
   it("omits warnings on clean results and flags truncation when total > rows", async () => {
