@@ -3,7 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { describe, it, expect, afterEach } from "vitest";
 import { getComponentContract } from "../src/knowledge/component-catalog.js";
-import { allOasisTools } from "../src/tools/oasis-editor-tools.js";
+import { allOasisTools, resolveToolExecutionMode } from "../src/tools/oasis-editor-tools.js";
 import { STUDIO_MCP_INSTRUCTIONS, StudioMcpHttpHandler } from "../src/studio/mcp-http.js";
 import { MCP_SERVER_INSTRUCTIONS } from "../src/mcp/server.js";
 import { StudioApprovalGate } from "../src/studio/approval-gate.js";
@@ -408,6 +408,7 @@ describe("4. Studio MCP per-turnId read-only budget circuit breaker & Server tur
     getActiveTurnId: () => string | undefined;
     budgetConfig?: Record<string, number>;
     pageFetchResponse?: () => Promise<any>;
+    editorReady?: boolean;
   }) {
     const wsDir = makeTempDir("studio-budget-ws-");
     const bridgeHub = new StudioBridgeHub();
@@ -423,7 +424,11 @@ describe("4. Studio MCP per-turnId read-only budget circuit breaker & Server tur
 
     // Stub bridgeHub so editor_read / page / editor_mutation calls execute fast in-memory
     (bridgeHub as any).activateSlot = () => {};
-    (bridgeHub as any).waitForSlotConnected = async () => {};
+    (bridgeHub as any).waitForSlotConnected = async () => {
+      if (opts.editorReady === false) {
+        throw new Error("IDE bridge not ready (test stub)");
+      }
+    };
     (bridgeHub as any).createPageBridge = () => ({
       waitForFunction: async () => true,
       callWindowMethod: async () => ({ ok: true, data: { undone: true } }),
@@ -677,5 +682,59 @@ describe("4. Studio MCP per-turnId read-only budget circuit breaker & Server tur
       await new Promise((r) => setTimeout(r, 15));
     }
     expect(abortedByTimeout).toBe(true);
+  });
+
+  it("bypasses getOrInitEditor when get_ui_components requests built-in DATA_AND_API doc", async () => {
+    expect(resolveToolExecutionMode(getUiComponents, { componentType: "DATA_AND_API" })).toBe("offline");
+    expect(resolveToolExecutionMode(getUiComponents, {})).toBe("editor_read");
+
+    const harness = await createMcpHarness({
+      getActiveTurnId: () => "turn-builtin-doc",
+      editorReady: false,
+    });
+    try {
+      const res = await harness.callTool("get_ui_components", { componentType: "DATA_AND_API" });
+      expect(res.isError).toBeFalsy();
+      expect(res.content[0].text).toContain("builtin_doc");
+      expect(res.content[0].text).toContain("/com");
+    } finally {
+      await harness.close();
+    }
+  });
+
+  it("appends preBudget warnings to error text when a read-only tool throws in catch branch", async () => {
+    let activeTurnId = "turn-err-dup";
+    const harness = await createMcpHarness({
+      getActiveTurnId: () => activeTurnId,
+      editorReady: false,
+      budgetConfig: {
+        dupWarn: 2,
+        dupBlock: 3,
+        inspectBeWarn: 2,
+        inspectBeBlock: 4,
+      },
+    });
+    try {
+      // Duplicate throwing calls: 2nd call should include preBudget warning in error text
+      const dup1 = await harness.callTool("inspect_be", { keyword: "dupErr" });
+      expect(dup1.isError).toBe(true);
+      expect(dup1.content[0].text).not.toContain("[Studio 预算提醒]");
+
+      const dup2 = await harness.callTool("inspect_be", { keyword: "dupErr" });
+      expect(dup2.isError).toBe(true);
+      expect(dup2.content[0].text).toContain("[Studio 预算提醒]");
+
+      // Distinct inspect_be throwing calls reaching inspectBeWarn should include preBudget warning
+      activeTurnId = "turn-err-be-warn";
+      const be1 = await harness.callTool("inspect_be", { keyword: "errK1" });
+      expect(be1.isError).toBe(true);
+      expect(be1.content[0].text).not.toContain("[Studio 预算提醒]");
+
+      const be2 = await harness.callTool("inspect_be", { keyword: "errK2" });
+      expect(be2.isError).toBe(true);
+      expect(be2.content[0].text).toContain("[Studio 预算提醒]");
+    } finally {
+      await harness.close();
+    }
   });
 });

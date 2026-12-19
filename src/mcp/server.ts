@@ -503,8 +503,8 @@ export async function startMcpServer(options: McpServerOptions = {}): Promise<vo
     workspace = WorkspaceContext.findAndLoad(workspace.rootDir);
 
     try {
-      const mode = resolveToolExecutionMode(tool);
       const validatedArgs = tool.parameters.parse(args ?? {}) as Record<string, any>;
+      const mode = resolveToolExecutionMode(tool, validatedArgs);
 
       switch (mode) {
         case "offline": {

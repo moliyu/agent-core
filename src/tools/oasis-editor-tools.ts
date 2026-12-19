@@ -78,7 +78,17 @@ export interface AgentToolDefinition {
   ) => Promise<any>;
 }
 
-export function resolveToolExecutionMode(tool: AgentToolDefinition): ToolExecutionMode {
+export function resolveToolExecutionMode(
+  tool: AgentToolDefinition,
+  args?: Record<string, any>
+): ToolExecutionMode {
+  if (
+    tool.name === "get_ui_components" &&
+    typeof args?.componentType === "string" &&
+    getBuiltInDoc(args.componentType).found
+  ) {
+    return "offline";
+  }
   if (tool.executionMode) return tool.executionMode;
   if (tool.requiresEditor === false) return "offline";
   if (tool.requiresPageOnly) return "page";

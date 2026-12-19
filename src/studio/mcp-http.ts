@@ -166,6 +166,7 @@ export class StudioMcpHttpHandler {
       const workspace = WorkspaceContext.findAndLoad(this.options.workspaceDir);
       const startedAt = Date.now();
       const activeTurnId = this.options.getActiveTurnId?.();
+      let preBudgetWarnings: string[] = [];
 
       try {
         const validatedArgs = tool.parameters.parse(rawArgs ?? {}) as Record<string, any>;
@@ -184,6 +185,7 @@ export class StudioMcpHttpHandler {
             content: [{ type: "text", text: preBudget.blockReason }],
           };
         }
+        preBudgetWarnings = preBudget.warnings;
 
         // 高危操作二次确认门禁
         if (this.options.approvalGate.requiresApproval(name, validatedArgs)) {
@@ -207,7 +209,7 @@ export class StudioMcpHttpHandler {
 
         this.options.onToolActivity?.({ phase: "start", toolName: name, args: validatedArgs });
 
-        const mode = resolveToolExecutionMode(tool);
+        const mode = resolveToolExecutionMode(tool, validatedArgs);
 
         const getOrInitPageBridge = async (
           _excludeTargetIds?: string[],
@@ -362,11 +364,15 @@ export class StudioMcpHttpHandler {
           durationMs: Date.now() - startedAt,
         });
         const errText = `执行工具 [${name}] 出错: ${err?.message || err}`;
-        const finalErrText = postErrBudget.blockAfter
-          ? `${errText}\n\n${postErrBudget.blockReason}`
-          : postErrBudget.warnings.length > 0
-            ? `${errText}\n\n${postErrBudget.warnings.join("\n")}`
-            : errText;
+        let finalErrText = errText;
+        if (postErrBudget.blockAfter) {
+          finalErrText = `${errText}\n\n${postErrBudget.blockReason}`;
+        } else {
+          const allErrWarnings = [...preBudgetWarnings, ...postErrBudget.warnings];
+          if (allErrWarnings.length > 0) {
+            finalErrText = `${errText}\n\n${allErrWarnings.join("\n")}`;
+          }
+        }
         return {
           isError: true,
           content: [{ type: "text", text: finalErrText }],
