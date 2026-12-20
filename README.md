@@ -1,6 +1,6 @@
 # Oasis Agent Core (`@moliyu/agent-core`)
 
-基于 Chrome DevTools Protocol (CDP) 的 Oasis 低代码可视化页面编排 MCP 服务与控制桥接库。支持 **Codex、Claude Code、Cursor、Windsurf、Trae、Claude Desktop、Pi** 等任意 MCP 客户端，通过自然语言完成**页面搭建、增量修改、保存/删除页面、挂载/删除菜单与真实应用预览验收**。
+基于 Chrome DevTools Protocol (CDP) 与本地一体化 Web 工作台的 Oasis 低代码可视化页面编排 MCP 服务与控制桥接库。支持通过 **Codex、Claude Code、Cursor、Windsurf、Trae、Claude Desktop、Pi** 等外部 MCP 客户端连接调试 Chrome，或直接启动本地一体化 Web 工作台（`agent-core studio`，免 CDP 调试端口），通过自然语言完成**页面搭建、增量修改、保存/删除页面、挂载/删除菜单、业务配置管理与真实应用预览验收**。
 
 ---
 
@@ -12,7 +12,13 @@
 
 ---
 
-## 二、快速开始（1 条命令上手，免全局安装）
+## 二、快速开始（2 种接入方式，免全局安装）
+
+你可以按使用习惯二选一：
+- **方式 A（推荐给已有 AI 客户端的用户）**：用 `setup` 一键接入 Codex / Claude Code / Cursor / Trae 等外部 MCP 客户端，通过独立调试 Chrome 操控 Oasis；
+- **方式 B（免 CDP 端口的一体化工作台）**：直接运行 `studio`，在浏览器里同屏使用内嵌 Oasis IDE / 业务 App 视图与多引擎 AI 对话流。
+
+### 方式 A：接入外部 AI 客户端（1 条命令上手）
 
 只需一条命令即可完成**托管运行时安装 + 工作区初始化 + 客户端 MCP 勾选写入 + 环境预检**：
 
@@ -56,16 +62,32 @@ npx -y @moliyu/agent-core@latest setup
 
 初始化完成后，工作区目录中会自动生成：
 - `oasis.config.json`：工作区配置文件
+- `.gitignore`：默认忽略 `node_modules/`、`dist/`、`*.log` 与本地待迁移暂存清单 `.oasis-pending-migration.json`
 - `AGENTS.md`：给 AI 的通用操作规范
 - `QUICKREF.md`：轻量组件速查卡（内置 Oasis 组件的完整 TypeScript 契约已内敛到 `oasis-editor` MCP 中，工作区无需平铺大量 `.ts` 文件；对于新版本环境的独有组件会自动回退查询实时 IDE 元数据）
 - `.agents/skills/`：内置启动（`start`）、新建空白画布（`oasis-blank-canvas`）、保存与预览验收（`preview`）技能
 - `.trae/rules/oasis.md` 与 `.trae/skills/`：Trae IDE 原生自动加载的项目规则与技能
 
+### 方式 B：启动本地一体化 Web 工作台（`studio`，免 CDP 调试端口）
+
+如果不希望额外维护 Chrome 9222 远程调试端口，或希望在一个浏览器标签页内同时查看 IDE / 真实应用与 AI 对话流，可直接启动本地 Web 工作台：
+
+```bash
+npx -y @moliyu/agent-core@latest studio
+# 全局安装用户可直接运行：
+agent-core studio
+```
+
+启动后默认监听 `http://127.0.0.1:3800` 并自动打开系统浏览器（传 `--no-open` 可跳过自动打开），主要能力包括：
+- **默认工作区与多环境管理**：默认工作区位于 `~/.oasis-studio/workspace`（可用 `--cwd=<dir>` 指定其他目录）；支持 Apifox 风格多环境配置（持久化在 `~/.oasis-studio/environments.json`，也可启动时通过 `--ide-url` / `--app-url` 预设），并按环境持久化 Cookie Jar 登录态；
+- **内嵌反向代理与实时上下文**：通过本地反向代理同屏承载 Oasis IDE 与业务 App 视图，支持页面元素拾取（Element Picker）、图片附件与实时页面上下文注入，内置 Streamable HTTP MCP 并自动注入 Bearer Token；
+- **多引擎对话与工作区 Skills**：自动探测本机可用的 **Codex、Claude Code、Agy、Pi** CLI 与模型列表，支持工作区 Skills 管理、斜杠命令（`/skill`）与持久化对话会话。
+
 ---
 
 ## 三、配置文件说明（`oasis.config.json`）
 
-所有配置项均为可选，默认即可直接启动；按需填写后体验更顺畅：
+所有配置项均为可选，默认即可直接启动；按需填写后体验更顺畅（修改后即时生效，无需重启 MCP）：
 
 ```json
 {
@@ -99,7 +121,9 @@ npx -y @moliyu/agent-core@latest setup
 | `preview.url` | 默认预览应用地址（如 `https://xxx/app/demoapp/dashboard?ac=demoapp`），留空则运行时动态识别并在首次挂载后自动记住 |
 | `preview.defaultApp` | 默认挂载菜单的应用名称或 `appCode`（可选） |
 | `preview.adminUrl` | 管理后台地址（可选，一般无需填写，运行时自动发现） |
-| `migration.projectId` / `migration.projectName` | 默认目标迁移项目 ID / 名称（可选；仅作为收尾调用 `manage_migration_project({ action: "sync_pending" })` 时的默认目标，写工具不会隐式自动写入远端迁移项目） |
+| `migration.projectId` / `migration.projectName` | 默认目标迁移项目 ID / 名称（可选；仅作为收尾调用 `manage_migration_project({ action: "sync_pending" })` 时的默认目标，写工具不会隐式自动写入远端迁移项目，具体流程见「四、5. 收尾确认并同步迁移项目」） |
+| `componentsDir` | 自定义或旧版工作区组件规范目录，默认 `components`（内置组件契约已由 MCP 直接提供，一般无需改动） |
+| `presetsDir` | 业务预设配置存放目录，默认 `presets` |
 
 > **登录态说明**：工具会自动拉起一个独立的调试 Chrome，用户数据固定保存在 `~/.oasis-agent-profile`，与日常浏览器完全隔离，登录一次后下次会自动保持登录态。
 
@@ -125,35 +149,44 @@ npx -y @moliyu/agent-core@latest setup
 
 > 给列表每一行加一个「编辑」操作，点击时打开刚才的弹窗并回填当前行数据，修改提交后更新列表。
 
-### 4. 清理测试菜单与测试页面
+### 4. 清理测试菜单、页面与业务配置
 > 帮我删掉刚才测试挂的菜单和这个测试页面。
 
-- `delete_menu` 与 `delete_page` 内置两步确认门禁：首次调用仅查询待删目标并向你展示清单，等你明确回复确认后才执行真实删除。
+- `delete_menu`、`delete_page`、`delete_messages` 与 `delete_transforms` 均内置两步确认门禁：首次调用仅查询待删目标并向你展示清单，等你明确回复确认后才执行真实删除。
+
+### 5. 收尾确认并同步到迁移项目
+> 帮我看看本次待迁移清单，确认无误后同步到目标迁移项目。
+
+- 为避免调试过程中的测试页或草稿误写入远端迁移项目，`save_page`、`mount_menu`、`create_prompt`、`ensure_messages`、`ensure_transforms` 成功后只会在工作区根目录的 `.oasis-pending-migration.json` 中做本地暂存，不会静默发远程迁移请求；
+- 任务收尾时，AI 会先调用 `manage_migration_project({ action: "list_pending" })` 展示本次待迁移清单供你核对；如有临时测试项，可直接让 AI 剔除（`remove_pending`）或清空（`clear_pending`）；
+- 经你确认后，AI 再调用 `manage_migration_project({ action: "sync_pending" })` 批量幂等写入目标迁移项目（未在对话中指定目标时，默认读取 `oasis.config.json` 的 `migration.projectId` / `migration.projectName`）。
 
 ---
 
 ## 五、MCP 工具列表
 
 ### 1. 画布与组件编排
+
 | 工具名称 | 功能描述 |
 | :--- | :--- |
 | `open_blank_canvas` | 自动执行【工程 -> 开始工作 -> 新建空白页面】，重置并进入全新空白画布，返回初始大纲 |
-| `open_page` | 按名称打开 IDE 中的历史页面（可选自动锁定），返回初始大纲 |
+| `open_page` | 按名称打开 IDE 中的历史页面（可选自动锁定；已打开时传 `reload: true` 可从服务端强制刷新最新定义），返回初始大纲 |
 | `apply_ui_tree` | 声明式整树落地（支持嵌套 `children`、`slots` 与 `rootProps`），内置校验与确定性属性修复 |
 | `batch_edit_ui_tree` | 批量顺序执行多个画布编辑操作（支持 `tempId` 引用前序新建节点） |
 | `edit_ui_tree` | 单节点画布微调（`insert` / `update` / `delete` / `move`） |
 | `inspect_ui_tree` | 检查当前页面组件树（支持低 Token 的 `outline` 大纲模式与 `snapshot` 完整快照） |
-| `get_component_def` | 批量查询组件完整 TypeScript 契约（优先查内置组件库，未收录时自动回退查询实时 IDE 元数据） |
-| `get_ui_components` | 列出当前 IDE 环境注册的全部可用组件 |
+| `get_component_def` | 批量查询组件完整 TypeScript 契约（优先查内置组件库，未收录时自动回退查询实时 IDE 元数据；传入 `DATA_AND_API` 可直接读取内置数据联调指南） |
+| `get_ui_components` | 列出当前 IDE 环境注册的全部可用组件或查看单个组件元数据（传入 `componentType: "DATA_AND_API"` 可直接读取内置数据联调指南） |
 | `click_ui_element` | 根据可见文本点击/高亮画布中指定节点内的元素 |
 
 ### 2. 页面、业务实体与菜单管理
+
 | 工具名称 | 功能描述 |
 | :--- | :--- |
-| `inspect_be` | 按官方分层查询业务模型（BM）、业务实体（BE）、字段、数据集与码表选项 |
-| `save_page` | 保存/另存为当前画布页面（自动处理重名、未锁定与元数据版本冲突） |
+| `inspect_be` | 按官方分层只读查询业务模型（BM）与业务实体（BE）：支持 `beKeyword` / `onlyChildBe` 反查所属 BM、`bmNames`（最多 10 个）批量展开、`beName` 查字段/数据集/过滤器/样本行、`listAttachmentReady` / `includeAttachmentConfigs` 查附件配置及 `transformCode` 查码表枚举 |
+| `save_page` | 保存/另存为当前画布页面（自动处理重名、未锁定与元数据版本冲突），成功后自动记录到本地待迁移暂存清单 |
 | `delete_page` | 删除指定页面（内置两步确认门禁，默认仅预览待删目标） |
-| `mount_menu` | 一站式将已保存页面挂载到目标应用菜单、刷新缓存并直达页面 |
+| `mount_menu` | 一站式将已保存页面挂载到目标应用菜单、刷新缓存并直达页面，成功后自动记录到本地待迁移暂存清单 |
 | `delete_menu` | 删除目标应用中的菜单节点并刷新缓存（内置两步确认门禁，默认拒绝非空目录级联删除） |
 | `create_prompt` | 一站式创建业务实体 Prompt 弹窗配置，成功后自动记录到本地待迁移暂存清单 |
 | `ensure_messages` | 查询或批量补齐中英文消息集合词条，写入成功后自动记录到本地待迁移暂存清单 |
@@ -163,6 +196,7 @@ npx -y @moliyu/agent-core@latest setup
 | `manage_migration_project` | 管理本地待迁移暂存清单（`list_pending` / `remove_pending` / `clear_pending` / `sync_pending`）与远端迁移项目（搜索、查看配置、批量幂等同步）；任务收尾先展示清单经用户确认后再批量写入 |
 
 ### 3. 真实应用验收与浏览器诊断
+
 | 工具名称 | 功能描述 |
 | :--- | :--- |
 | `launch_browser` | 探测或拉起独立调试 Chrome，按需复用/打开指定 URL 标签页 |
@@ -171,6 +205,8 @@ npx -y @moliyu/agent-core@latest setup
 | `inspect_network` | 查看目标标签页的网络请求与响应记录 |
 | `page_fetch` | 在已登录标签页上下文内发起同源 HTTP 请求 |
 | `evaluate_browser` | 在目标标签页执行受控 JavaScript 表达式并安全截断返回 |
+
+> 注：在 `agent-core studio` 本地工作台模式下，IDE 与业务 App 视图由工作台内嵌反向代理托管，`launch_browser` 等外部 CDP 浏览器管理类工具会自动对模型隐藏；标准 `agent-core mcp` 模式不受影响。
 
 ---
 
@@ -185,6 +221,8 @@ agent-core init                            # 在当前目录初始化工作区
 agent-core update                          # 刷新工作区规范与 Skills（保留 oasis.config.json）
 agent-core mcp                             # 启动标准 stdio MCP 服务
 agent-core launch-chrome                   # 独立拉起调试浏览器
+agent-core studio                          # 启动本地一体化 Web 工作台（默认 http://127.0.0.1:3800）
+agent-core studio --cwd=./my-ws --no-open  # 指定工作区目录且不自动打开浏览器（另支持 --port/--host/--ide-url/--app-url）
 ```
 
 ```text
@@ -197,7 +235,9 @@ agent-core/
 │   ├── workspace/   # 工作区配置加载与管理 (oasis.config.json)
 │   ├── runtime/     # 托管运行时安装与后台自动更新
 │   ├── mcp/         # Model Context Protocol (MCP) Stdio 服务端
-│   └── cli/         # CLI 命令 (setup, upgrade, doctor, init, update, launch-chrome, mcp)
+│   ├── studio/      # 本地一体化 Web 工作台后端（反向代理、Streamable HTTP MCP、多环境与多引擎运行器）
+│   └── cli/         # CLI 命令 (setup, upgrade, doctor, init, update, launch-chrome, mcp, studio)
+├── studio-ui/       # 本地一体化 Web 工作台前端（React + Vite）
 ├── templates/
 │   ├── components/  # 内置 Oasis 组件 TypeScript 契约与规范文档
 │   └── skills/      # 工作区专属 Agent Skills (start, oasis-blank-canvas, preview)
