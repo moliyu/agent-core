@@ -178,7 +178,9 @@ describe("StudioServer integration", () => {
             .trim()
         )
       : JSON.parse(listText);
-    expect(jsonPayload.result.tools.length).toBe(25);
+    expect(jsonPayload.result.tools.length).toBe(27);
+    expect(jsonPayload.result.tools.some((t: any) => t.name === "ensure_datasets")).toBe(true);
+    expect(jsonPayload.result.tools.some((t: any) => t.name === "delete_datasets")).toBe(true);
     expect(jsonPayload.result.tools.some((t: any) => t.name === "launch_browser")).toBe(false);
 
     // 4. WebSocket /ws/bridge RPC round-trip

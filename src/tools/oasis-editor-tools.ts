@@ -13,6 +13,7 @@ import { mountMenu, deleteMenu } from "../bridge/menu-actions.js";
 import { createPrompt } from "../bridge/prompt-actions.js";
 import { ensureMessages, deleteMessages } from "../bridge/message-actions.js";
 import { ensureTransforms, deleteTransforms } from "../bridge/transform-actions.js";
+import { ensureDatasets, deleteDatasets } from "../bridge/dataset-actions.js";
 import { manageMigrationProject } from "../bridge/migration-actions.js";
 import { stagePendingMigrationItem } from "../bridge/migration-staging.js";
 import {
@@ -3595,6 +3596,102 @@ export const deleteTransformsTool: AgentToolDefinition = {
   },
 };
 
+export const ensureDatasetsTool: AgentToolDefinition = {
+  name: "ensure_datasets",
+  executionMode: "offline",
+  description:
+    "查看或幂等创建/补齐业务实体（BE）下的数据集定义（TZMetaDataSet / TZ_DATASET，不触碰角色授权 TZ_ROLE_DATASET_REL）。1) 仅传 beName（不传 datasets 或空数组）返回该 BE 下全部数据集及反查的 ownerFieldName；2) 传 beName + datasets 幂等创建缺失数据集（按 Name 精确查重，不重复建、不静默覆盖；V1 支持 Admin、拥有人字段类 Personal/Creater/My/MyTeam/BU/SubBU/PubGroup 及 CustomizeSQL，自动反查 TZ_FIELD.ID 并在新建后自动尝试双刷 Dataset 与关联 BM 缓存）。创建后需到角色管理勾选授权，页面绑定 GridPlus.datasets 或 tzParams.dataset 时使用返回的 id。",
+  requiresEditor: false,
+  parameters: z.object({
+    beName: z.string().min(1).describe("目标业务实体名称（BE Name，如 'TZTestPersonDataset'）"),
+    datasets: z
+      .array(
+        z.object({
+          name: z.string().min(1).describe("数据集名称（TZMetaDataSet.Name，同一 BE 下按 Name 精确查重）"),
+          displayName: z.string().optional().describe("可选：显示名称（DisplayName，默认回退为 name）"),
+          type: z
+            .string()
+            .min(1)
+            .describe(
+              "数据集类型（不区分大小写归一化）：Admin / Personal / Creater / My / MyTeam / BU / SubBU / PubGroup / CustomizeSQL（V1 不支持 Customize / AuthGroup / Territory / Membership）"
+            ),
+          ownerFieldName: z
+            .string()
+            .optional()
+            .describe("拥有人字段类可选：BE 字段名（如 'CreatedBy'），自动反查 TZ_FIELD.ID"),
+          ownerFieldId: z
+            .string()
+            .optional()
+            .describe("拥有人字段类可选：直接传入 TZ_FIELD.ID"),
+          customizeSql: z
+            .string()
+            .optional()
+            .describe("CustomizeSQL 类型必填：自定义 SQL 片段（写入 CustomizeSQL 字段）"),
+          sequence: z.number().int().min(1).optional().describe("可选：排序号（默认在现有最大 Sequence 基础上递增）"),
+          activeFlg: z.enum(["Y", "N"]).optional().describe("可选：是否有效（默认 'Y'）"),
+          comments: z.string().optional().describe("可选：备注"),
+        })
+      )
+      .optional()
+      .describe("可选：要幂等创建/补齐的数据集列表；省略或空数组时为只读查看模式"),
+    targetId: z.string().optional().describe("可选：指定标签页 targetId"),
+    urlMatch: z.string().optional().describe("可选：按 URL 或标题匹配标签页"),
+  }),
+  execute: async (_editor, args, context) => {
+    const config = context?.workspace?.config;
+    return await ensureDatasets({
+      beName: args.beName,
+      datasets: args.datasets,
+      targetId: args.targetId,
+      urlMatch: args.urlMatch,
+      port: config?.port ?? 9222,
+      adminUrl: config?.preview?.adminUrl,
+      previewUrl: config?.preview?.url,
+      editorUrl: config?.editor?.url,
+    });
+  },
+};
+
+export const deleteDatasetsTool: AgentToolDefinition = {
+  name: "delete_datasets",
+  executionMode: "offline",
+  description:
+    "删除业务实体（BE）下指定的数据集定义（TZMetaDataSet / TZ_DATASET，含二次确认门禁）。首次调用不传 confirm（默认 false）仅预览待删目标清单（含 id/name/displayName/type）；必须向用户展示并取得明确确认后，才允许传 confirm: true 执行真实删除，并在删除后自动尝试双刷 Dataset 与关联 BM 缓存。",
+  requiresEditor: false,
+  parameters: z.object({
+    beName: z.string().min(1).describe("目标业务实体名称（BE Name）"),
+    names: z
+      .array(z.string().min(1))
+      .optional()
+      .describe("可选：按数据集名称（Name）精确匹配待删记录"),
+    ids: z
+      .array(z.string().min(1))
+      .optional()
+      .describe("可选：按数据集主键（Id）精确匹配待删记录"),
+    confirm: z
+      .boolean()
+      .optional()
+      .describe("安全门禁：默认 false 仅预览待删除目标，只有取得用户明确确认后才传 true 执行真实删除"),
+    targetId: z.string().optional().describe("可选：指定标签页 targetId"),
+    urlMatch: z.string().optional().describe("可选：按 URL 或标题匹配标签页"),
+  }),
+  execute: async (_editor, args, context) => {
+    const config = context?.workspace?.config;
+    return await deleteDatasets({
+      beName: args.beName,
+      names: args.names,
+      ids: args.ids,
+      confirm: args.confirm,
+      targetId: args.targetId,
+      urlMatch: args.urlMatch,
+      port: config?.port ?? 9222,
+      adminUrl: config?.preview?.adminUrl,
+      previewUrl: config?.preview?.url,
+      editorUrl: config?.editor?.url,
+    });
+  },
+};
+
 export const manageMigrationProjectTool: AgentToolDefinition = {
   name: "manage_migration_project",
   executionMode: "offline",
@@ -3693,6 +3790,8 @@ export const allOasisTools: AgentToolDefinition[] = [
   deleteMessagesTool,
   ensureTransformsTool,
   deleteTransformsTool,
+  ensureDatasetsTool,
+  deleteDatasetsTool,
   manageMigrationProjectTool,
   getUiComponentsTool,
   getComponentDefTool,

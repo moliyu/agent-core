@@ -350,7 +350,9 @@ export async function connectAdminApiSession(
     };
   }
 
-  const baseHeaders: Record<string, string> = {};
+  const baseHeaders: Record<string, string> = {
+    Accept: "application/json, text/plain, */*",
+  };
   if (pageState.authToken) {
     baseHeaders["Authorization"] = `Bearer ${pageState.authToken}`;
   }

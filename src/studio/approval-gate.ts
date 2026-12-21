@@ -6,6 +6,7 @@ const HIGH_RISK_CONFIRM_TOOLS = new Set([
   "delete_menu",
   "delete_messages",
   "delete_transforms",
+  "delete_datasets",
 ]);
 
 interface PendingRecord {
@@ -126,6 +127,9 @@ export class StudioApprovalGate {
     if (args.pageId) parts.push(`pageId: ${args.pageId}`);
     if (args.title) parts.push(`菜单: ${args.title}`);
     if (args.menuId) parts.push(`menuId: ${args.menuId}`);
+    if (args.beName) parts.push(`BE: ${args.beName}`);
+    if (args.names && Array.isArray(args.names)) parts.push(`names: ${args.names.join(", ")}`);
+    if (args.ids && Array.isArray(args.ids)) parts.push(`ids: ${args.ids.join(", ")}`);
     if (args.codes && Array.isArray(args.codes)) parts.push(`codes: ${args.codes.join(", ")}`);
     if (args.messageIds && Array.isArray(args.messageIds)) {
       parts.push(`messageIds: ${args.messageIds.join(", ")}`);

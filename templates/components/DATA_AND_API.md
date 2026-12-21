@@ -135,7 +135,7 @@
 2. 2.0 无 `PageName`/`PageZoneName` 请求省略或传 `dataset: ""` 会**静默跳过行级过滤**（返回全量，不会自动套默认数据集），业务列表/详情页须先经 `userDataset` 绑定合法 `DataSetID`。
 3. 数据集仅拼入 `WHERE` 行过滤（按需激活 `JOIN`）与 `TZ_TABLE_DATASET.CODE == TZ_DATASET.NAME`（区分大小写）脱敏豁免，**不裁剪 `resultFld` 也不改写 `sort`**。
 4. 写/删与 PT 行为：`updateObj`/`deleteObj`/批量改删/`upsert`/`importExcel` 均先按 `dataset` 预查可见行防越权；`addObj` 跳过校验，但 **`batchAddList` 未跳过校验**（传无效值报错）；`promptSearch` 强制用 `TZ_PT_DEF.DATASET_ID` 覆盖前端入参，回显传 `initValue: "true"` 自动剥离。
-5. 缓存与避坑：新增/修改数据集后须**同时刷新 Dataset 与关联 BM 缓存**（单刷会报 `DATA_SET_NOT_MATCHING` 或残留旧规则）；`CUSTOMIZE` 的 `BASE_DS_ID` 忌指向 `ADMIN`/`CUSTOMIZESQL`（后端 NPE）。
+5. 缓存与避坑：新增/修改数据集后须**同时刷新 Dataset 与关联 BM 缓存**（单刷会报 `DATA_SET_NOT_MATCHING` 或残留旧规则）；`CUSTOMIZE` 的 `BASE_DS_ID` 忌指向 `ADMIN`/`CUSTOMIZESQL`（后端 NPE）。管理 BE 数据集定义与自动双刷缓存可使用 `ensure_datasets` / `delete_datasets`（不触碰角色授权，新建后仍须到角色管理勾选授权）。
 
 ---
 

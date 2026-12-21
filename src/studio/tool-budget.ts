@@ -38,11 +38,13 @@ const EFFECTIVE_WRITE_TOOLS = new Set<string>([
   "create_prompt",
   "ensure_messages",
   "ensure_transforms",
+  "ensure_datasets",
   "mount_menu",
   "delete_page",
   "delete_menu",
   "delete_messages",
   "delete_transforms",
+  "delete_datasets",
 ]);
 
 function parsePositiveIntEnv(name: string, fallback: number): number {
