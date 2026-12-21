@@ -3043,11 +3043,15 @@ export const inspectBeTool: AgentToolDefinition = {
           required: f.required ?? undefined,
         }));
         if (rawDatasets.length > 0) {
-          out.datasets = rawDatasets.map((d) => ({
-            id: d.Id || d.id || "",
-            name: d.Name || d.name || "",
-            displayName: d.DisplayName || d.displayName || "",
-          }));
+          out.datasets = rawDatasets.map((d) => {
+            const dsType = d.Type || d.type || d.DataSetType || d.dataSetType || d.datasetType || "";
+            return {
+              id: d.Id || d.id || "",
+              name: d.Name || d.name || "",
+              displayName: d.DisplayName || d.displayName || "",
+              ...(dsType ? { type: dsType } : {}),
+            };
+          });
         }
         if (rawFilters.length > 0) {
           out.filters = rawFilters.map((fl) => ({

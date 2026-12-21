@@ -110,6 +110,8 @@
 | **修改单条** | `POST /com/{bm}/{be}/updateObj/{id}` | Body：`{ dataset, data: { "Id-value": id, "ModificationNumber-value": ver, "FieldName-value": "..." } }`（必须带版本号 `ModificationNumber-value`） |
 | **删除单条** | `POST /com/{bm}/{be}/deleteObj/{id}` | Body/Query：`{ dataset }` |
 | **批量删除** | `POST /com/{bm}/{be}/batchDeleteObj` | Body：`{ data: "id1,id2", dataset }` |
+| **可用数据集** | `GET /com/{bm}/{be}/userDataset?tzParams={"type":"version2"}` | 获取当前用户在该 BE 下有权限的数据集列表；2.0 现代页面**必传 `type: "version2"`**（漏传走 1.0 模式报错 `PAGE_OR_PAGEZONE_IS_NULL`），返回 `DataSetID`/`DataSetName`/`DataSetType`/`DataSetDisplayName` |
+| **单记录权限探测** | `GET /com/{bm}/{be}/dataPermission?tzParams={"id":"<recordId>"}` | 按 `seq` 探测当前用户访问单条记录可用的 `DataSetID`（适合详情页直链/待办入口鉴权） |
 | **BE Action** | `POST /com/be/{be}/action-execute/{actionCode}` | 管理端调试/测试入口，业务页面优先使用 BS 或标准 CRUD，调用前需确认生产可用性；入参与响应按实际 Action 定义 |
 | **BS Action** | `POST /bs/{bsName}/{actionCode}` | 业务服务（BS）公开动作（如 `POST /bs/UnitPickerService/config`）。权限码固定为 `BS:{bsName}:{actionCode}`；必须配置 `isOpen=true` 才对外开放（否则 403「当前接口未开放」）；框架层不自动开启事务；遇 403 先查 `BS:` 权限再查 `isOpen` |
 
@@ -127,6 +129,13 @@
 1. `updateObj` 原生支持 `i18nData` 且默认 `updateI18n: "Y"`：非默认语言下普通 `updateObj` 仅更新 `{TABLE}_I18N`、不改主表；需改主表时注意语言上下文或显式 `updateI18n`。
 2. **禁止用 `updateByBeField` 做常规业务更新**（绕过乐观锁 `ModificationNumber`、BE Hook 与只读检查），仅用于多语言弹窗单字段翻译保存。
 3. `deleteObj` 会按 Link 级联删除子 BE（`DEEP_DELETE`），删除前确认影响范围。
+
+#### 数据集（Dataset）红线
+1. `tzParams.dataset` 必传 **`TZ_DATASET.ID`（主键 ID）**而非名称 `NAME`，传名称在有数据集的 BE 上会报 `DATA_SET_NOT_MATCHING`。
+2. 2.0 无 `PageName`/`PageZoneName` 请求省略或传 `dataset: ""` 会**静默跳过行级过滤**（返回全量，不会自动套默认数据集），业务列表/详情页须先经 `userDataset` 绑定合法 `DataSetID`。
+3. 数据集仅拼入 `WHERE` 行过滤（按需激活 `JOIN`）与 `TZ_TABLE_DATASET.CODE == TZ_DATASET.NAME`（区分大小写）脱敏豁免，**不裁剪 `resultFld` 也不改写 `sort`**。
+4. 写/删与 PT 行为：`updateObj`/`deleteObj`/批量改删/`upsert`/`importExcel` 均先按 `dataset` 预查可见行防越权；`addObj` 跳过校验，但 **`batchAddList` 未跳过校验**（传无效值报错）；`promptSearch` 强制用 `TZ_PT_DEF.DATASET_ID` 覆盖前端入参，回显传 `initValue: "true"` 自动剥离。
+5. 缓存与避坑：新增/修改数据集后须**同时刷新 Dataset 与关联 BM 缓存**（单刷会报 `DATA_SET_NOT_MATCHING` 或残留旧规则）；`CUSTOMIZE` 的 `BASE_DS_ID` 忌指向 `ADMIN`/`CUSTOMIZESQL`（后端 NPE）。
 
 ---
 
