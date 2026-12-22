@@ -3827,7 +3827,9 @@ const bsActionParamItemSchema = z.object({
     .string()
     .min(1)
     .optional()
-    .describe("参数类型（ACTION_PARAM_TYPE 码表，如 'String' / 'Number' / 'Boolean' / 'Object' / 'List'，默认 'String'）"),
+    .describe(
+      "参数类型（ACTION_PARAM_TYPE 码表，合法枚举值：'String' | 'Number' | 'Json' | 'Map' | 'Object' | 'boolean' | 'Datetime'，注意大小写，默认 'String'）"
+    ),
   isRequire: z.enum(["Y", "N"]).optional().describe("是否必填（'Y' / 'N'，默认 'N'）"),
   sequence: z.number().int().min(1).max(20).optional().describe("排序号（1–20，默认按数组顺序从 1 递增）"),
   paramDesc: z.string().optional().describe("可选：参数说明"),
@@ -3844,7 +3846,9 @@ export const saveBsActionTool: AgentToolDefinition = {
     actionCode: z
       .string()
       .min(1)
-      .describe("动作编码（BusAction.ActionCode，仅允许字母与数字 ^[A-Za-z0-9]+$）"),
+      .describe(
+        "动作编码（BusAction.ActionCode，新建仅允许字母与数字 ^[A-Za-z0-9]+$；更新已存在的存量动作时允许保留既有编码）"
+      ),
     codeContent: z.string().min(1).describe("完整 Groovy 脚本源码（同步模式须返回 Map，流式模式用 sink.next(encodeFrame(...))）"),
     bsClass: z.string().optional().describe("可选：Spring Bean 名称（新建默认 'TzBsActionBase'）"),
     bsDescription: z.string().optional().describe("可选：业务服务描述（传入且变更时同步更新）"),

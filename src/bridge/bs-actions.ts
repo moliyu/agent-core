@@ -23,6 +23,24 @@ const BUS_ACTION_PARAM_FIELDS =
 const CODE_ARTIFACT_FIELDS = "Id,Code,DisplayName,ContentType,CodeContent,Version,ModificationNumber";
 
 const ACTION_CODE_REGEX = /^[A-Za-z0-9]+$/;
+const LEGACY_ACTION_CODE_REGEX = /^[A-Za-z0-9-]+$/;
+const TOP_LEVEL_PACKAGE_REGEX = /^[ \t]*package\s+[A-Za-z_][\w.]*/m;
+const TOP_LEVEL_CLASS_REGEX = /^[ \t]*(?:(?:public|final|abstract)\s+)*class\s+[A-Za-z_]\w*/m;
+
+function collectGroovyCodeWarnings(codeContent: string): string[] {
+  const warnings: string[] = [];
+  if (/sqlQuery/i.test(codeContent)) {
+    warnings.push(
+      "检测到脚本包含 sqlQuery（忽略大小写），服务端 ActionImportCheck 硬禁 sqlQuery，建议改用 MapHanderByName 或 ActionUtil。"
+    );
+  }
+  if (TOP_LEVEL_PACKAGE_REGEX.test(codeContent) || TOP_LEVEL_CLASS_REGEX.test(codeContent)) {
+    warnings.push(
+      "检测到顶层 package/class 声明：Oasis BS Groovy 为裸脚本运行形态（无 package、无 class、无 @Slf4j），建议移除顶层包装以免执行异常。"
+    );
+  }
+  return warnings;
+}
 
 export interface BsActionsDeps {
   listTabs?: (port: number) => Promise<BrowserTabSummary[]>;
@@ -179,6 +197,7 @@ export interface SaveBsActionResult {
     nudged: boolean;
     reason: string;
   };
+  warnings?: string[];
   targetId?: string;
   targetUrl?: string;
 }
@@ -723,7 +742,7 @@ export async function saveBsAction(
   if (!bsName) {
     throw new Error("save_bs_action 需要提供非空的业务服务名称 bsName。");
   }
-  if (!actionCode || !ACTION_CODE_REGEX.test(actionCode)) {
+  if (!actionCode || !LEGACY_ACTION_CODE_REGEX.test(actionCode)) {
     throw new Error(
       `save_bs_action 的 actionCode「${actionCode}」不合法：仅允许字母与数字（^[A-Za-z0-9]+$）。`
     );
@@ -735,6 +754,7 @@ export async function saveBsAction(
     throw new Error("streamTypeKey 长度不能超过 18 个字符。");
   }
 
+  const codeWarnings = collectGroovyCodeWarnings(codeContent);
   const { managedTypes, specs: desiredParams } = normalizeParamSpecs(options.params);
 
   const session = await connectAdminApiSession(
@@ -796,6 +816,11 @@ export async function saveBsAction(
     let bsUpdated = false;
 
     if (!existingBsRow) {
+      if (!ACTION_CODE_REGEX.test(actionCode)) {
+        throw new Error(
+          `save_bs_action 新建动作的 actionCode「${actionCode}」不合法：仅允许字母与数字（^[A-Za-z0-9]+$）。`
+        );
+      }
       const addBsResp = await apiFetch(`${BUS_SERVICE_BASE}/addObj`, "POST", {
         dataset: "",
         data: {
@@ -876,6 +901,12 @@ export async function saveBsAction(
       (r) => toStr(r.ActionCode ?? r.actionCode).trim() === actionCode
     );
     const existingAction = existingActionRow ? mapBusAction(existingActionRow) : null;
+
+    if (!existingAction && !ACTION_CODE_REGEX.test(actionCode)) {
+      throw new Error(
+        `save_bs_action 新建动作的 actionCode「${actionCode}」不合法：仅允许字母与数字（^[A-Za-z0-9]+$）。`
+      );
+    }
 
     if (existingAction && existingAction.actionLevel.toLowerCase() !== "script") {
       throw new Error(
@@ -1231,6 +1262,7 @@ export async function saveBsAction(
       artifactVersion,
       ...(paramsSync ? { paramsSync } : {}),
       cacheRefresh: { nudged: cacheNudged, reason: cacheReason },
+      ...(codeWarnings.length > 0 ? { warnings: codeWarnings } : {}),
       message: `${actionCreated ? "已创建" : "已保存更新"}业务服务动作「${bsName}.${actionCode}」（artifactVersion=${artifactVersion}${cacheNudged ? "，已触发缓存刷新补刀" : ""}）。`,
       targetId: tab.id,
       targetUrl: pageState.url,

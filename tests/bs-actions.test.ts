@@ -443,4 +443,139 @@ describe("BS Groovy tools & skill", () => {
     expect(errRes.errorCode).toBe("30101");
     expect(errRes.errorMessage).toContain("HAS_IMPORT_ERROR");
   });
+
+  it("save_bs_action attaches non-blocking warnings for sqlQuery or top-level package/class and omits warnings for clean scripts", async () => {
+    const createDeps = () =>
+      createMockSession((req) => {
+        if (req.url.includes("/com/BusService/BusService/searchList")) {
+          return {
+            ok: true,
+            status: 200,
+            data: { root: [{ Id: "bs-1", Name: "DemoBs", BusClass: "TzBsActionBase" }] },
+          };
+        }
+        if (req.url.includes("/com/BusAction/BusAction/searchList")) {
+          return { ok: true, status: 200, data: { root: [] } };
+        }
+        if (req.url.includes("/com/DynamicCodeArtifact/DynamicCodeArtifact/addObj")) {
+          return { ok: true, status: 200, data: { Id: "art-new" } };
+        }
+        if (req.url.includes("/com/BusAction/BusAction/addObj")) {
+          return { ok: true, status: 200, data: { Id: "act-new", modificationNum: 1 } };
+        }
+        return { ok: false, status: 404, data: {} };
+      });
+
+    const cleanRes = await saveBsAction(
+      {
+        bsName: "DemoBs",
+        actionCode: "cleanAction",
+        codeContent:
+          "import cn.com.tranzvision.oasis.util.SpringApplicationContext\ndef mh = SpringApplicationContext.getBean(MapHanderByName.class)\nreturn [ok: true]",
+      },
+      createDeps().deps
+    );
+    expect(cleanRes.success).toBe(true);
+    expect(cleanRes.warnings).toBeUndefined();
+
+    const warnedRes = await saveBsAction(
+      {
+        bsName: "DemoBs",
+        actionCode: "warnedAction",
+        codeContent:
+          "package demo.pkg\npublic class DemoAction {\n  def run() { return sqlQuery.findAll() }\n}",
+      },
+      createDeps().deps
+    );
+    expect(warnedRes.success).toBe(true);
+    expect(warnedRes.warnings).toHaveLength(2);
+    expect(warnedRes.warnings?.[0]).toContain("sqlQuery");
+    expect(warnedRes.warnings?.[1]).toContain("package/class");
+  });
+
+  it("save_bs_action allows updating existing hyphenated actionCode while rejecting hyphen on new action creation", async () => {
+    const { calls, deps } = createMockSession((req) => {
+      if (req.url.includes("/com/BusService/BusService/searchList")) {
+        return {
+          ok: true,
+          status: 200,
+          data: { root: [{ Id: "bs-legacy", Name: "leads-service", BusClass: "TzBsActionBase" }] },
+        };
+      }
+      if (req.url.includes("/com/BusAction/BusAction/searchList")) {
+        if (req.url.includes("create-inquiry")) {
+          return {
+            ok: true,
+            status: 200,
+            data: {
+              root: [
+                {
+                  Id: "act-legacy",
+                  BusId: "bs-legacy",
+                  BusType: "BUS",
+                  BeActionType: "Other",
+                  ActionCode: "create-inquiry",
+                  ActionDesc: "legacy",
+                  ActionLevel: "script",
+                  ArtifactId: "art-legacy",
+                  IsOpen: "Y",
+                  SupportStream: "N",
+                  StreamTypeKey: "type",
+                  ModificationNumber: 1,
+                },
+              ],
+            },
+          };
+        }
+        return { ok: true, status: 200, data: { root: [] } };
+      }
+      if (req.url.includes("/com/DynamicCodeArtifact/DynamicCodeArtifact/searchObj/art-legacy")) {
+        return {
+          ok: true,
+          status: 200,
+          data: {
+            Id: "art-legacy",
+            Code: "leads-service_create-inquiry",
+            DisplayName: "create-inquiry",
+            ContentType: "GROOVY",
+            CodeContent: "return [v: 1]",
+            Version: 1,
+            ModificationNumber: 1,
+          },
+        };
+      }
+      if (req.url.includes("/com/DynamicCodeArtifact/DynamicCodeArtifact/updateObj/art-legacy")) {
+        return { ok: true, status: 200, data: { modificationNum: 2 } };
+      }
+      return { ok: false, status: 404, data: {} };
+    });
+
+    // 更新已存在的含 '-' 存量动作：放行不阻断
+    const updateRes = await saveBsAction(
+      {
+        bsName: "leads-service",
+        actionCode: "create-inquiry",
+        codeContent: "return [v: 2]",
+      },
+      deps
+    );
+    expect(updateRes.success).toBe(true);
+    expect(updateRes.status).toBe("updated");
+    expect(updateRes.actionId).toBe("act-legacy");
+
+    // 新建含 '-' 的动作：仍按 ^[A-Za-z0-9]+$ 校验拒绝
+    await expect(
+      saveBsAction(
+        {
+          bsName: "leads-service",
+          actionCode: "new-inquiry",
+          codeContent: "return [v: 1]",
+        },
+        deps
+      )
+    ).rejects.toThrow("actionCode");
+
+    expect(calls.some((c) => c.url.includes("/BusAction/addObj"))).toBe(false);
+    expect(calls.some((c) => c.url.includes("/DynamicCodeArtifact/addObj"))).toBe(false);
+  });
 });
