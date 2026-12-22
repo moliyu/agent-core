@@ -19,10 +19,10 @@ function createMockSession(handler: (req: RecordedFetch) => PageFetchResult) {
   const mockBridge = {
     connection: { close },
     evaluate: vi.fn().mockResolvedValue({
-      url: "https://sitsprint19.tranzvision.com.cn/admin/#/dashboard",
+      url: "https://sit.example.com/admin/#/dashboard",
       isLoginPage: false,
       authToken: "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJhZG1pbiJ9.sig",
-      apiBase: "https://sitsprint19.tranzvision.com.cn/admin/api",
+      apiBase: "https://sit.example.com/admin/api",
     }),
     fetch: vi.fn(async (req: any) => {
       const record: RecordedFetch = {
@@ -40,7 +40,7 @@ function createMockSession(handler: (req: RecordedFetch) => PageFetchResult) {
     listTabs: vi.fn().mockResolvedValue([
       {
         id: "tab-admin-1",
-        url: "https://sitsprint19.tranzvision.com.cn/admin/#/dashboard",
+        url: "https://sit.example.com/admin/#/dashboard",
         title: "Oasis Admin",
       },
     ]),
