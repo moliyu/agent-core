@@ -13,5 +13,6 @@ export * from "./message-actions.js";
 export * from "./prompt-actions.js";
 export * from "./transform-actions.js";
 export * from "./dataset-actions.js";
+export * from "./bs-actions.js";
 export * from "./migration-staging.js";
 export * from "./migration-actions.js";

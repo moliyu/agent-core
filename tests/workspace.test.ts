@@ -31,10 +31,12 @@ describe("Workspace & CLI Init", () => {
     expect(fs.existsSync(path.join(tmpDir, "tsconfig.json"))).toBe(false);
     expect(fs.existsSync(path.join(tmpDir, "AGENTS.md"))).toBe(true);
     expect(fs.existsSync(path.join(tmpDir, ".agents/skills/oasis-blank-canvas/SKILL.md"))).toBe(true);
+    expect(fs.existsSync(path.join(tmpDir, ".agents/skills/oasis-bs-groovy/SKILL.md"))).toBe(true);
     expect(fs.existsSync(path.join(tmpDir, ".trae/rules/oasis.md"))).toBe(true);
     expect(fs.existsSync(path.join(tmpDir, ".trae/skills/start/SKILL.md"))).toBe(true);
     expect(fs.existsSync(path.join(tmpDir, ".trae/skills/preview/SKILL.md"))).toBe(true);
     expect(fs.existsSync(path.join(tmpDir, ".trae/skills/oasis-blank-canvas/SKILL.md"))).toBe(true);
+    expect(fs.existsSync(path.join(tmpDir, ".trae/skills/oasis-bs-groovy/SKILL.md"))).toBe(true);
 
     const quickRef = fs.readFileSync(path.join(tmpDir, "QUICKREF.md"), "utf-8");
     expect(quickRef.trim().length).toBeGreaterThan(0);
