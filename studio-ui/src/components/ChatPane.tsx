@@ -642,14 +642,22 @@ export function ChatPane({
                                 </summary>
                                 <div className="tool-group-body">
                                   {singleTool ? (
-                                    <div className="tool-group-single" data-testid="timeline-block-tool">
+                                    <div
+                                      className={`tool-group-single tool-card-${singleTool.status}`}
+                                      data-testid="timeline-block-tool"
+                                      data-tool-status={singleTool.status}
+                                    >
                                       {singleTool.args !== undefined && (
                                         <div className="tool-detail">
                                           入参: {JSON.stringify(singleTool.args, null, 2)}
                                         </div>
                                       )}
                                       {singleTool.summary && (
-                                        <div className="tool-detail">返回: {singleTool.summary}</div>
+                                        <div
+                                          className={`tool-detail${singleTool.status === "error" ? " tool-detail-error" : ""}`}
+                                        >
+                                          返回: {singleTool.summary}
+                                        </div>
                                       )}
                                       {singleTool.args === undefined && !singleTool.summary && (
                                         <div className="tool-detail tool-detail-empty">
@@ -664,11 +672,18 @@ export function ChatPane({
                                       {item.tools.map((tool, toolIdx) => (
                                         <details
                                           key={tool.callId || `tool-${toolIdx}`}
-                                          className="tool-card"
+                                          className={`tool-card tool-card-${tool.status}`}
                                           data-testid="timeline-block-tool"
+                                          data-tool-status={tool.status}
                                         >
                                           <summary className="tool-card-head">
-                                            <span className="tool-name">{tool.toolName}</span>
+                                            <span className="tool-card-left">
+                                              <span
+                                                className={`tool-group-dot tool-group-dot-${tool.status}`}
+                                                aria-hidden="true"
+                                              />
+                                              <span className="tool-name">{tool.toolName}</span>
+                                            </span>
                                             <span className={`tool-status-${tool.status}`}>
                                               {tool.status === "running"
                                                 ? "执行中..."
@@ -683,7 +698,11 @@ export function ChatPane({
                                             </div>
                                           )}
                                           {tool.summary && (
-                                            <div className="tool-detail">返回: {tool.summary}</div>
+                                            <div
+                                              className={`tool-detail${tool.status === "error" ? " tool-detail-error" : ""}`}
+                                            >
+                                              返回: {tool.summary}
+                                            </div>
                                           )}
                                         </details>
                                       ))}

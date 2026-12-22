@@ -212,15 +212,41 @@ export type TimelineRenderItem =
   | { type: "text"; text: string }
   | { type: "tool-group"; groupKey: string; tools: ToolBlock[] };
 
+export type ToolGroupStatus = "running" | "ok" | "warn" | "error";
+
 export interface ToolGroupSummary {
   title: string;
-  status: "running" | "ok" | "error";
+  status: ToolGroupStatus;
   statusText: string;
   totalCount: number;
   completedCount: number;
   runningCount: number;
   errorCount: number;
   totalDurationMs?: number;
+}
+
+/**
+ * Resolve the restrained 4-state status for a tool group:
+ * - `running`: any tool in the group is still running
+ * - `ok`: all tools completed with 0 errors
+ * - `warn`: some tools failed in the middle, NOT all failed, and the last tool succeeded (recovered)
+ * - `error`: all tools failed, OR the last tool failed (unrecovered)
+ */
+export function resolveToolGroupStatus(tools: ToolBlock[]): ToolGroupStatus {
+  if (tools.length === 0) return "ok";
+  let runningCount = 0;
+  let errorCount = 0;
+  for (const t of tools) {
+    if (t.status === "running") runningCount++;
+    else if (t.status === "error") errorCount++;
+  }
+  if (runningCount > 0) return "running";
+  if (errorCount === 0) return "ok";
+  const lastTool = tools[tools.length - 1];
+  if (errorCount === tools.length || lastTool.status === "error") {
+    return "error";
+  }
+  return "warn";
 }
 
 export function formatToolDuration(durationMs: number): string {
@@ -349,7 +375,22 @@ export function summarizeToolGroup(tools: ToolBlock[]): ToolGroupSummary {
     };
   }
 
-  if (errorCount > 0) {
+  const status = resolveToolGroupStatus(tools);
+
+  if (status === "warn") {
+    return {
+      title: `已调用 ${totalCount} 个工具`,
+      status: "warn",
+      statusText: `已完成 · 含 ${errorCount} 次重试`,
+      totalCount,
+      completedCount,
+      runningCount,
+      errorCount,
+      ...(totalDurationMs !== undefined ? { totalDurationMs } : {}),
+    };
+  }
+
+  if (status === "error") {
     return {
       title: `已调用 ${totalCount} 个工具`,
       status: "error",

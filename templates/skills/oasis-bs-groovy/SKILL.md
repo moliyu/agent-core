@@ -136,5 +136,5 @@ sink.next(encodeFrame("finished", [:])); sink.complete()
 ## 5. 标准工作流
 
 1. **`inspect_bs`**：先查目标 BS 现状（确认非 `source`）或按 `keyword` 查现网活范例（如 `inspect_bs({ bsName: "EventEngineService", includeCode: true })`）。
-2. **`save_bs_action`**：幂等建/更 `BusService`、`DynamicCodeArtifact`（`GROOVY`）、`BusAction`（`script`，更新不传 `ActionCode-value`）及 `BusActionParam`，自动补刀刷新 `BsAction:info` 缓存。
+2. **`save_bs_action`**：幂等建/更 `BusService`、`DynamicCodeArtifact`（`GROOVY`）、`BusAction`（`script`，更新不传 `ActionCode-value`）及 `BusActionParam`，自动补刀刷新 `BsAction:info` 缓存。**注意：同一动作内 `input` 与 `output` 不可使用相同 `paramName`（数据库 `TZ_BUSACTION_PARAM` 存在 `(ACTION_ID, PARAM_NAME)` 唯一约束）。**
 3. **`test_bs_action`**：调 `/api/com/bus/{bsName}/action-execute/{actionCode}`（绕过 `IsOpen`）验证白名单、编译与返回值。**注意：服务端真实执行（非干跑），写库脚本务必用测试入参或先征求用户确认。**

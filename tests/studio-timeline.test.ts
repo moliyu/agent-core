@@ -15,6 +15,7 @@ import {
   groupTimelineBlocks,
   isNearBottom,
   resolveMessageBlocks,
+  resolveToolGroupStatus,
   STICK_TO_BOTTOM_THRESHOLD_PX,
   summarizeToolGroup,
   type ToolBlock,
@@ -643,7 +644,7 @@ describe("Studio timeline tool grouping and summary", () => {
       totalDurationMs: 1400,
     });
 
-    // Multiple tools all finished with errors
+    // Multiple tools all finished with errors (last failed -> error)
     expect(
       summarizeToolGroup([
         { type: "tool", callId: "c1", toolName: "inspect_page", status: "ok", durationMs: 120 },
@@ -659,6 +660,90 @@ describe("Studio timeline tool grouping and summary", () => {
       runningCount: 0,
       errorCount: 2,
       totalDurationMs: 250,
+    });
+  });
+
+  it("resolves all 4 tool-group status boundaries accurately (running / ok / warn / error)", () => {
+    const ok = (id: string, name = "tool_ok"): ToolBlock => ({
+      type: "tool",
+      callId: id,
+      toolName: name,
+      status: "ok",
+      durationMs: 100,
+    });
+    const err = (id: string, name = "tool_err"): ToolBlock => ({
+      type: "tool",
+      callId: id,
+      toolName: name,
+      status: "error",
+      durationMs: 50,
+    });
+    const run = (id: string, name = "tool_run"): ToolBlock => ({
+      type: "tool",
+      callId: id,
+      toolName: name,
+      status: "running",
+    });
+
+    // Empty & single tool
+    expect(resolveToolGroupStatus([])).toBe("ok");
+    expect(resolveToolGroupStatus([ok("1")])).toBe("ok");
+    expect(resolveToolGroupStatus([err("1")])).toBe("error");
+    expect(resolveToolGroupStatus([run("1")])).toBe("running");
+
+    // Multi all ok -> ok
+    expect(resolveToolGroupStatus([ok("1"), ok("2"), ok("3")])).toBe("ok");
+
+    // Multi intermediate error + last ok -> warn (recovered)
+    expect(resolveToolGroupStatus([err("1"), ok("2")])).toBe("warn");
+    expect(resolveToolGroupStatus([ok("1"), err("2"), ok("3")])).toBe("warn");
+    expect(resolveToolGroupStatus([err("1"), err("2"), ok("3")])).toBe("warn");
+
+    const warnSummary = summarizeToolGroup([ok("1"), err("2"), ok("3")]);
+    expect(warnSummary).toMatchObject({
+      title: "已调用 3 个工具",
+      status: "warn",
+      statusText: "已完成 · 含 1 次重试",
+      errorCount: 1,
+      totalCount: 3,
+      completedCount: 3,
+      runningCount: 0,
+    });
+
+    const multiRetryWarnSummary = summarizeToolGroup([err("1"), err("2"), ok("3")]);
+    expect(multiRetryWarnSummary).toMatchObject({
+      status: "warn",
+      statusText: "已完成 · 含 2 次重试",
+      errorCount: 2,
+    });
+
+    // Multi intermediate ok + last error -> error (unrecovered)
+    expect(resolveToolGroupStatus([ok("1"), err("2")])).toBe("error");
+    expect(summarizeToolGroup([ok("1"), err("2")])).toMatchObject({
+      title: "已调用 2 个工具",
+      status: "error",
+      statusText: "1 个失败",
+      errorCount: 1,
+    });
+
+    // Multi all error -> error
+    expect(resolveToolGroupStatus([err("1"), err("2")])).toBe("error");
+    expect(summarizeToolGroup([err("1"), err("2")])).toMatchObject({
+      title: "已调用 2 个工具",
+      status: "error",
+      statusText: "2 个失败",
+      errorCount: 2,
+    });
+
+    // Any running (even after earlier error) -> running
+    expect(resolveToolGroupStatus([err("1"), run("2")])).toBe("running");
+    expect(resolveToolGroupStatus([ok("1"), err("2"), run("3")])).toBe("running");
+    expect(summarizeToolGroup([err("1"), run("2", "save_bs_action")])).toMatchObject({
+      title: "正在执行 save_bs_action...",
+      status: "running",
+      statusText: "已完成 1/2",
+      errorCount: 1,
+      runningCount: 1,
     });
   });
 });
