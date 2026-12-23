@@ -4,6 +4,7 @@ import { fileURLToPath } from "node:url";
 import { DEFAULT_CONFIG } from "../workspace/context.js";
 import { compareSemver, getCurrentPackageVersion } from "../runtime/managed-runtime.js";
 import { generateQuickRefMarkdown, listBuiltInComponents } from "../knowledge/component-catalog.js";
+import { cleanDeprecatedBuiltinSkills, getBuiltInSkillsDir } from "../studio/skill-store.js";
 
 export const TEMPLATE_VERSION_FILE = ".oasis-template-version";
 
@@ -186,7 +187,7 @@ ${agentsMdContent.replaceAll(".agents/skills/", ".trae/skills/")}`;
   }
 
   // 7. 注入工作区专用 Agent Skills (.agents/skills/ 与 Trae 原生 .trae/skills/)
-  const templateSkillsDir = path.resolve(__dirname, "../../templates/skills");
+  const templateSkillsDir = getBuiltInSkillsDir();
   const targetSkillsDirs = [
     path.join(targetDir, ".agents/skills"),
     path.join(targetDir, ".trae/skills"),
@@ -210,6 +211,9 @@ ${agentsMdContent.replaceAll(".agents/skills/", ".trae/skills/")}`;
     }
     for (const targetSkillsDir of targetSkillsDirs) {
       copyDirRecursive(templateSkillsDir, targetSkillsDir);
+      if (overwriteAssets) {
+        cleanDeprecatedBuiltinSkills(targetSkillsDir);
+      }
       log(`[agent-core] ${overwriteAssets ? "更新" : "注入"}工作区专属 Skills: ${targetSkillsDir}`);
     }
   }

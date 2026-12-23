@@ -1429,6 +1429,25 @@ summary:focus-visible {
   white-space: nowrap;
 }
 
+.skill-item-badges {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.skill-builtin-badge {
+  font-size: 12px;
+  line-height: 1.4;
+  font-weight: 500;
+  color: #79c0ff;
+  background: rgba(88, 166, 255, 0.14);
+  border: 1px solid rgba(88, 166, 255, 0.45);
+  border-radius: 999px;
+  padding: 0 8px;
+  flex-shrink: 0;
+}
+
 .skill-extra-badge {
   font-size: 12px;
   color: var(--fg-muted);
@@ -1446,9 +1465,16 @@ summary:focus-visible {
 
 .skills-pane-header {
   display: flex;
-  align-items: baseline;
+  align-items: center;
   justify-content: space-between;
   gap: 8px;
+}
+
+.skills-pane-title-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
 }
 
 .skills-pane-title {
@@ -1461,6 +1487,16 @@ summary:focus-visible {
   font-family: var(--font-mono);
   font-size: 12px;
   color: var(--fg-muted);
+}
+
+.skill-readonly-notice {
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--fg-default);
+  background: var(--bg-subtle);
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-sm);
+  padding: 8px 12px;
 }
 
 .skills-body-field {
@@ -1480,6 +1516,11 @@ summary:focus-visible {
   font-size: 12px;
   line-height: 1.5;
   resize: vertical;
+}
+
+.skills-code-editor.readonly {
+  background: var(--bg-subtle);
+  color: var(--fg-default);
 }
 
 .skills-inline-actions {

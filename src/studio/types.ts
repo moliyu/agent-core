@@ -279,6 +279,8 @@ export interface StudioSessionSummary {
   updatedAt: number;
 }
 
+export type WorkspaceSkillSource = "builtin" | "user";
+
 export interface WorkspaceSkill {
   id: string;
   name: string;
@@ -287,6 +289,8 @@ export interface WorkspaceSkill {
   filePath: string;
   extraFileCount: number;
   updatedAt: number;
+  source: WorkspaceSkillSource;
+  readonly: boolean;
 }
 
 export interface CreateWorkspaceSkillInput {

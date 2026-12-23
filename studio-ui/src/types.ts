@@ -178,6 +178,8 @@ export interface ChatTurnMessage {
   model?: string;
 }
 
+export type WorkspaceSkillSource = "builtin" | "user";
+
 export interface WorkspaceSkill {
   id: string;
   name: string;
@@ -186,4 +188,6 @@ export interface WorkspaceSkill {
   filePath: string;
   extraFileCount: number;
   updatedAt: number;
+  source: WorkspaceSkillSource;
+  readonly: boolean;
 }

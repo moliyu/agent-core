@@ -80,6 +80,9 @@ export function SkillsModal({
   if (!open) return null;
 
   const selectedSkill = skills.find((s) => s.id === selectedId) || null;
+  const isSkillBuiltin = (skill: WorkspaceSkill) =>
+    skill.source === "builtin" || Boolean(skill.readonly);
+  const isSelectedBuiltin = selectedSkill ? isSkillBuiltin(selectedSkill) : false;
 
   const selectSkill = (skill: WorkspaceSkill) => {
     setError("");
@@ -362,37 +365,51 @@ export function SkillsModal({
               ) : (
                 skills.map((skill) => {
                   const isSelected = mode === "edit" && selectedId === skill.id;
+                  const isBuiltin = isSkillBuiltin(skill);
                   return (
                     <div
                       key={skill.id}
                       className={`env-list-item ${isSelected ? "selected" : ""}`}
                       data-testid="skill-list-item"
                       data-skill-id={skill.id}
+                      data-skill-source={skill.source}
                       onClick={() => selectSkill(skill)}
                     >
                       <div className="env-item-top">
                         <span className="env-item-name">/{skill.id}</span>
-                        {skill.extraFileCount > 0 && (
-                          <span className="skill-extra-badge">+{skill.extraFileCount} 文件</span>
-                        )}
+                        <span className="skill-item-badges">
+                          {isBuiltin && (
+                            <span
+                              className="skill-builtin-badge"
+                              data-testid="skill-builtin-badge"
+                            >
+                              内置
+                            </span>
+                          )}
+                          {skill.extraFileCount > 0 && (
+                            <span className="skill-extra-badge">+{skill.extraFileCount} 文件</span>
+                          )}
+                        </span>
                       </div>
                       {skill.description && (
                         <div className="skill-item-desc">{skill.description}</div>
                       )}
-                      <div className="env-item-actions">
-                        <button
-                          type="button"
-                          className="btn btn-sm btn-danger"
-                          data-testid="skill-delete-btn"
-                          disabled={busy}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            void handleDelete(skill.id);
-                          }}
-                        >
-                          删除
-                        </button>
-                      </div>
+                      {!isBuiltin && (
+                        <div className="env-item-actions">
+                          <button
+                            type="button"
+                            className="btn btn-sm btn-danger"
+                            data-testid="skill-delete-btn"
+                            disabled={busy}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              void handleDelete(skill.id);
+                            }}
+                          >
+                            删除
+                          </button>
+                        </div>
+                      )}
                     </div>
                   );
                 })
@@ -415,27 +432,51 @@ export function SkillsModal({
             {mode === "edit" && selectedSkill && (
               <>
                 <div className="skills-pane-header">
-                  <span className="skills-pane-title">/{selectedSkill.id}</span>
+                  <div className="skills-pane-title-group">
+                    <span className="skills-pane-title">/{selectedSkill.id}</span>
+                    {isSelectedBuiltin && (
+                      <span
+                        className="skill-builtin-badge"
+                        data-testid="skill-detail-builtin-badge"
+                      >
+                        内置
+                      </span>
+                    )}
+                  </div>
                   <span className="skills-pane-sub">SKILL.md</span>
                 </div>
-                <textarea
-                  className="skills-code-editor"
-                  data-testid="skill-content-editor"
-                  aria-label="编辑 SKILL.md 内容"
-                  value={editorContent}
-                  onChange={(e) => setEditorContent(e.target.value)}
-                />
-                <div className="skills-inline-actions">
-                  <button
-                    type="button"
-                    className="btn btn-primary"
-                    data-testid="skill-save-btn"
-                    disabled={busy}
-                    onClick={() => void handleSaveEdit()}
+                {isSelectedBuiltin && (
+                  <div
+                    className="skill-readonly-notice"
+                    data-testid="skill-readonly-notice"
+                    role="note"
                   >
-                    {busy ? "保存中..." : "保存修改"}
-                  </button>
-                </div>
+                    内置技能随版本自动同步，只读
+                  </div>
+                )}
+                <textarea
+                  className={`skills-code-editor ${isSelectedBuiltin ? "readonly" : ""}`}
+                  data-testid="skill-content-editor"
+                  aria-label={isSelectedBuiltin ? "查看内置 SKILL.md 内容（只读）" : "编辑 SKILL.md 内容"}
+                  readOnly={isSelectedBuiltin}
+                  value={editorContent}
+                  onChange={(e) => {
+                    if (!isSelectedBuiltin) setEditorContent(e.target.value);
+                  }}
+                />
+                {!isSelectedBuiltin && (
+                  <div className="skills-inline-actions">
+                    <button
+                      type="button"
+                      className="btn btn-primary"
+                      data-testid="skill-save-btn"
+                      disabled={busy}
+                      onClick={() => void handleSaveEdit()}
+                    >
+                      {busy ? "保存中..." : "保存修改"}
+                    </button>
+                  </div>
+                )}
               </>
             )}
 

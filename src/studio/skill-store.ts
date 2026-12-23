@@ -1,6 +1,8 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { getCurrentPackageVersion } from "../runtime/managed-runtime.js";
 import type {
   CreateWorkspaceSkillInput,
   SkillImportFileEntry,
@@ -8,9 +10,111 @@ import type {
   WorkspaceSkill,
 } from "./types.js";
 
-export const SKILL_ID_REGEX = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/;
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
 
+export const SKILL_ID_REGEX = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/;
+export const BUILTIN_SKILLS_MANIFEST_FILE = ".oasis-builtin-skills.json";
+export const STUDIO_BUILTIN_SKILL_IDS = ["oasis-groovy"] as const;
+export const DEPRECATED_BUILTIN_SKILL_IDS = ["oasis-bs-groovy"] as const;
+
+const STUDIO_BUILTIN_SKILL_ID_SET = new Set<string>(STUDIO_BUILTIN_SKILL_IDS);
 const IGNORED_COPY_NAMES = new Set([".git", "node_modules", ".DS_Store"]);
+
+let cachedBuiltInSkillsDir: string | null = null;
+
+/**
+ * 定位内置 templates/skills 目录（兼容 src/ 与 dist/ 两种运行路径）
+ */
+export function getBuiltInSkillsDir(): string {
+  if (cachedBuiltInSkillsDir && fs.existsSync(cachedBuiltInSkillsDir)) {
+    return cachedBuiltInSkillsDir;
+  }
+  const candidates = [
+    path.resolve(__dirname, "../../templates/skills"),
+    path.resolve(__dirname, "../../../templates/skills"),
+  ];
+  for (const dir of candidates) {
+    if (fs.existsSync(dir)) {
+      cachedBuiltInSkillsDir = dir;
+      return dir;
+    }
+  }
+  return candidates[0];
+}
+
+/**
+ * 列出指定内置技能模板目录中属于 Studio 内置白名单的合法技能 ID
+ */
+export function listBuiltInSkillIds(builtinSkillsDir: string = getBuiltInSkillsDir()): string[] {
+  if (!fs.existsSync(builtinSkillsDir)) return [];
+  let entries: fs.Dirent[];
+  try {
+    entries = fs.readdirSync(builtinSkillsDir, { withFileTypes: true });
+  } catch {
+    return [];
+  }
+  const ids: string[] = [];
+  for (const entry of entries) {
+    if (!entry.isDirectory() || entry.name.startsWith(".")) continue;
+    if (!STUDIO_BUILTIN_SKILL_ID_SET.has(entry.name)) continue;
+    if (!isValidSkillId(entry.name)) continue;
+    const skillFile = path.join(builtinSkillsDir, entry.name, "SKILL.md");
+    try {
+      if (fs.statSync(skillFile).isFile()) {
+        ids.push(entry.name);
+      }
+    } catch {
+      // ignore missing SKILL.md
+    }
+  }
+  return ids.sort((a, b) => a.localeCompare(b));
+}
+
+/**
+ * 清理目标技能目录中已废弃的内置技能目录
+ */
+export function cleanDeprecatedBuiltinSkills(
+  targetSkillsDir: string,
+  extraDeprecatedIds: readonly string[] = [],
+  keepIds: ReadonlySet<string> = new Set()
+): string[] {
+  const root = path.resolve(targetSkillsDir);
+  if (!fs.existsSync(root)) return [];
+  const toRemove = new Set<string>([...DEPRECATED_BUILTIN_SKILL_IDS, ...extraDeprecatedIds]);
+  const removed: string[] = [];
+  for (const id of toRemove) {
+    if (keepIds.has(id) || !isValidSkillId(id)) continue;
+    const target = path.resolve(root, id);
+    if (!target.startsWith(root + path.sep)) continue;
+    if (fs.existsSync(target)) {
+      fs.rmSync(target, { recursive: true, force: true });
+      removed.push(id);
+    }
+  }
+  return removed.sort((a, b) => a.localeCompare(b));
+}
+
+export interface BuiltinSkillsManifest {
+  version: string;
+  ids: string[];
+}
+
+export interface SyncBuiltinSkillsResult {
+  synced: boolean;
+  version: string;
+  ids: string[];
+  removed: string[];
+}
+
+export interface StudioSkillStoreOptions {
+  /** 仅用于测试：覆写内置技能模板目录 */
+  builtinSkillsDir?: string;
+  /** 仅用于测试：覆写当前包版本号 */
+  packageVersion?: string;
+  /** 构造时是否自动同步内置技能，默认 true */
+  autoSyncBuiltin?: boolean;
+}
 
 export class SkillStoreError extends Error {
   public readonly statusCode: number;
@@ -185,14 +289,126 @@ function normalizeImportRelPath(rawRel: string): string | null {
 export class StudioSkillStore {
   private readonly workspaceDir: string;
   private readonly skillsRoot: string;
+  private readonly builtinSkillsDir: string;
+  private readonly packageVersion: string;
+  private builtinSkillIds: Set<string>;
 
-  constructor(workspaceDir: string) {
+  constructor(workspaceDir: string, options: StudioSkillStoreOptions = {}) {
     this.workspaceDir = path.resolve(workspaceDir);
     this.skillsRoot = path.resolve(this.workspaceDir, ".agents", "skills");
+    this.builtinSkillsDir = options.builtinSkillsDir
+      ? path.resolve(options.builtinSkillsDir)
+      : getBuiltInSkillsDir();
+    this.packageVersion = options.packageVersion ?? getCurrentPackageVersion();
+    this.builtinSkillIds = new Set(listBuiltInSkillIds(this.builtinSkillsDir));
+    if (options.autoSyncBuiltin !== false) {
+      this.syncBuiltinSkills();
+    }
   }
 
   public getSkillsRoot(): string {
     return this.skillsRoot;
+  }
+
+  public isBuiltinSkill(id: string): boolean {
+    return this.builtinSkillIds.has(id);
+  }
+
+  private getManifestPath(): string {
+    return path.join(this.skillsRoot, BUILTIN_SKILLS_MANIFEST_FILE);
+  }
+
+  private readBuiltinManifest(): BuiltinSkillsManifest | null {
+    const manifestPath = this.getManifestPath();
+    if (!fs.existsSync(manifestPath)) return null;
+    try {
+      const parsed = JSON.parse(fs.readFileSync(manifestPath, "utf-8"));
+      if (
+        !parsed ||
+        typeof parsed !== "object" ||
+        typeof parsed.version !== "string" ||
+        !Array.isArray(parsed.ids)
+      ) {
+        return null;
+      }
+      const ids = parsed.ids
+        .filter((x: unknown): x is string => typeof x === "string" && isValidSkillId(x))
+        .sort((a: string, b: string) => a.localeCompare(b));
+      return { version: parsed.version, ids };
+    } catch {
+      return null;
+    }
+  }
+
+  public syncBuiltinSkills(): SyncBuiltinSkillsResult {
+    const builtinIds = listBuiltInSkillIds(this.builtinSkillsDir);
+    this.builtinSkillIds = new Set(builtinIds);
+    if (builtinIds.length === 0 && !fs.existsSync(this.builtinSkillsDir)) {
+      return { synced: false, version: this.packageVersion, ids: [], removed: [] };
+    }
+
+    const manifest = this.readBuiltinManifest();
+    const prevIds = manifest ? manifest.ids : [];
+    const staleIds = new Set<string>([
+      ...DEPRECATED_BUILTIN_SKILL_IDS,
+      ...prevIds.filter((id) => !this.builtinSkillIds.has(id)),
+    ]);
+
+    const versionChanged = !manifest || manifest.version !== this.packageVersion;
+    const idsChanged =
+      !manifest ||
+      manifest.ids.length !== builtinIds.length ||
+      manifest.ids.some((id, idx) => id !== builtinIds[idx]);
+    const missingBuiltinDir = builtinIds.some((id) => {
+      const skillFile = path.join(this.skillsRoot, id, "SKILL.md");
+      try {
+        return !fs.statSync(skillFile).isFile();
+      } catch {
+        return true;
+      }
+    });
+    const hasStaleDir = Array.from(staleIds).some((id) => {
+      if (this.builtinSkillIds.has(id) || !isValidSkillId(id)) return false;
+      return fs.existsSync(path.join(this.skillsRoot, id));
+    });
+
+    if (!versionChanged && !idsChanged && !missingBuiltinDir && !hasStaleDir) {
+      return { synced: false, version: this.packageVersion, ids: builtinIds, removed: [] };
+    }
+
+    fs.mkdirSync(this.skillsRoot, { recursive: true });
+
+    for (const id of builtinIds) {
+      const srcDir = path.join(this.builtinSkillsDir, id);
+      const destDir = this.assertWithinSkillsRoot(path.join(this.skillsRoot, id));
+      if (fs.existsSync(destDir)) {
+        fs.rmSync(destDir, { recursive: true, force: true });
+      }
+      copyDirectoryRecursive(srcDir, destDir);
+    }
+
+    const removed = cleanDeprecatedBuiltinSkills(
+      this.skillsRoot,
+      prevIds,
+      this.builtinSkillIds
+    );
+
+    const nextManifest: BuiltinSkillsManifest = {
+      version: this.packageVersion,
+      ids: builtinIds,
+    };
+    fs.writeFileSync(
+      this.getManifestPath(),
+      `${JSON.stringify(nextManifest, null, 2)}\n`,
+      "utf-8"
+    );
+
+    return {
+      synced: true,
+      version: this.packageVersion,
+      ids: builtinIds,
+      removed,
+    };
   }
 
   private assertWithinSkillsRoot(targetPath: string): string {
@@ -225,6 +441,7 @@ export class StudioSkillStore {
 
     const content = fs.readFileSync(skillFile, "utf-8");
     const meta = parseSkillFrontmatter(content);
+    const isBuiltin = this.isBuiltinSkill(id);
     return {
       id,
       name: meta.name || id,
@@ -233,6 +450,8 @@ export class StudioSkillStore {
       filePath: skillFile,
       extraFileCount: countExtraFiles(skillDir, skillDir),
       updatedAt: Math.round(stat.mtimeMs),
+      source: isBuiltin ? "builtin" : "user",
+      readonly: isBuiltin,
     };
   }
 
@@ -247,6 +466,7 @@ export class StudioSkillStore {
 
     const skills: WorkspaceSkill[] = [];
     for (const entry of entries) {
+      if (entry.name.startsWith(".")) continue;
       if (!entry.isDirectory()) continue;
       if (!isValidSkillId(entry.name)) continue;
       const skillDir = this.assertWithinSkillsRoot(path.join(this.skillsRoot, entry.name));
@@ -266,6 +486,9 @@ export class StudioSkillStore {
   public createSkill(input: CreateWorkspaceSkillInput): WorkspaceSkill {
     const id = typeof input.id === "string" ? input.id.trim() : "";
     const skillDir = this.resolveSkillDir(id);
+    if (this.isBuiltinSkill(id)) {
+      throw new SkillStoreError(`Skill "${id}" 与内置技能同名，请更换其他名称`, 409);
+    }
     const skillFile = this.assertWithinSkillsRoot(path.join(skillDir, "SKILL.md"));
 
     if (fs.existsSync(skillFile) || fs.existsSync(skillDir)) {
@@ -294,6 +517,9 @@ export class StudioSkillStore {
 
   public updateSkill(id: string, content: string): WorkspaceSkill {
     const skillDir = this.resolveSkillDir(id);
+    if (this.isBuiltinSkill(id)) {
+      throw new SkillStoreError(`内置 Skill "${id}" 为只读，随版本自动同步，禁止修改`, 403);
+    }
     const skillFile = this.assertWithinSkillsRoot(path.join(skillDir, "SKILL.md"));
     if (!fs.existsSync(skillFile)) {
       throw new SkillStoreError(`未找到 Skill: ${id}`, 404);
@@ -311,6 +537,9 @@ export class StudioSkillStore {
 
   public deleteSkill(id: string): void {
     const skillDir = this.resolveSkillDir(id);
+    if (this.isBuiltinSkill(id)) {
+      throw new SkillStoreError(`内置 Skill "${id}" 为只读，随版本自动同步，禁止删除`, 403);
+    }
     if (!fs.existsSync(skillDir)) {
       throw new SkillStoreError(`未找到 Skill: ${id}`, 404);
     }
@@ -360,13 +589,21 @@ export class StudioSkillStore {
       throw new SkillStoreError("指定路径下未找到包含 SKILL.md 的 Skill 目录", 400);
     }
 
+    const resolvedCandidates: Array<{ srcDir: string; rawId: string; id: string }> = [];
+    for (const srcDir of candidateDirs) {
+      const rawId = path.basename(srcDir);
+      const id = isValidSkillId(rawId) ? rawId : sanitizeSkillIdCandidate(rawId);
+      if (isValidSkillId(id) && this.isBuiltinSkill(id)) {
+        throw new SkillStoreError(`导入的 Skill "${id}" 与内置技能同名，请改名后重试`, 409);
+      }
+      resolvedCandidates.push({ srcDir, rawId, id });
+    }
+
     fs.mkdirSync(this.skillsRoot, { recursive: true });
     const imported: string[] = [];
     const skipped: string[] = [];
 
-    for (const srcDir of candidateDirs) {
-      const rawId = path.basename(srcDir);
-      const id = isValidSkillId(rawId) ? rawId : sanitizeSkillIdCandidate(rawId);
+    for (const { srcDir, rawId, id } of resolvedCandidates) {
       if (!isValidSkillId(id)) {
         skipped.push(rawId);
         continue;
@@ -487,6 +724,12 @@ export class StudioSkillStore {
             content: f.content,
           }));
         groups.set(candidateId, matchedFiles);
+      }
+    }
+
+    for (const id of groups.keys()) {
+      if (this.isBuiltinSkill(id)) {
+        throw new SkillStoreError(`导入的 Skill "${id}" 与内置技能同名，请改名后重试`, 409);
       }
     }
 

@@ -129,7 +129,19 @@ describe("Workspace & CLI Init", () => {
     fs.writeFileSync(traeRulePath, "# stale trae rule", "utf-8");
     fs.writeFileSync(traePreviewSkillPath, "# stale trae skill", "utf-8");
 
+    // 模拟旧版遗留的已废弃内置目录 oasis-bs-groovy 与用户自定义技能
+    fs.mkdirSync(path.join(tmpDir, ".agents/skills/oasis-bs-groovy"), { recursive: true });
+    fs.writeFileSync(path.join(tmpDir, ".agents/skills/oasis-bs-groovy/SKILL.md"), "# old\n");
+    fs.mkdirSync(path.join(tmpDir, ".trae/skills/oasis-bs-groovy"), { recursive: true });
+    fs.writeFileSync(path.join(tmpDir, ".trae/skills/oasis-bs-groovy/SKILL.md"), "# old\n");
+    fs.mkdirSync(path.join(tmpDir, ".agents/skills/custom-user-skill"), { recursive: true });
+    fs.writeFileSync(path.join(tmpDir, ".agents/skills/custom-user-skill/SKILL.md"), "# keep\n");
+
     runUpdate({ targetDir: tmpDir, silent: true });
+
+    expect(fs.existsSync(path.join(tmpDir, ".agents/skills/oasis-bs-groovy"))).toBe(false);
+    expect(fs.existsSync(path.join(tmpDir, ".trae/skills/oasis-bs-groovy"))).toBe(false);
+    expect(fs.existsSync(path.join(tmpDir, ".agents/skills/custom-user-skill/SKILL.md"))).toBe(true);
 
     const updatedConfig = JSON.parse(fs.readFileSync(configPath, "utf-8"));
     expect(updatedConfig.editor.url).toBe("https://custom-ide.example.com/");

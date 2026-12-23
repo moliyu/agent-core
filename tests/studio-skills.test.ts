@@ -10,8 +10,12 @@ import {
 import { EngineRegistry } from "../src/studio/runners/engine-registry.js";
 import { StudioServer } from "../src/studio/server.js";
 import {
+  BUILTIN_SKILLS_MANIFEST_FILE,
+  DEPRECATED_BUILTIN_SKILL_IDS,
+  listBuiltInSkillIds,
   parseSkillFrontmatter,
   SkillStoreError,
+  STUDIO_BUILTIN_SKILL_IDS,
   StudioSkillStore,
 } from "../src/studio/skill-store.js";
 import type { AgentRunRequest, AgentRunner, StudioAgentEvent } from "../src/studio/types.js";
@@ -40,8 +44,12 @@ describe("StudioSkillStore", () => {
   it("supports create, list, update, delete and frontmatter parsing", () => {
     const wsDir = makeTempDir("studio-skill-ws-");
     const store = new StudioSkillStore(wsDir);
+    const builtinIds = listBuiltInSkillIds();
 
-    expect(store.listSkills()).toEqual([]);
+    expect(STUDIO_BUILTIN_SKILL_IDS).toEqual(["oasis-groovy"]);
+    expect(builtinIds).toEqual(["oasis-groovy"]);
+    expect(store.listSkills().map((s) => s.id)).toEqual(["oasis-groovy"]);
+    expect(store.listSkills().every((s) => s.source === "builtin" && s.readonly)).toBe(true);
 
     const created = store.createSkill({
       id: "oasis-check",
@@ -54,15 +62,17 @@ describe("StudioSkillStore", () => {
     expect(created.name).toBe("oasis-check");
     expect(created.description).toBe("检查页面规范: 按钮与间距");
     expect(created.extraFileCount).toBe(0);
+    expect(created.source).toBe("user");
+    expect(created.readonly).toBe(false);
     expect(fs.existsSync(created.filePath)).toBe(true);
 
     // 写入一个附属文件确认 extraFileCount 统计正确
     fs.mkdirSync(path.join(path.dirname(created.filePath), "scripts"), { recursive: true });
     fs.writeFileSync(path.join(path.dirname(created.filePath), "scripts", "lint.sh"), "echo ok\n");
 
-    const listed = store.listSkills();
-    expect(listed).toHaveLength(1);
-    expect(listed[0].extraFileCount).toBe(1);
+    const listedUsers = store.listSkills().filter((s) => s.source === "user");
+    expect(listedUsers).toHaveLength(1);
+    expect(listedUsers[0].extraFileCount).toBe(1);
 
     // 同名创建报 409
     expect(() =>
@@ -93,7 +103,12 @@ describe("StudioSkillStore", () => {
     // 删除
     store.deleteSkill("oasis-check");
     expect(store.getSkill("oasis-check")).toBeNull();
-    expect(store.listSkills().map((s) => s.id)).toEqual(["raw-skill"]);
+    expect(
+      store
+        .listSkills()
+        .filter((s) => s.source === "user")
+        .map((s) => s.id)
+    ).toEqual(["raw-skill"]);
 
     // 删除不存在的报 404
     try {
@@ -102,6 +117,165 @@ describe("StudioSkillStore", () => {
     } catch (err: any) {
       expect(err).toBeInstanceOf(SkillStoreError);
       expect(err.statusCode).toBe(404);
+    }
+  });
+
+  it("syncs builtin skills with references, cleans deprecated dirs, preserves user skills, and skips/heals properly", () => {
+    const wsDir = makeTempDir("studio-skill-builtin-");
+    const skillsRoot = path.join(wsDir, ".agents", "skills");
+
+    // 预置一个用户自定义技能与已废弃的旧内置目录 oasis-bs-groovy、以及隐藏目录
+    fs.mkdirSync(path.join(skillsRoot, "my-custom"), { recursive: true });
+    fs.writeFileSync(
+      path.join(skillsRoot, "my-custom", "SKILL.md"),
+      "---\nname: my-custom\ndescription: 用户自定义\n---\n\n保留不动\n"
+    );
+    for (const deprecatedId of DEPRECATED_BUILTIN_SKILL_IDS) {
+      fs.mkdirSync(path.join(skillsRoot, deprecatedId), { recursive: true });
+      fs.writeFileSync(path.join(skillsRoot, deprecatedId, "SKILL.md"), "# deprecated\n");
+    }
+    fs.mkdirSync(path.join(skillsRoot, ".hidden-dir"), { recursive: true });
+    fs.writeFileSync(path.join(skillsRoot, ".hidden-dir", "SKILL.md"), "# hidden\n");
+
+    const store = new StudioSkillStore(wsDir, { packageVersion: "1.0.0" });
+
+    // 1. 首次同步仅生成 oasis-groovy（含 references/*），不生成旧 CLI 专用技能
+    expect(
+      fs.existsSync(path.join(skillsRoot, "oasis-groovy", "references", "bs-templates.md"))
+    ).toBe(true);
+    expect(
+      fs.existsSync(path.join(skillsRoot, "oasis-groovy", "references", "be-templates.md"))
+    ).toBe(true);
+    for (const cliOnlyId of ["start", "preview", "oasis-blank-canvas"]) {
+      expect(fs.existsSync(path.join(skillsRoot, cliOnlyId))).toBe(false);
+      expect(store.isBuiltinSkill(cliOnlyId)).toBe(false);
+    }
+    const manifestPath = path.join(skillsRoot, BUILTIN_SKILLS_MANIFEST_FILE);
+    expect(fs.existsSync(manifestPath)).toBe(true);
+    const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf-8"));
+    expect(manifest.version).toBe("1.0.0");
+    expect(manifest.ids).toEqual(["oasis-groovy"]);
+
+    // 2. 自动清理旧内置目录 oasis-bs-groovy，完整保留用户技能
+    expect(fs.existsSync(path.join(skillsRoot, "oasis-bs-groovy"))).toBe(false);
+    expect(fs.readFileSync(path.join(skillsRoot, "my-custom", "SKILL.md"), "utf-8")).toContain(
+      "保留不动"
+    );
+
+    // 3. listSkills() 忽略隐藏文件/目录并返回 source/readonly
+    const listed = store.listSkills();
+    expect(listed.some((s) => s.id.startsWith("."))).toBe(false);
+    expect(listed.map((s) => s.id)).toEqual(["my-custom", "oasis-groovy"]);
+    const groovy = listed.find((s) => s.id === "oasis-groovy");
+    const custom = listed.find((s) => s.id === "my-custom");
+    expect(groovy?.source).toBe("builtin");
+    expect(groovy?.readonly).toBe(true);
+    expect(groovy?.extraFileCount).toBeGreaterThanOrEqual(2);
+    expect(custom?.source).toBe("user");
+    expect(custom?.readonly).toBe(false);
+
+    // 4. 同版本跳过重复拷贝（验证 sentinel 文件未被清掉）
+    const sentinel = path.join(skillsRoot, "oasis-groovy", ".sync-sentinel");
+    fs.writeFileSync(sentinel, "keep", "utf-8");
+    const secondSync = store.syncBuiltinSkills();
+    expect(secondSync.synced).toBe(false);
+    expect(fs.existsSync(sentinel)).toBe(true);
+
+    // 5. 缺失内置目录时自动自愈
+    fs.rmSync(path.join(skillsRoot, "oasis-groovy"), { recursive: true, force: true });
+    const healSync = store.syncBuiltinSkills();
+    expect(healSync.synced).toBe(true);
+    expect(fs.existsSync(path.join(skillsRoot, "oasis-groovy", "SKILL.md"))).toBe(true);
+    expect(
+      fs.existsSync(path.join(skillsRoot, "oasis-groovy", "references", "bs-templates.md"))
+    ).toBe(true);
+    expect(fs.existsSync(sentinel)).toBe(false);
+
+    // 6. 升级版本时自动清理上版 manifest.ids 中已移除的旧内置目录（含 start/preview/oasis-blank-canvas），保留用户技能
+    const prevManifest = JSON.parse(fs.readFileSync(manifestPath, "utf-8"));
+    const stalePrevIds = ["start", "preview", "oasis-blank-canvas", "legacy-builtin-removed"];
+    prevManifest.ids.push(...stalePrevIds);
+    fs.writeFileSync(manifestPath, JSON.stringify(prevManifest, null, 2), "utf-8");
+    for (const staleId of stalePrevIds) {
+      fs.mkdirSync(path.join(skillsRoot, staleId), { recursive: true });
+      fs.writeFileSync(path.join(skillsRoot, staleId, "SKILL.md"), "# old\n");
+    }
+
+    const upgradedStore = new StudioSkillStore(wsDir, { packageVersion: "1.1.0" });
+    for (const staleId of stalePrevIds) {
+      expect(fs.existsSync(path.join(skillsRoot, staleId))).toBe(false);
+    }
+    expect(upgradedStore.getSkill("oasis-groovy")?.source).toBe("builtin");
+    expect(upgradedStore.getSkill("my-custom")?.source).toBe("user");
+    const newManifest = JSON.parse(fs.readFileSync(manifestPath, "utf-8"));
+    expect(newManifest.version).toBe("1.1.0");
+    expect(newManifest.ids).toEqual(["oasis-groovy"]);
+  });
+
+  it("blocks update, delete, create, and import conflicts against builtin skills", () => {
+    const wsDir = makeTempDir("studio-skill-protect-");
+    const externalDir = makeTempDir("studio-skill-conflict-");
+    const store = new StudioSkillStore(wsDir);
+
+    // updateSkill -> 403
+    try {
+      store.updateSkill("oasis-groovy", "# hacked");
+      expect.unreachable();
+    } catch (err: any) {
+      expect(err).toBeInstanceOf(SkillStoreError);
+      expect(err.statusCode).toBe(403);
+    }
+
+    // deleteSkill -> 403
+    try {
+      store.deleteSkill("oasis-groovy");
+      expect.unreachable();
+    } catch (err: any) {
+      expect(err).toBeInstanceOf(SkillStoreError);
+      expect(err.statusCode).toBe(403);
+    }
+
+    // createSkill 同名 -> 409
+    try {
+      store.createSkill({ id: "oasis-groovy", body: "conflict" });
+      expect.unreachable();
+    } catch (err: any) {
+      expect(err).toBeInstanceOf(SkillStoreError);
+      expect(err.statusCode).toBe(409);
+    }
+
+    // importFromPath 同名（即使 overwrite=true）-> 409
+    fs.mkdirSync(path.join(externalDir, "oasis-groovy"), { recursive: true });
+    fs.writeFileSync(path.join(externalDir, "oasis-groovy", "SKILL.md"), "# conflict\n");
+    for (const overwrite of [false, true]) {
+      try {
+        store.importFromPath(externalDir, overwrite);
+        expect.unreachable();
+      } catch (err: any) {
+        expect(err).toBeInstanceOf(SkillStoreError);
+        expect(err.statusCode).toBe(409);
+      }
+    }
+
+    // importFromFiles 同名（即使 overwrite=true）-> 409
+    for (const overwrite of [false, true]) {
+      try {
+        store.importFromFiles(
+          {
+            files: [
+              {
+                relativePath: "oasis-groovy/SKILL.md",
+                content: "---\nname: oasis-groovy\n---\n# conflict\n",
+              },
+            ],
+          },
+          overwrite
+        );
+        expect.unreachable();
+      } catch (err: any) {
+        expect(err).toBeInstanceOf(SkillStoreError);
+        expect(err.statusCode).toBe(409);
+      }
     }
   });
 
@@ -249,6 +423,8 @@ describe("StudioSkillStore", () => {
       filePath: "/tmp/ws/.agents/skills/demo-rule/SKILL.md",
       extraFileCount: 0,
       updatedAt: 1,
+      source: "user",
+      readonly: false,
     });
     expect(block).toContain('<invoked_skill name="demo-rule"');
     expect(block).toContain("规则正文");
@@ -310,9 +486,25 @@ describe("StudioServer Skills REST API & Slash Skill Prompt Injection", () => {
     const base = started.studioUrl;
     const authHeaders = { "X-Studio-Token": server.getAuthToken() };
 
-    // 1. GET /api/skills -> 空列表
+    // 1. GET /api/skills -> 自动同步 Studio 内置技能（仅 oasis-groovy）
+    const builtinIds = listBuiltInSkillIds();
+    expect(builtinIds).toEqual(["oasis-groovy"]);
     const list1 = await fetch(`${base}/api/skills`, { headers: authHeaders }).then((r) => r.json());
-    expect(list1.skills).toEqual([]);
+    expect(list1.skills.map((s: any) => s.id)).toEqual(["oasis-groovy"]);
+    expect(list1.skills.every((s: any) => s.source === "builtin" && s.readonly === true)).toBe(true);
+
+    // 1.1 PUT / DELETE /api/skills/oasis-groovy -> 403 只读拒绝
+    const putBuiltinResp = await fetch(`${base}/api/skills/oasis-groovy`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json", ...authHeaders },
+      body: JSON.stringify({ content: "# tamper" }),
+    });
+    expect(putBuiltinResp.status).toBe(403);
+    const delBuiltinResp = await fetch(`${base}/api/skills/oasis-groovy`, {
+      method: "DELETE",
+      headers: authHeaders,
+    });
+    expect(delBuiltinResp.status).toBe(403);
 
     // 2. POST /api/skills -> 创建
     const createResp = await fetch(`${base}/api/skills`, {
@@ -327,7 +519,8 @@ describe("StudioServer Skills REST API & Slash Skill Prompt Injection", () => {
     expect(createResp.status).toBe(201);
     const createData = await createResp.json();
     expect(createData.skill.id).toBe("demo-rule");
-    expect(createData.skills).toHaveLength(1);
+    expect(createData.skill.source).toBe("user");
+    expect(createData.skills.filter((s: any) => s.source === "user")).toHaveLength(1);
 
     // 3. PUT /api/skills/:id -> 更新
     const putResp = await fetch(`${base}/api/skills/demo-rule`, {
@@ -367,7 +560,7 @@ describe("StudioServer Skills REST API & Slash Skill Prompt Injection", () => {
     expect(impFilesResp.status).toBe(200);
     const impFilesData = await impFilesResp.json();
     expect(impFilesData.imported).toEqual(["upload-rule"]);
-    expect(impFilesData.skills).toHaveLength(3);
+    expect(impFilesData.skills.filter((s: any) => s.source === "user")).toHaveLength(3);
 
     // 6. POST /api/chat/send 触发 /demo-rule -> runner 收到 <invoked_skill>，会话记录保留原样
     const sendResp = await fetch(`${base}/api/chat/send`, {
@@ -402,6 +595,11 @@ describe("StudioServer Skills REST API & Slash Skill Prompt Injection", () => {
     });
     expect(delResp.status).toBe(200);
     const delData = await delResp.json();
-    expect(delData.skills.map((s: any) => s.id).sort()).toEqual(["demo-rule", "legacy-rule"]);
+    expect(
+      delData.skills
+        .filter((s: any) => s.source === "user")
+        .map((s: any) => s.id)
+        .sort()
+    ).toEqual(["demo-rule", "legacy-rule"]);
   });
 });
