@@ -65,7 +65,7 @@ npx -y @moliyu/agent-core@latest setup
 - `.gitignore`：默认忽略 `node_modules/`、`dist/`、`*.log` 与本地待迁移暂存清单 `.oasis-pending-migration.json`
 - `AGENTS.md`：给 AI 的通用操作规范
 - `QUICKREF.md`：轻量组件速查卡（内置 Oasis 组件的完整 TypeScript 契约已内敛到 `oasis-editor` MCP 中，工作区无需平铺大量 `.ts` 文件；对于新版本环境的独有组件会自动回退查询实时 IDE 元数据）
-- `.agents/skills/`：内置启动（`start`）、新建空白画布（`oasis-blank-canvas`）、保存与预览验收（`preview`）技能
+- `.agents/skills/`：内置启动（`start`）、新建空白画布（`oasis-blank-canvas`）、保存与预览验收（`preview`）、BS/BE Groovy 动作脚本速查（`oasis-groovy`）技能
 - `.trae/rules/oasis.md` 与 `.trae/skills/`：Trae IDE 原生自动加载的项目规则与技能
 
 ### 方式 B：启动本地一体化 Web 工作台（`studio`，免 CDP 调试端口）
@@ -193,6 +193,9 @@ agent-core studio
 | `delete_messages` | 删除消息集合词条或整个集合（内置两步确认门禁） |
 | `ensure_transforms` | 查询或批量补齐转换值集合枚举项，写入成功后自动记录到本地待迁移暂存清单 |
 | `delete_transforms` | 删除转换值集合枚举项或整个集合（内置两步确认门禁） |
+| `inspect_action` | 统一只读查询 BS（`scope="bs"`）与 BE（`scope="be"`，支持 `Hook`/`Other`）Groovy 动作、参数与源码 |
+| `save_action` | 统一幂等创建或更新 BS 与 BE（`Hook`/`Other`）Groovy 动作、工件与参数，内置避坑校验、静态软警告与缓存补刀 |
+| `test_action` | 在线试跑 BS 与 BE `Other` 动作验证白名单/编译/返回值（BE `Hook` 自动拒绝并给出标准 CRUD 验证指引） |
 | `manage_migration_project` | 管理本地待迁移暂存清单（`list_pending` / `remove_pending` / `clear_pending` / `sync_pending`）与远端迁移项目（搜索、查看配置、批量幂等同步）；任务收尾先展示清单经用户确认后再批量写入 |
 
 ### 3. 真实应用验收与浏览器诊断
@@ -240,7 +243,7 @@ agent-core/
 ├── studio-ui/       # 本地一体化 Web 工作台前端（React + Vite）
 ├── templates/
 │   ├── components/  # 内置 Oasis 组件 TypeScript 契约与规范文档
-│   └── skills/      # 工作区专属 Agent Skills (start, oasis-blank-canvas, preview)
+│   └── skills/      # 工作区专属 Agent Skills (start, oasis-blank-canvas, preview, oasis-groovy)
 └── tests/           # 单元测试与集成测试集
 ```
 

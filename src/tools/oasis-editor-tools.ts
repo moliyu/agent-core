@@ -14,7 +14,11 @@ import { createPrompt } from "../bridge/prompt-actions.js";
 import { ensureMessages, deleteMessages } from "../bridge/message-actions.js";
 import { ensureTransforms, deleteTransforms } from "../bridge/transform-actions.js";
 import { ensureDatasets, deleteDatasets } from "../bridge/dataset-actions.js";
-import { inspectBs, saveBsAction, testBsAction } from "../bridge/bs-actions.js";
+import {
+  inspectAction,
+  saveAction,
+  testAction,
+} from "../bridge/groovy-actions.js";
 import { manageMigrationProject } from "../bridge/migration-actions.js";
 import { stagePendingMigrationItem } from "../bridge/migration-staging.js";
 import {
@@ -2202,7 +2206,7 @@ export const inspectBeTool: AgentToolDefinition = {
   name: "inspect_be",
   executionMode: "editor_read",
   description:
-    "轻量只读查询 Oasis 业务模型（BM）与业务实体（BE）元数据（复用 IDE 官方与白名单接口）：1) 传 beKeyword / onlyChildBe 按 BE 名称/备注或子实体反向定位所属 BM（优先用此模式，禁止全库遍历 BM）；2) 传 listAttachmentReady: true 列出已配置附件引擎的 BE（无权限时自动降级检索文件子 BE）；3) 传 bmNames（最多 10 个）批量展开多个 BM 的主/子 BE；4) 传 bmName 列出该 BM 下全部主/子 BE；5) 传 beName 返回字段、数据集、过滤器、所属 BM（可选 includeAttachmentConfigs、includeSampleRow）；6) 传 transformCode 查码表枚举；7) 仅传 keyword 或无参搜索 BM 列表（默认 20 条，上限 80 条）。",
+    "轻量只读查询 Oasis 业务模型（BM）与业务实体（BE）元数据（复用 IDE 官方与白名单接口）：1) 传 beKeyword / onlyChildBe 按 BE 名称/备注或子实体反向定位所属 BM（优先用此模式，禁止全库遍历 BM）；2) 传 listAttachmentReady: true 列出已配置附件引擎的 BE（无权限时自动降级检索文件子 BE）；3) 传 bmNames（最多 10 个）批量展开多个 BM 的主/子 BE；4) 传 bmName 列出该 BM 下全部主/子 BE；5) 传 beName 返回字段、数据集、过滤器、所属 BM（可选 includeAttachmentConfigs、includeSampleRow）；6) 传 transformCode 查码表枚举；7) 仅传 keyword 或无参搜索 BM 列表（默认 20 条，上限 80 条）。如需查询或修改 BE 的 Groovy 钩子（Hook）或自定义动作（Other），请调用 inspect_action / save_action（传 scope: \"be\"）。",
   parameters: z.object({
     bmName: z
       .string()
@@ -3774,29 +3778,38 @@ export const manageMigrationProjectTool: AgentToolDefinition = {
   },
 };
 
-export const inspectBsTool: AgentToolDefinition = {
-  name: "inspect_bs",
+export const inspectActionTool: AgentToolDefinition = {
+  name: "inspect_action",
   executionMode: "offline",
   description:
-    "只读查询 Oasis 业务服务（BusService）、动作（BusAction）、参数（BusActionParam）与 Groovy 动态脚本源码（DynamicCodeArtifact）。1) 传 bsName 精确查询该业务服务详情与全部动作；若同时传 actionCode 或 includeCode: true，一并拉取参数定义与完整 Groovy 源码及版本号；2) 传 keyword（或省略参数）分页检索现网 BusService / BusAction 列表，便于查找现网活范例参考。",
+    "统一只读查询 Oasis Groovy 动作（BusAction）、参数（BusActionParam）与动态脚本源码（DynamicCodeArtifact），通过 scope 区分业务服务（bs）与业务实体（be）：1) scope=\"bs\"：传 bsName 查指定 BusService 及其动作，或传 keyword 分页检索现网 BS 动作范例；2) scope=\"be\"：传 beName（自动经 TZMetaBE 反查 beId）与可选 beActionType（\"Hook\" | \"Other\"）查该 BE 的生命周期钩子与自定义动作，或传 keyword 跨 BE 检索现网范例。传 actionCode 或 includeCode: true 时一并拉取参数定义与完整 Groovy 源码及版本号。",
   requiresEditor: false,
   parameters: z.object({
+    scope: z.enum(["bs", "be"]).describe("目标作用域：'bs' 表示业务服务（BusService），'be' 表示业务实体（BE Hook / Other）"),
     bsName: z
       .string()
       .optional()
-      .describe("可选：精确查询指定业务服务名称（BusService.Name，如 'EventEngineService'）"),
+      .describe("scope='bs' 可选：精确查询指定业务服务名称（BusService.Name，如 'EventEngineService'）"),
+    beName: z
+      .string()
+      .optional()
+      .describe("scope='be' 可选：精确查询指定业务实体名称（TZMetaBE.Name，如 'DemoOrder'）"),
+    beActionType: z
+      .enum(["Hook", "Other"])
+      .optional()
+      .describe("scope='be' 可选：按 BE 动作类型筛选（'Hook' 生命周期钩子 / 'Other' 自定义动作）"),
     actionCode: z
       .string()
       .optional()
-      .describe("可选：与 bsName 配合，精确聚焦单个动作并自动加载其参数与 Groovy 源码"),
+      .describe("可选：与 bsName / beName 配合，精确聚焦单个动作并自动加载其参数与 Groovy 源码"),
     includeCode: z
       .boolean()
       .optional()
-      .describe("可选：传 bsName 且未指定 actionCode 时，设为 true 可一并拉取全部动作的参数与 Groovy 源码"),
+      .describe("可选：传 bsName / beName 且未指定 actionCode 时，设为 true 可一并拉取全部动作的参数与 Groovy 源码"),
     keyword: z
       .string()
       .optional()
-      .describe("可选：未传 bsName 时按关键字分页模糊检索现网 BusService 与 BusAction 列表"),
+      .describe("可选：未传 bsName / beName 时按关键字分页模糊检索现网动作列表与对应服务/实体"),
     page: z.number().int().min(1).optional().describe("可选：分页页码（默认 1）"),
     limit: z.number().int().min(1).max(100).optional().describe("可选：每页条数（默认 20，最大 100）"),
     targetId: z.string().optional().describe("可选：指定标签页 targetId"),
@@ -3804,8 +3817,11 @@ export const inspectBsTool: AgentToolDefinition = {
   }),
   execute: async (_editor, args, context) => {
     const config = context?.workspace?.config;
-    return await inspectBs({
+    return await inspectAction({
+      scope: args.scope,
       bsName: args.bsName,
+      beName: args.beName,
+      beActionType: args.beActionType,
       actionCode: args.actionCode,
       includeCode: args.includeCode,
       keyword: args.keyword,
@@ -3821,7 +3837,7 @@ export const inspectBsTool: AgentToolDefinition = {
   },
 };
 
-const bsActionParamItemSchema = z.object({
+const actionParamItemSchema = z.object({
   paramName: z.string().min(1).describe("参数名称（同一动作内唯一）"),
   dataType: z
     .string()
@@ -3835,42 +3851,70 @@ const bsActionParamItemSchema = z.object({
   paramDesc: z.string().optional().describe("可选：参数说明"),
 });
 
-export const saveBsActionTool: AgentToolDefinition = {
-  name: "save_bs_action",
+export const saveActionTool: AgentToolDefinition = {
+  name: "save_action",
   executionMode: "offline",
   description:
-    "幂等创建或更新 Oasis 业务服务（BusService）下的 script 类型 Groovy 动作（BusAction + DynamicCodeArtifact + BusActionParam）。自动查/建 BusService（默认 BusClass: 'TzBsActionBase'）、拒绝覆盖非 script（如 source）动作、更新 BusAction 时不传 ActionCode-value 与 ActionLevel-value（避开后端缺陷），并在改动 BusService 或 BusActionParam 后自动对 BusAction 执行无害更新补刀刷新 BsAction:info 缓存。",
+    "统一幂等创建或更新 Oasis BS 或 BE（Hook / Other）Groovy 动作（BusAction + DynamicCodeArtifact + BusActionParam）。1) scope=\"bs\"：自动查/建 BusService，拒绝覆盖 source 动作；2) scope=\"be\"：需传 beName 与 beActionType（\"Hook\" | \"Other\"）；Hook 强校验 25 个合法 BE_HOOK_FUNCTION 白名单（beforeInsertEntity/afterInsertEntity/beforeUpdateEntity/afterUpdateEntity/beforeDeleteEntity/afterDeleteEntity/...）、强制 IsOpen='N'、拒绝 params、新建时先建 BusAction 再更新后端自动生成的 ArtifactId（避开 afterInsertEntity 覆盖坑）；Other 支持 allowOverrideSource 覆盖 Java 源码、固定 SupportStream='N' 与 StreamTypeKey='type'。所有更新均不传 ActionCode-value / ActionLevel-value / Code-value，参数变更后自动补刀刷新缓存，并返回非阻断静态软警告 warnings[]。",
   requiresEditor: false,
   parameters: z.object({
-    bsName: z.string().min(1).describe("目标业务服务名称（BusService.Name）"),
+    scope: z.enum(["bs", "be"]).describe("目标作用域：'bs' 表示业务服务，'be' 表示业务实体"),
+    bsName: z.string().min(1).optional().describe("scope='bs' 必填：目标业务服务名称（BusService.Name）"),
+    beName: z.string().min(1).optional().describe("scope='be' 必填：目标业务实体名称（TZMetaBE.Name）"),
+    beActionType: z
+      .enum(["Hook", "Other"])
+      .optional()
+      .describe("scope='be' 必填：BE 动作类型（'Hook' 生命周期钩子 / 'Other' 自定义动作）"),
     actionCode: z
       .string()
       .min(1)
       .describe(
-        "动作编码（BusAction.ActionCode，新建仅允许字母与数字 ^[A-Za-z0-9]+$；更新已存在的存量动作时允许保留既有编码）"
+        "动作编码（BusAction.ActionCode）：BS/BE Other 新建仅允许 ^[A-Za-z0-9]+$（更新存量可保留既有编码）；BE Hook 必须命中 25 个合法 BE_HOOK_FUNCTION 白名单"
       ),
-    codeContent: z.string().min(1).describe("完整 Groovy 脚本源码（同步模式须返回 Map，流式模式用 sink.next(encodeFrame(...))）"),
-    bsClass: z.string().optional().describe("可选：Spring Bean 名称（新建默认 'TzBsActionBase'）"),
-    bsDescription: z.string().optional().describe("可选：业务服务描述（传入且变更时同步更新）"),
+    codeContent: z
+      .string()
+      .min(1)
+      .describe(
+        "完整 Groovy 裸脚本源码（BS 同步与 BE Other 须返回 Map；BE after* Hook 须显式调用 intFunParmBean.setAfterRsMap(...)）"
+      ),
+    bsClass: z.string().optional().describe("scope='bs' 可选：Spring Bean 名称（新建默认 'TzBsActionBase'）"),
+    bsDescription: z.string().optional().describe("scope='bs' 可选：业务服务描述（传入且变更时同步更新）"),
     actionDesc: z.string().optional().describe("可选：动作描述"),
     artifactDisplayName: z.string().optional().describe("可选：DynamicCodeArtifact 显示名"),
-    isOpen: z.enum(["Y", "N"]).optional().describe("可选：是否对外开放 /api/bs 调用（新建默认 'N'）"),
-    supportStream: z.enum(["Y", "N"]).optional().describe("可选：是否支持 SSE 流式输出（新建默认 'N'）"),
-    streamTypeKey: z.string().max(18).optional().describe("可选：流式帧类型键名（新建默认 'type'，最长 18 字符）"),
+    isOpen: z
+      .enum(["Y", "N"])
+      .optional()
+      .describe("可选：是否开放（BS 新建默认 'N'；BE Other 新建默认 'Y'；BE Hook 强制 'N'）"),
+    supportStream: z
+      .enum(["Y", "N"])
+      .optional()
+      .describe("scope='bs' 可选：是否支持 SSE 流式输出（新建默认 'N'；BE 固定 'N'）"),
+    streamTypeKey: z
+      .string()
+      .max(18)
+      .optional()
+      .describe("scope='bs' 可选：流式帧类型键名（新建默认 'type'，最长 18 字符；BE 固定 'type'）"),
+    allowOverrideSource: z
+      .boolean()
+      .optional()
+      .describe("scope='be' 且 beActionType='Other' 可选：默认 false，仅当显式传 true 时允许给 source 级动作挂接覆盖 Groovy 脚本"),
     params: z
       .object({
-        input: z.array(bsActionParamItemSchema).optional().describe("可选：入参列表（传入时幂等增/改/删 input 参数）"),
-        output: z.array(bsActionParamItemSchema).optional().describe("可选：出参列表（传入时幂等增/改/删 output 参数）"),
+        input: z.array(actionParamItemSchema).optional().describe("可选：入参列表（传入时幂等增/改/删 input 参数）"),
+        output: z.array(actionParamItemSchema).optional().describe("可选：出参列表（传入时幂等增/改/删 output 参数）"),
       })
       .optional()
-      .describe("可选：入参/出参定义；省略某侧数组时保持该侧现有参数不变"),
+      .describe("可选：BS 与 BE Other 的入参/出参定义（BE Hook 不支持，传入会报错）"),
     targetId: z.string().optional().describe("可选：指定标签页 targetId"),
     urlMatch: z.string().optional().describe("可选：按 URL 或标题匹配标签页"),
   }),
   execute: async (_editor, args, context) => {
     const config = context?.workspace?.config;
-    return await saveBsAction({
+    return await saveAction({
+      scope: args.scope,
       bsName: args.bsName,
+      beName: args.beName,
+      beActionType: args.beActionType,
       actionCode: args.actionCode,
       codeContent: args.codeContent,
       bsClass: args.bsClass,
@@ -3880,6 +3924,7 @@ export const saveBsActionTool: AgentToolDefinition = {
       isOpen: args.isOpen,
       supportStream: args.supportStream,
       streamTypeKey: args.streamTypeKey,
+      allowOverrideSource: args.allowOverrideSource,
       params: args.params,
       targetId: args.targetId,
       urlMatch: args.urlMatch,
@@ -3891,26 +3936,35 @@ export const saveBsActionTool: AgentToolDefinition = {
   },
 };
 
-export const testBsActionTool: AgentToolDefinition = {
-  name: "test_bs_action",
+export const testActionTool: AgentToolDefinition = {
+  name: "test_action",
   executionMode: "offline",
   description:
-    "调用后端 POST /api/com/bus/{bsName}/action-execute/{actionCode} 在线试跑指定业务服务动作（绕过 IS_OPEN 限制），即时验证 ActionImportCheck 白名单、Groovy 编译与返回值。⚠️ 注意：服务端会真实执行该脚本（非干跑/dry-run），对有写库、发消息或外部接口副作用的脚本，务必使用隔离测试入参或先征求用户确认。",
+    "在线试跑指定 BS 动作（POST /api/com/bus/{bsName}/action-execute/{actionCode}）或 BE Other 动作（POST /api/com/be/{beName}/action-execute/{actionCode}），即时验证 ActionImportCheck 白名单、Groovy 编译与返回值。若目标为 BE Hook，会直接拒绝并返回对应标准 CRUD 触发验证指引。⚠️ 注意：服务端会真实执行该脚本（非干跑/dry-run），且 BE Other 与 BS 均无默认事务回滚保护，对有写库、发消息或外部接口副作用的脚本，务必使用隔离测试入参或先征求用户确认。",
   requiresEditor: false,
   parameters: z.object({
-    bsName: z.string().min(1).describe("目标业务服务名称（BusService.Name）"),
+    scope: z.enum(["bs", "be"]).describe("目标作用域：'bs' 表示业务服务，'be' 表示业务实体（仅支持 Other）"),
+    bsName: z.string().min(1).optional().describe("scope='bs' 必填：目标业务服务名称（BusService.Name）"),
+    beName: z.string().min(1).optional().describe("scope='be' 必填：目标业务实体名称（TZMetaBE.Name）"),
+    beActionType: z
+      .enum(["Hook", "Other"])
+      .optional()
+      .describe("scope='be' 可选：若明确为 'Hook' 将直接拒绝并返回 CRUD 验证指引"),
     actionCode: z.string().min(1).describe("目标动作编码（BusAction.ActionCode）"),
     params: z
       .record(z.string(), z.any())
       .optional()
-      .describe("可选：传给脚本 paramMap 的 JSON 入参对象（默认 {}）"),
+      .describe("可选：传给脚本 paramMap（BS）或 outFunParmBean.strParams（BE Other）的 JSON 入参对象（默认 {}）"),
     targetId: z.string().optional().describe("可选：指定标签页 targetId"),
     urlMatch: z.string().optional().describe("可选：按 URL 或标题匹配标签页"),
   }),
   execute: async (_editor, args, context) => {
     const config = context?.workspace?.config;
-    return await testBsAction({
+    return await testAction({
+      scope: args.scope,
       bsName: args.bsName,
+      beName: args.beName,
+      beActionType: args.beActionType,
       actionCode: args.actionCode,
       params: args.params,
       targetId: args.targetId,
@@ -3942,9 +3996,9 @@ export const allOasisTools: AgentToolDefinition[] = [
   deleteTransformsTool,
   ensureDatasetsTool,
   deleteDatasetsTool,
-  inspectBsTool,
-  saveBsActionTool,
-  testBsActionTool,
+  inspectActionTool,
+  saveActionTool,
+  testActionTool,
   manageMigrationProjectTool,
   getUiComponentsTool,
   getComponentDefTool,

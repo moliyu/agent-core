@@ -738,8 +738,8 @@ describe("Studio timeline tool grouping and summary", () => {
     // Any running (even after earlier error) -> running
     expect(resolveToolGroupStatus([err("1"), run("2")])).toBe("running");
     expect(resolveToolGroupStatus([ok("1"), err("2"), run("3")])).toBe("running");
-    expect(summarizeToolGroup([err("1"), run("2", "save_bs_action")])).toMatchObject({
-      title: "正在执行 save_bs_action...",
+    expect(summarizeToolGroup([err("1"), run("2", "save_action")])).toMatchObject({
+      title: "正在执行 save_action...",
       status: "running",
       statusText: "已完成 1/2",
       errorCount: 1,
