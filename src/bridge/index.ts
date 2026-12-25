@@ -14,5 +14,8 @@ export * from "./prompt-actions.js";
 export * from "./transform-actions.js";
 export * from "./dataset-actions.js";
 export * from "./groovy-actions.js";
+export * from "./table-sync-actions.js";
+export * from "./be-actions.js";
+export * from "./bm-actions.js";
 export * from "./migration-staging.js";
 export * from "./migration-actions.js";

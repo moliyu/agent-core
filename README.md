@@ -184,6 +184,9 @@ agent-core studio
 | 工具名称 | 功能描述 |
 | :--- | :--- |
 | `inspect_be` | 按官方分层只读查询业务模型（BM）与业务实体（BE）：支持 `beKeyword` / `onlyChildBe` 反查所属 BM、`bmNames`（最多 10 个）批量展开、`beName` 查字段/数据集/过滤器/样本行、`listAttachmentReady` / `includeAttachmentConfigs` 查附件配置及 `transformCode` 查码表枚举 |
+| `sync_table_metadata` | 将物理表结构反向同步至 `TZ_TABLE` / `TZ_COLUMN` 元数据（轮询进度与超时取消）；固定 `fullRebuild=true` 全量重建（对齐管理端默认值并规避后端增量索引冲突），严禁隐式开启 `SUPPORT_I18N='Y'`（需显式 `confirmI18nDdl: true`） |
+| `ensure_be` | 声明式幂等管理 `TZMetaBE`、Join（含 `JoinSpec` / `JoinCnstr`）与 `TZMetaField`，支持从物理表反拉列与补齐系统字段；先 Join 后 Field，变更后强制刷新字段与 BE 缓存 |
+| `ensure_bm` | 声明式幂等管理 `TZMetaBM`、`TZMetaBMEntity` 与 `TZMetaLink`（含主子 BE 绑定），变更后强制按 `TZMetaLink` → `TZMetaBM` 顺序刷新缓存 |
 | `save_page` | 保存/另存为当前画布页面（自动处理重名、未锁定与元数据版本冲突），成功后自动记录到本地待迁移暂存清单 |
 | `delete_page` | 删除指定页面（内置两步确认门禁，默认仅预览待删目标） |
 | `mount_menu` | 一站式将已保存页面挂载到目标应用菜单、刷新缓存并直达页面，成功后自动记录到本地待迁移暂存清单 |

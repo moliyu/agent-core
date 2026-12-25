@@ -178,9 +178,12 @@ describe("StudioServer integration", () => {
             .trim()
         )
       : JSON.parse(listText);
-    expect(jsonPayload.result.tools.length).toBe(30);
+    expect(jsonPayload.result.tools.length).toBe(33);
     expect(jsonPayload.result.tools.some((t: any) => t.name === "ensure_datasets")).toBe(true);
     expect(jsonPayload.result.tools.some((t: any) => t.name === "delete_datasets")).toBe(true);
+    expect(jsonPayload.result.tools.some((t: any) => t.name === "sync_table_metadata")).toBe(true);
+    expect(jsonPayload.result.tools.some((t: any) => t.name === "ensure_be")).toBe(true);
+    expect(jsonPayload.result.tools.some((t: any) => t.name === "ensure_bm")).toBe(true);
     expect(jsonPayload.result.tools.some((t: any) => t.name === "inspect_action")).toBe(true);
     expect(jsonPayload.result.tools.some((t: any) => t.name === "save_action")).toBe(true);
     expect(jsonPayload.result.tools.some((t: any) => t.name === "test_action")).toBe(true);

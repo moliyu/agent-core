@@ -14,6 +14,9 @@ import { createPrompt } from "../bridge/prompt-actions.js";
 import { ensureMessages, deleteMessages } from "../bridge/message-actions.js";
 import { ensureTransforms, deleteTransforms } from "../bridge/transform-actions.js";
 import { ensureDatasets, deleteDatasets } from "../bridge/dataset-actions.js";
+import { syncTableMetadata } from "../bridge/table-sync-actions.js";
+import { ensureBe } from "../bridge/be-actions.js";
+import { ensureBm } from "../bridge/bm-actions.js";
 import {
   inspectAction,
   saveAction,
@@ -3977,6 +3980,275 @@ export const testActionTool: AgentToolDefinition = {
   },
 };
 
+export const syncTableMetadataTool: AgentToolDefinition = {
+  name: "sync_table_metadata",
+  executionMode: "offline",
+  description:
+    "将真实数据库物理表结构反向同步到 Oasis 元数据表（TZ_TABLE / TZ_COLUMN / TZ_INDEX / 约束 / 外键）。封装 POST /api/table/sync/create 与轮询 GET /api/table/sync/progress/{taskId}（超时自动尝试取消）。安全护栏：1) 必填非空 tableNames（禁止空列表触发全库同步）；2) 固定 fullRebuild=true 全量重建（对齐管理端 SyncDatabase.vue 默认值并规避后端增量模式 TZ_INDEX_COLUMN 冲突）；3) 严禁隐式开启 TZ_COLUMN.SUPPORT_I18N='Y'，如需开启附表多语言 DDL 必须同时传 enableI18nColumns 与 confirmI18nDdl: true。",
+  requiresEditor: false,
+  parameters: z.object({
+    tableNames: z
+      .array(z.string().min(1))
+      .min(1)
+      .describe("待反向同步的物理表名列表（必填且至少 1 张，防止误触发全库同步）"),
+    dataSource: z.string().min(1).optional().describe("可选：数据源名称（默认 'main'）"),
+    pollIntervalMs: z
+      .number()
+      .int()
+      .min(0)
+      .optional()
+      .describe("可选：轮询任务进度间隔毫秒数（默认 500）"),
+    timeoutMs: z
+      .number()
+      .int()
+      .min(1)
+      .optional()
+      .describe("可选：轮询超时毫秒数（默认 60000）"),
+    cancelOnTimeout: z
+      .boolean()
+      .optional()
+      .describe("可选：超时时是否尝试调用 /api/table/sync/cancel/{taskId}（默认 true）"),
+    enableI18nColumns: z
+      .array(
+        z.object({
+          tableName: z.string().min(1).describe("目标物理表名"),
+          columnName: z.string().min(1).describe("目标物理列名"),
+        })
+      )
+      .optional()
+      .describe("可选：显式开启多语言附表 DDL 的列清单（传非空数组时必须同时传 confirmI18nDdl: true）"),
+    confirmI18nDdl: z
+      .boolean()
+      .optional()
+      .describe("安全门禁：默认 false；显式确认允许对 enableI18nColumns 执行不可回滚的 *_I18N DDL 时才传 true"),
+    targetId: z.string().optional().describe("可选：指定标签页 targetId"),
+    urlMatch: z.string().optional().describe("可选：按 URL 或标题匹配标签页"),
+  }),
+  execute: async (_editor, args, context) => {
+    const config = context?.workspace?.config;
+    return await syncTableMetadata({
+      tableNames: args.tableNames,
+      dataSource: args.dataSource,
+      pollIntervalMs: args.pollIntervalMs,
+      timeoutMs: args.timeoutMs,
+      cancelOnTimeout: args.cancelOnTimeout,
+      enableI18nColumns: args.enableI18nColumns,
+      confirmI18nDdl: args.confirmI18nDdl,
+      targetId: args.targetId,
+      urlMatch: args.urlMatch,
+      port: config?.port ?? 9222,
+      adminUrl: config?.preview?.adminUrl,
+      previewUrl: config?.preview?.url,
+      editorUrl: config?.editor?.url,
+    });
+  },
+};
+
+export const ensureBeTool: AgentToolDefinition = {
+  name: "ensure_be",
+  executionMode: "offline",
+  description:
+    "声明式幂等管理 Oasis 业务实体（TZMetaBE）、Join（含 TZMetaJoinSpec / TZMetaJoinCnstr）与字段（TZMetaField）。按 beName 精确查重，不存在则 addObj（新建必填 tableName），存在则按字段 diff 调 updateObj（附带 ModificationNumber-value）；支持可选 syncColumnsFromTable（getTableColumns + generatorFields 反拉物理表列）与 generateSysFields（generatedSysFields 补齐系统字段）。严格先确保 Join 再处理 Field（避免 SReference/MREFERENCE 报 JOIN_NOT_EXISTENT），完成后强制先刷 TZMetaField/refreshCache（针对变更字段）再刷 TZMetaBE/refreshCache（后端级联刷新 UserProperty/Field/Action/关联 BM）。",
+  requiresEditor: false,
+  parameters: z.object({
+    beName: z.string().min(1).describe("目标业务实体名称（TZMetaBE.Name）"),
+    tableName: z.string().min(1).optional().describe("主物理表名（新建 BE 时必填；更新或只改子项时可选）"),
+    className: z.string().min(1).optional().describe("可选：实体实现类（新建默认 'TZBEEntityBase'）"),
+    dataSource: z.string().min(1).optional().describe("可选：数据源名（如 'main'）"),
+    searchSpecification: z.string().optional().describe("可选：默认搜索条件"),
+    externalDataSourceFlg: z
+      .enum(["Y", "N"])
+      .optional()
+      .describe("可选：是否外部实体（新建默认 'N'，设为 'Y' 会关闭默认租户/系统审计列）"),
+    activeFlg: z.enum(["Y", "N"]).optional().describe("可选：是否启用（新建默认 'Y'）"),
+    comments: z.string().optional().describe("可选：备注"),
+    generateSysFields: z
+      .boolean()
+      .optional()
+      .describe("可选：是否调用 generatedSysFields 幂等补齐系统字段及 ByName/ByLastUpdName Join（默认 false）"),
+    syncColumnsFromTable: z
+      .boolean()
+      .optional()
+      .describe("可选：是否调用 getTableColumns + generatorFields 从物理表反向拉取缺失字段（默认 false）"),
+    includeColumns: z
+      .array(z.string().min(1))
+      .optional()
+      .describe("syncColumnsFromTable=true 时可选：仅同步指定物理列名（大小写不敏感）"),
+    excludeColumns: z
+      .array(z.string().min(1))
+      .optional()
+      .describe("syncColumnsFromTable=true 时可选：排除指定物理列名（大小写不敏感）"),
+    joins: z
+      .array(
+        z.object({
+          name: z.string().min(1).describe("Join 名称（同一 BE 下按 Name 唯一）"),
+          table: z.string().min(1).optional().describe("目标关联物理表名（新建时必填）"),
+          outerJoinFlag: z.enum(["Y", "N"]).optional().describe("可选：是否外连接（新建默认 'Y'）"),
+          joinType: z.string().optional().describe("可选：Join 类型"),
+          verticalColName: z.string().optional().describe("可选：纵向列名"),
+          intermediateTable: z.string().optional().describe("可选：中间表名"),
+          countPrunableFlg: z.enum(["Y", "N"]).optional().describe("可选：CountPrunableFlg"),
+          joinSequence: z.number().int().optional().describe("可选：Join 顺序"),
+          activeFlg: z.enum(["Y", "N"]).optional().describe("可选：是否启用（新建默认 'Y'）"),
+          comments: z.string().optional().describe("可选：备注"),
+          specs: z
+            .array(
+              z.object({
+                name: z.string().min(1).describe("JoinSpec 名称"),
+                sourceField: z.string().min(1).describe("本 BE 源字段名"),
+                destinationColumn: z.string().min(1).describe("目标表列名"),
+                specType: z.string().optional().describe("可选：SpecType"),
+                activeFlg: z.enum(["Y", "N"]).optional().describe("可选：是否启用"),
+                comments: z.string().optional().describe("可选：备注"),
+              })
+            )
+            .optional()
+            .describe("可选：JoinSpec 列表"),
+          constraints: z
+            .array(
+              z.object({
+                name: z.string().min(1).describe("JoinConstraint 名称"),
+                destinationColumn: z.string().min(1).describe("目标表列名"),
+                value: z.string().describe("固定约束值"),
+                activeFlg: z.enum(["Y", "N"]).optional().describe("可选：是否启用"),
+                comments: z.string().optional().describe("可选：备注"),
+              })
+            )
+            .optional()
+            .describe("可选：JoinConstraint 列表"),
+        })
+      )
+      .optional()
+      .describe("可选：声明式幂等管理 Join（先于 fields 执行）"),
+    fields: z
+      .array(
+        z.object({
+          name: z.string().min(1).describe("字段名（同一 BE 下按 Name 唯一）"),
+          fieldType: z
+            .string()
+            .optional()
+            .describe("可选：字段类型（新建默认：有 join 时 'SReference'，否则 'Standard'）"),
+          column: z.string().optional().describe("可选：物理列名"),
+          join: z.string().optional().describe("可选：关联 Join 名称"),
+          type: z.string().optional().describe("可选：数据类型（如 Varchar / Number / DateTime / Date）"),
+          textLength: z.number().int().optional().describe("可选：文本长度"),
+          precision: z.number().int().optional().describe("可选：数值精度"),
+          scale: z.number().int().optional().describe("可选：小数位数"),
+          required: z.enum(["Y", "N"]).optional().describe("可选：是否必填"),
+          activeFlg: z.enum(["Y", "N"]).optional().describe("可选：是否启用（新建默认 'Y'）"),
+          forceActive: z.enum(["Y", "N"]).optional().describe("可选：ForceActive"),
+          calculatedValue: z.string().optional().describe("可选：计算字段表达式"),
+          controlType: z.string().optional().describe("可选：控件类型"),
+          transformCode: z.string().optional().describe("可选：转换值集合编码"),
+          ptBeName: z.string().optional().describe("可选：PTBEName"),
+          comments: z.string().optional().describe("可选：备注"),
+          postdefault: z.string().optional().describe("可选：Postdefault"),
+          dateFormat: z.string().optional().describe("可选：DateFormat"),
+          auditable: z.enum(["Y", "N"]).optional().describe("可选：Auditable"),
+        })
+      )
+      .optional()
+      .describe("可选：声明式幂等管理 Field"),
+    targetId: z.string().optional().describe("可选：指定标签页 targetId"),
+    urlMatch: z.string().optional().describe("可选：按 URL 或标题匹配标签页"),
+  }),
+  execute: async (_editor, args, context) => {
+    const config = context?.workspace?.config;
+    return await ensureBe({
+      beName: args.beName,
+      tableName: args.tableName,
+      className: args.className,
+      dataSource: args.dataSource,
+      searchSpecification: args.searchSpecification,
+      externalDataSourceFlg: args.externalDataSourceFlg,
+      activeFlg: args.activeFlg,
+      comments: args.comments,
+      generateSysFields: args.generateSysFields,
+      syncColumnsFromTable: args.syncColumnsFromTable,
+      includeColumns: args.includeColumns,
+      excludeColumns: args.excludeColumns,
+      joins: args.joins,
+      fields: args.fields,
+      targetId: args.targetId,
+      urlMatch: args.urlMatch,
+      port: config?.port ?? 9222,
+      adminUrl: config?.preview?.adminUrl,
+      previewUrl: config?.preview?.url,
+      editorUrl: config?.editor?.url,
+    });
+  },
+};
+
+export const ensureBmTool: AgentToolDefinition = {
+  name: "ensure_bm",
+  executionMode: "offline",
+  description:
+    "声明式幂等管理 Oasis 业务模块（TZMetaBM）、实体绑定（TZMetaBMEntity）与主子关联（TZMetaLink）。按顺序先幂等创建/更新 Link，再创建/更新 BM（新建必填 primaryBeName），随后绑定主 BE（includePrimaryEntity 默认 true）及 childEntities；完成后强制按 TZMetaLink/refreshCache -> TZMetaBM/refreshCache 顺序刷新缓存，并返回结构化变更摘要。",
+  requiresEditor: false,
+  parameters: z.object({
+    bmName: z.string().min(1).describe("业务模块名称（TZMetaBM.Name）"),
+    primaryBeName: z.string().min(1).optional().describe("主 BE 名称（新建 BM 时必填）"),
+    module: z.string().optional().describe("可选：所属模块"),
+    activeFlg: z.enum(["Y", "N"]).optional().describe("可选：是否启用（新建默认 'Y'）"),
+    comments: z.string().optional().describe("可选：备注"),
+    includePrimaryEntity: z
+      .boolean()
+      .optional()
+      .describe("可选：是否自动确保主 BE 写入 TZMetaBMEntity（默认 true）"),
+    links: z
+      .array(
+        z.object({
+          name: z.string().min(1).describe("Link 名称（全局唯一）"),
+          parentBeName: z.string().min(1).optional().describe("父 BE 名称（新建时必填）"),
+          childBeName: z.string().min(1).optional().describe("子 BE 名称（新建时必填）"),
+          sourceFieldName: z.string().optional().describe("可选：父 BE 源字段名（1:N）"),
+          destFieldName: z.string().optional().describe("可选：子 BE 外键字段名（1:N）"),
+          interTableName: z.string().optional().describe("可选：多对多中间表名（M:N）"),
+          iParentColName: z.string().optional().describe("可选：中间表父列"),
+          iChildColName: z.string().optional().describe("可选：中间表子列"),
+          searchSpecification: z.string().optional().describe("可选：搜索条件"),
+          module: z.string().optional().describe("可选：所属模块（默认继承 BM.module）"),
+          activeFlg: z.enum(["Y", "N"]).optional().describe("可选：是否启用（新建默认 'Y'）"),
+          comments: z.string().optional().describe("可选：备注"),
+        })
+      )
+      .optional()
+      .describe("可选：声明式幂等管理 TZ_LINK（先于 BMEntity 执行）"),
+    childEntities: z
+      .array(
+        z.object({
+          beName: z.string().min(1).describe("绑定的子 BE 名称"),
+          linkName: z.string().optional().describe("可选：关联父 BE 的 Link 名称"),
+          activeFlg: z.enum(["Y", "N"]).optional().describe("可选：是否启用（新建默认 'Y'）"),
+          comments: z.string().optional().describe("可选：备注"),
+        })
+      )
+      .optional()
+      .describe("可选：声明式幂等管理子 BE 绑定（TZMetaBMEntity）"),
+    targetId: z.string().optional().describe("可选：指定标签页 targetId"),
+    urlMatch: z.string().optional().describe("可选：按 URL 或标题匹配标签页"),
+  }),
+  execute: async (_editor, args, context) => {
+    const config = context?.workspace?.config;
+    return await ensureBm({
+      bmName: args.bmName,
+      primaryBeName: args.primaryBeName,
+      module: args.module,
+      activeFlg: args.activeFlg,
+      comments: args.comments,
+      includePrimaryEntity: args.includePrimaryEntity,
+      links: args.links,
+      childEntities: args.childEntities,
+      targetId: args.targetId,
+      urlMatch: args.urlMatch,
+      port: config?.port ?? 9222,
+      adminUrl: config?.preview?.adminUrl,
+      previewUrl: config?.preview?.url,
+      editorUrl: config?.editor?.url,
+    });
+  },
+};
+
 export const allOasisTools: AgentToolDefinition[] = [
   launchBrowserTool,
   inspectUiTreeTool,
@@ -3996,6 +4268,9 @@ export const allOasisTools: AgentToolDefinition[] = [
   deleteTransformsTool,
   ensureDatasetsTool,
   deleteDatasetsTool,
+  syncTableMetadataTool,
+  ensureBeTool,
+  ensureBmTool,
   inspectActionTool,
   saveActionTool,
   testActionTool,
